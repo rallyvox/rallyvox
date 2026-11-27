@@ -76,7 +76,7 @@
   <div class="app">
     <header class="titlebar">
       <div class="brand">
-        <!-- 产品标识:社区设了头图时才显示(社区的标志与名称这时在侧栏卡片里,顶栏不再重复) -->
+        <!-- 产品标识:社区的标志与名称在侧栏卡片里,顶栏不再重复(手机上卡片只在频道页,顶栏仍显示社区名) -->
         <span class="app-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong data-i18n="product.name"></strong><small data-i18n="product.tagline"></small></span>
         <button class="guild-open" id="guild-open" type="button" data-i18n-title="ui.guildProfile"><span class="logo" id="guild-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong id="guild-name"></strong></button>
         <button class="tb-button" id="hub-open" type="button" aria-haspopup="menu" data-i18n-aria-label="ui.hubSwitch" data-i18n-title="ui.hubSwitch" hidden><svg aria-hidden="true"><use href="#i-down"/></svg></button>
@@ -96,7 +96,7 @@
     </header>
 
     <aside class="sidebar" data-i18n-aria-label="ui.guildChannels">
-      <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;设了头图才显示(dialogs.js 的 renderGuild) -->
+      <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;没上传头图时显示默认头图(dialogs.js 的 renderGuild) -->
       <div class="guild-card" id="guild-card" hidden></div>
       <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
       <button id="sidebar-invite" class="button" type="button" hidden><svg aria-hidden="true"><use href="#i-user-plus"/></svg><span data-i18n="ui.inviteMembers"></span></button>

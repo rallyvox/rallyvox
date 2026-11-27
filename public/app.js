@@ -504,7 +504,7 @@ function render() {
   setTip(guildName, state.label);
   const statusText = self ? (connected ? tr('app.guild.online') : tr('app.status.reconnecting')) : tr('app.status.preview');
   setText($('#status'), statusText);
-  // 有头图时状态只显示成一个小圆点(见 styles.css 的 .has-banner),文字放进悬停提示
+  // 桌面布局下状态只显示成一个小圆点(见 styles.css 的 .has-card),文字放进悬停提示
   setTip($('#status'), statusText);
   $('#status').classList.toggle('online', Boolean(self && connected));
   // 未登录时显示登录窗口

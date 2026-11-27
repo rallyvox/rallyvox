@@ -9,8 +9,9 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 /* 社区卡片:手机上侧栏占满屏宽,头图不按 16:9 撑那么高。标志与名称仍放在顶栏(切到聊天、成员页时也看得到),
    卡片里就不再重复,只留头图、频道号与资料入口 */
 .gc-banner { aspect-ratio: auto; height: 132px; }
-.app.has-banner .titlebar .guild-open { display: flex; }
-.app.has-banner .app-brand { display: none; }
+.gc-banner.gc-default { aspect-ratio: auto; height: 76px; }
+.app.has-card .titlebar .guild-open { display: flex; }
+.app.has-card .app-brand { display: none; }
 .gc-logo, .gc-text strong { display: none; }
 .app, .app.no-roster {
   height: var(--app-height, 100dvh);

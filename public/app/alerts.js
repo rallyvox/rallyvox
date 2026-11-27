@@ -148,7 +148,7 @@ export function initAlerts(ctx) {
   let titleFlash = '';
   function syncTitle() {
     const alert = visibleAlerts().filter(awaitingMe).sort(alertPriority)[0];
-    titleFlash = alert && (document.hidden || !document.hasFocus()) ? `【${alertTag(alert)}】${alert.title}` : '';
+    titleFlash = alert && (document.hidden || !document.hasFocus()) ? tr('app.alert.titleFlash', { tag: alertTag(alert), title: alert.title }) : '';
     if (titleFlash && !titleTimer) {
       titleBase = document.title;
       document.title = titleFlash;

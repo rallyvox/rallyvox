@@ -56,11 +56,13 @@ export function initDialogs(ctx) {
     const logo = guild.logo ? `<img src="/files/${esc(guild.logo)}" alt="">` : '<i></i><i></i><i></i><i></i>';
     setHtml($('#guild-logo'), logo);
     setHtml($('.auth-brand .logo'), logo);
-    // 侧栏顶部的社区卡片(参照 KOOK):头图、标志、名称、频道号。设了头图才出现;没设时界面保持原样(名称与频道号在顶栏)
+    // 侧栏顶部的社区卡片(参照 KOOK):头图、标志、名称、频道号。没上传头图时用主色画的默认头图(样式里的 .gc-default);
+    // 卡片在,顶栏就不再重复社区的标志与名称(.has-card)
     const card = $('#guild-card');
-    $('.app').classList.toggle('has-banner', Boolean(guild.banner));
-    card.hidden = !guild.banner;
-    setHtml(card, guild.banner ? `<img class="gc-banner" src="/files/${esc(guild.banner)}" alt="">
+    const ready = Boolean(guild.name);
+    $('.app').classList.toggle('has-card', ready);
+    card.hidden = !ready;
+    setHtml(card, ready ? `${guild.banner ? `<img class="gc-banner" src="/files/${esc(guild.banner)}" alt="">` : '<div class="gc-banner gc-default" aria-hidden="true"></div>'}
       <div class="gc-body"><span class="logo gc-logo" aria-hidden="true">${logo}</span>
       <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${tr('app.guild.number', { number: guild.number })}</button></div>
       ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildProfile')}" aria-label="${tr('ui.guildProfile')}">${icon('gear')}</button>` : ''}</div>` : '');

@@ -135,9 +135,11 @@ a.button.block { display: flex; }
 /* ===== 左侧:YY 式频道树 ===== */
 .sidebar, .roster { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .sidebar { grid-area: side; border-right: 1px solid var(--line); }
-/* ===== 侧栏顶部的社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号。设了头图才显示,点一下打开社区资料 ===== */
+/* ===== 侧栏顶部的社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号,点一下打开社区资料。没上传头图时用下面的默认头图 ===== */
 .guild-card { flex: none; border-bottom: 1px solid var(--line); cursor: pointer; }
 .gc-banner { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
+/* 默认头图(没上传时):不用图片文件,拿社区主色画一张——深到浅的斜向渐变,上面叠一排淡淡的声波竖条;比上传的头图矮一些,少占频道列表的地方 */
+.gc-banner.gc-default { aspect-ratio: 5 / 2; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 180' preserveAspectRatio='xMidYMid slice'%3E%3Cg fill='%23fff' fill-opacity='.2'%3E%3Crect x='12' y='85' width='5' height='10' rx='2.5'/%3E%3Crect x='22.7' y='81' width='5' height='18' rx='2.5'/%3E%3Crect x='33.4' y='75' width='5' height='30' rx='2.5'/%3E%3Crect x='44.099999999999994' y='80' width='5' height='20' rx='2.5'/%3E%3Crect x='54.8' y='68' width='5' height='44' rx='2.5'/%3E%3Crect x='65.5' y='59' width='5' height='62' rx='2.5'/%3E%3Crect x='76.19999999999999' y='72' width='5' height='36' rx='2.5'/%3E%3Crect x='86.89999999999999' y='51' width='5' height='78' rx='2.5'/%3E%3Crect x='97.6' y='63' width='5' height='54' rx='2.5'/%3E%3Crect x='108.3' y='42' width='5' height='96' rx='2.5'/%3E%3Crect x='119' y='55' width='5' height='70' rx='2.5'/%3E%3Crect x='129.7' y='34' width='5' height='112' rx='2.5'/%3E%3Crect x='140.39999999999998' y='47' width='5' height='86' rx='2.5'/%3E%3Crect x='151.1' y='28' width='5' height='124' rx='2.5'/%3E%3Crect x='161.79999999999998' y='40' width='5' height='100' rx='2.5'/%3E%3Crect x='172.5' y='32' width='5' height='116' rx='2.5'/%3E%3Crect x='183.2' y='50' width='5' height='80' rx='2.5'/%3E%3Crect x='193.89999999999998' y='38' width='5' height='104' rx='2.5'/%3E%3Crect x='204.6' y='59' width='5' height='62' rx='2.5'/%3E%3Crect x='215.29999999999998' y='45' width='5' height='90' rx='2.5'/%3E%3Crect x='226' y='67' width='5' height='46' rx='2.5'/%3E%3Crect x='236.7' y='54' width='5' height='72' rx='2.5'/%3E%3Crect x='247.39999999999998' y='74' width='5' height='32' rx='2.5'/%3E%3Crect x='258.1' y='63' width='5' height='54' rx='2.5'/%3E%3Crect x='268.79999999999995' y='79' width='5' height='22' rx='2.5'/%3E%3Crect x='279.5' y='71' width='5' height='38' rx='2.5'/%3E%3Crect x='290.2' y='82' width='5' height='16' rx='2.5'/%3E%3Crect x='300.9' y='85' width='5' height='10' rx='2.5'/%3E%3C/g%3E%3C/svg%3E") center / cover no-repeat, linear-gradient(135deg, color-mix(in srgb, var(--green) 45%, #0b1220), var(--green) 62%, color-mix(in srgb, var(--green) 72%, #fff)); }
 .gc-body { display: flex; align-items: center; gap: 10px; padding: 8px 8px 10px 12px; }
 /* 标志压在头图下沿上;没上传标志时是主色底的默认声波图形 */
 .gc-logo { flex: none; width: 44px; height: 44px; margin-top: -30px; border: 3px solid var(--panel); border-radius: 13px; background: var(--green); box-sizing: content-box; gap: 3px; }
@@ -151,13 +153,13 @@ a.button.block { display: flex; }
 /* 卡片里已经有社区的标志、名称与频道号,顶栏不再重复:左侧换成产品标识,在线状态缩成它旁边的小圆点(文字在悬停提示里)。
    手机上卡片只在频道页出现,顶栏照旧,见 mobile.css */
 .app-brand { display: none; align-items: center; gap: 10px; min-width: 0; padding: 2px; }
-.app.has-banner .app-brand { display: flex; }
+.app.has-card .app-brand { display: flex; }
 /* 产品口号:名字后面一条细竖线隔开,字淡一些;窗口窄时先让它消失 */
 .app-brand small { min-width: 0; padding-left: 12px; border-left: 1px solid #ffffff59; overflow: hidden; color: #ffffffd9; font-size: var(--fs-sm); letter-spacing: .06em; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 900px) { .app-brand small { display: none; } }
-.app.has-banner .titlebar .guild-open, .app.has-banner .titlebar .guild-no { display: none; }
-.app.has-banner .titlebar .status { gap: 0; font-size: 0; }
-.app.has-banner .titlebar .status::before { width: 9px; height: 9px; }
+.app.has-card .titlebar .guild-open, .app.has-card .titlebar .guild-no { display: none; }
+.app.has-card .titlebar .status { gap: 0; font-size: 0; }
+.app.has-card .titlebar .status::before { width: 9px; height: 9px; }
 /* 社区资料里的头图预览与操作 */
 .banner-edit { display: grid; gap: 6px; }
 .banner-edit small { color: var(--muted); font-size: var(--fs-xs); }
