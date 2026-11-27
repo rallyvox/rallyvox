@@ -13,7 +13,7 @@ export default {
   image: 'ghcr.io/rallyvox/rallyvox:stable',
   // 内测反馈:Issues 必填;Discussions 需要先在仓库设置里开启,没开就留空
   issuesUrl: `${repo}/issues`,
-  discussionsUrl: '',
+  discussionsUrl: `${repo}/discussions`,
   // 可选入口:体验服地址、交流群链接、反馈邮箱
   demoUrl: '',
   communityUrl: '',
