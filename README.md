@@ -18,7 +18,7 @@ Open-source, self-hosted game voice that carries a 300-player fight on a single 
 - **In-house Rust audio relay**: about 147 MB of memory and p99 ≤ 13 ms in a synthetic 300-user test; in a 30-user test on the same machine it used about 1/18 the memory of LiveKit.
 - **Light**: the server uses only Node built-ins, one container plus one SQLite file; nothing to install in the browser, and the Windows app is a Tauri 2 build of about 4.5 MB.
 - **Fleet pings**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
-- **Game integrations**: EVE Online SSO assigns roles by corporation, and SeAT / Alliance Auth can sync members through the [bot API](docs/BOT-API.md).
+- **Game integrations**: EVE Online SSO assigns roles by corporation, and SeAT / Alliance Auth can sync members through the [bot API](docs/BOT-API.en.md).
 
 > About the numbers: relay memory and latency come from local synthetic tests and a side-by-side comparison on one machine (i5-13400F). Measure on your own network before relying on them.
 
@@ -36,7 +36,7 @@ Prefer to write the config yourself: download [`compose.yaml`](compose.yaml) and
 
 - Image `ghcr.io/rallyvox/rallyvox:stable` tracks official releases only, for amd64 and arm64.
 - Beyond 12 people in voice, enable the audio relay and open UDP 3479–3486.
-- Ports, TURN relay, backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.md) (currently in Chinese).
+- Ports, TURN relay, backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
 
 ## Run locally
 
@@ -70,11 +70,9 @@ cargo tauri build
 
 ## Documentation
 
-- [Deployment guide](docs/DEPLOY.md): Docker and bare-metal deployment, ports and kernel settings for 300-user voice, backup and restore, auto-update, pre-launch checklist
-- [Bot API](docs/BOT-API.md): sync members and send fleet pings from external systems such as SeAT and Alliance Auth
-- [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md)
-
-The documents are currently in Chinese.
+- [Deployment guide](docs/DEPLOY.en.md) ([Chinese](docs/DEPLOY.md)): Docker and bare-metal deployment, ports and kernel settings for 300-user voice, backup and restore, auto-update, pre-launch checklist
+- [Bot API](docs/BOT-API.en.md) ([Chinese](docs/BOT-API.md)): sync members and send fleet pings from external systems such as SeAT and Alliance Auth
+- [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) (currently in Chinese)
 
 ## Join the beta
 

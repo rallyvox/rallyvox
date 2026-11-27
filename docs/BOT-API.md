@@ -1,3 +1,5 @@
+**[English](BOT-API.en.md)**
+
 # 外部管理 Bot API(`/api/v1/*`)
 
 供 Alliance Auth、SeAT、Neucore 或自研站点管理成员与发布作战通知。下文示例地址为 `https://voice.example.com`,替换成你的实例地址。
