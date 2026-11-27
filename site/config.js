@@ -15,7 +15,7 @@ export default {
   issuesUrl: `${repo}/issues`,
   discussionsUrl: `${repo}/discussions`,
   // 可选入口:体验服地址、交流群链接、反馈邮箱
-  demoUrl: '',
+  demoUrl: 'https://us.rallyvox.app/#invite=44i4WM2kU-I',
   communityUrl: '',
   contactEmail: '',
   // 同主域多频道切换(产品的 HUB_DOMAIN):填了才读浏览器里的 rv_guilds 书签,显示「已加入的社区」
