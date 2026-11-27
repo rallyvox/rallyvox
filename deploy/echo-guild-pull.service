@@ -1,0 +1,9 @@
+# 回声公会自动更新(由 echo-guild-pull.timer 触发);安装到 /etc/systemd/system/
+[Unit]
+Description=回声公会自动更新
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/echo-guild-pull

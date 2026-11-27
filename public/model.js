@@ -1,0 +1,195 @@
+import { t } from './i18n.js';
+
+// 身份参照 YY 马甲体系,按权限从高到低排列
+export const roles = {
+  owner: { name: 'role.owner', short: 'role.owner.short', color: '#b07cff' },
+  vp: { name: 'role.vp', short: 'role.vp.short', color: '#ff9a4d' },
+  ma: { name: 'role.ma', short: 'role.ma.short', color: '#f5c518' },
+  ca: { name: 'role.ca', short: 'role.ca.short', color: '#ff5c5c', scoped: true },
+  ca2: { name: 'role.ca2', short: 'role.ca2.short', color: '#ff7eb6', scoped: true },
+  member: { name: 'role.member', short: 'role.member', color: '#5aa2ff' },
+  vip: { name: 'role.vip', short: 'role.vip', color: '#3cc46e' },
+  guest: { name: 'role.guest', short: 'role.guest', color: '#aab4be' },
+};
+export const rank = role => Object.keys(roles).indexOf(role);
+// OW / VP / MA 管理全部频道
+export const isGlobal = role => rank(role) >= 0 && rank(role) <= rank('ma');
+
+export const modes = {
+  free: { name: 'mode.free', hint: 'mode.free.hint' },
+  chair: { name: 'mode.chair', hint: 'mode.chair.hint' },
+  queue: { name: 'mode.queue', hint: 'mode.queue.hint' },
+};
+export const defaultMicTime = 300;
+
+// 顶级为子频道,parent 指向上级即二级子频道
+const roomDefaults = [
+  { id: 'lobby', mode: 'free' },
+  { id: 'command', mode: 'chair', minRole: 'ca' },
+  { id: 'teams', mode: 'free' },
+  { id: 'team-a', parent: 'teams', mode: 'free' },
+  { id: 'team-b', parent: 'teams', mode: 'free' },
+];
+
+export const localizedInitialRooms = lang => roomDefaults.map(room => ({
+  ...room, name: t(lang, `room.${room.id}`), description: t(lang, `room.${room.id}.description`),
+}));
+export const initialRooms = localizedInitialRooms('zh-CN');
+
+// 是否管理某频道:CA 管其子频道及下属二级频道,CA2 只管自己的二级频道
+export function manages(member, room) {
+  if (!member || !room) return false;
+  if (isGlobal(member.role)) return true;
+  if (member.role === 'ca') return room.id === member.scope || room.parent === member.scope;
+  if (member.role === 'ca2') return room.id === member.scope;
+  return false;
+}
+
+// 可授予的身份;VP 不能任命 MA,CA 只能发 CA2 及以下,CA2 不能发马甲
+export function assignable(actor, subject) {
+  if (rank(actor) >= rank(subject) && actor !== 'owner') return [];
+  if (actor === 'owner') return subject === 'owner' ? [] : ['vp', 'ma', 'ca', 'ca2', 'member', 'vip', 'guest'];
+  if (actor === 'vp') return ['ca', 'ca2', 'member', 'vip', 'guest'];
+  if (actor === 'ma') return ['ca', 'ca2', 'member', 'vip', 'guest'];
+  if (actor === 'ca') return ['ca2', 'member', 'vip', 'guest'];
+  return [];
+}
+
+// CA 更换普通成员的身份看所在频道,更换 CA/CA2 的身份看对方管辖频道
+export function canChangeRole(actor, subject, subjectRoom, scopeRoom) {
+  if (!assignable(actor.role, subject.role).length) return false;
+  if (isGlobal(actor.role)) return true;
+  return roles[subject.role].scoped ? manages(actor, scopeRoom) : manages(actor, subjectRoom);
+}
+
+// 接待频道不可删除,删除二级频道需要管理它的上级子频道
+export function canDeleteRoom(actor, room, parentRoom, isDefault) {
+  if (!room || isDefault) return false;
+  return room.parent ? manages(actor, parentRoom) : isGlobal(actor.role) || (actor.role === 'ca' && actor.scope === room.id);
+}
+
+// 禁言、移出频道:身份须高于对方;CA/CA2 只能管自己频道里的人
+export function canModerate(actor, subject, subjectRoom) {
+  if (!actor || !subject || rank(actor.role) >= rank(subject.role)) return false;
+  return isGlobal(actor.role) || manages(actor, subjectRoom);
+}
+// 踢出公会仅限 MA 及以上
+export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(actor.role) < rank(subject?.role);
+// 定向喊话、全公会广播
+export const canShout = role => isGlobal(role);
+
+// 进频道校验:管理者不受限,否则看频道最低身份
+export function canEnter(member, room, guild) {
+  if (guild?.guestsReceptionOnly && member.role === 'guest' && room.id !== guild.reception) return false;
+  return !room?.minRole || manages(member, room) || rank(member.role) <= rank(room.minRole);
+}
+
+// 子频道的禁言对其二级频道同样生效
+export const isMutedIn = (member, room) => Boolean(member.muted || (room && member.mutedIn?.some(id => id === room.id || id === room.parent)));
+
+// 当前频道能否发言:游客、被禁言者不能;主席模式仅管理者;麦序模式管理者或未控麦时的首位麦序
+export function canSpeakIn(member, room) {
+  if (!member || !room || member.role === 'guest' || isMutedIn(member, room)) return false;
+  if (manages(member, room)) return true;
+  if (room.mode === 'chair') return false;
+  if (room.mode === 'queue') return room.queue?.list[0] === member.id && !room.queue.locked;
+  return true;
+}
+
+// talking 的取值:'current' 本频道、'all' 全员广播、<频道 id> 定向喊话、'branch:<顶级频道 id>' 分层喊话(该频道及其全部二级频道)
+// 在本频道说话另有两条单向监听(只认一跳,不链式传递):收听者所在频道监听着说话者的频道(room.listenFrom),或收听者本人正在旁听它(listening)
+export function canHear(speaker, listener, rooms) {
+  if (!speaker?.room || !listener?.room || !speaker.talking || speaker.id === listener.id) return false;
+  if (speaker.talking === 'current') {
+    return speaker.room === listener.room || Boolean(rooms?.find(room => room.id === listener.room)?.listenFrom?.includes(speaker.room)) || Boolean(listener.listening?.includes(speaker.room));
+  }
+  if (speaker.talking.startsWith('branch:')) {
+    const branch = speaker.talking.slice(7);
+    return listener.room === branch || rooms?.find(room => room.id === listener.room)?.parent === branch;
+  }
+  return speaker.talking === 'all' || speaker.talking === listener.room;
+}
+
+// 喊话权限:全员广播与单频道喊话限 MA 及以上;分层喊话的目标须是顶级频道,另允许管辖它的 CA(联队指挥向下属全部分队喊话)
+export function canShoutTo(member, target, rooms) {
+  if (!member || typeof target !== 'string') return false;
+  if (!target.startsWith('branch:')) return isGlobal(member.role);
+  const room = rooms.find(item => item.id === target.slice(7));
+  return Boolean(room && !room.parent && (isGlobal(member.role) || (member.role === 'ca' && member.scope === room.id)));
+}
+
+// 频道级单向监听(目标频道的人听得到来源频道的本频道讲话,反过来听不到):须同时管理两个频道
+export const canSetListenFrom = (actor, targetRoom, sourceRoom) => Boolean(actor && targetRoom && sourceRoom && targetRoom.id !== sourceRoom.id && manages(actor, targetRoom) && manages(actor, sourceRoom));
+// 个人旁听(人在别的语音频道,另外多听一个):须本人进得去,且是该频道的管理者
+export const canPersonalListen = (member, targetRoom, guild) => Boolean(member && targetRoom && member.room && member.room !== targetRoom.id && canEnter(member, targetRoom, guild) && manages(member, targetRoom));
+
+// 优先发言(开口时压低收听者那边其他人的音量):只有所在频道的管理者能开
+export const canPriority = (member, room) => Boolean(member && room && manages(member, room));
+// 喊话 / 分层喊话 / 全员广播自带优先;在本频道讲话须本人开着优先发言且仍管理该频道
+export const isPrioritySpeaker = (speaker, room) => Boolean(speaker?.talking && (speaker.talking !== 'current' || (speaker.priority && manages(speaker, room))));
+
+// ===== 个人资料:昵称颜色、等级、活跃 =====
+export const nameColors = {
+  '': { name: 'color.default', level: 0 },
+  red: { name: 'color.red', color: '#e5484d', level: 5 },
+  orange: { name: 'color.orange', color: '#f76b15', level: 0 },
+  gold: { name: 'color.gold', color: '#d4a20b', level: 0 },
+  green: { name: 'color.green', color: '#16a34a', level: 0 },
+  cyan: { name: 'color.cyan', color: '#0891b2', level: 0 },
+  blue: { name: 'color.blue', color: '#2563eb', level: 0 },
+  purple: { name: 'color.purple', color: '#9333ea', level: 0 },
+  pink: { name: 'color.pink', color: '#db2777', level: 0 },
+  rainbow: { name: 'color.rainbow', gradient: 'linear-gradient(90deg,#f43f5e,#f59e0b,#22c55e,#3b82f6,#a855f7)', level: 10 },
+};
+
+// 等级(参照 QQ):累计语音在线 h 小时,等级 L 满足 L² + 4L ≤ h
+export const levelOf = seconds => Math.max(0, Math.floor(Math.sqrt((seconds || 0) / 3600 + 4) - 2));
+// 升到下一级还需要的小时数
+export const hoursToNext = seconds => { const next = levelOf(seconds) + 1; return Math.max(0, next * next + 4 * next - (seconds || 0) / 3600); };
+// 等级图标:4 星 = 1 月,4 月 = 1 日,4 日 = 1 冠
+export function levelIcons(level) {
+  const counts = [];
+  let rest = level;
+  for (const size of [64, 16, 4, 1]) {
+    counts.push(Math.floor(rest / size));
+    rest %= size;
+  }
+  return { crown: counts[0], sun: counts[1], moon: counts[2], star: counts[3] };
+}
+// 近 7 天语音在线满 3 小时即为活跃玩家(黄点标识)
+export const activeSeconds = 3 * 3600;
+
+export const canUseNameColor = (member, key) => levelOf(member.voiceSeconds) >= nameColors[key]?.level;
+
+// 撤回 / 删除消息:本人可撤回;公屏消息由频道管理者删除身份低于自己或已退团成员的消息;私聊不可由第三方删除
+export function canDeleteMessage(actor, message, room, author) {
+  if (!actor) return false;
+  if (message.author === actor.id) return true;
+  if (!room || !manages(actor, room)) return false;
+  return !author || rank(actor.role) < rank(author.role);
+}
+
+// ===== 同主域多频道切换:跨子域名共享的书签 Cookie rv_guilds =====
+// 只存主机、社区名、主色,不含任何账号信息;同主域下别的站点也写得了它,所以读的时候逐条严格校验。
+// 主机必须是 hubDomain 本身或其子域名(只含小写字母、数字、短横线、点),可带 1–65535 的端口;别的一律不认
+export function hubHost(host, hubDomain) {
+  const match = /^([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([1-9]\d{0,4}))?$/.exec(host);
+  return Boolean(match && hubDomain && (match[1] === hubDomain || match[1].endsWith(`.${hubDomain}`)) && (!match[2] || Number(match[2]) <= 65535));
+}
+// 从 document.cookie 读书签:不合规的条目丢弃,同一主机只留第一条,最多 10 条(最近访问的在前)
+export function readHubGuilds(cookie, hubDomain) {
+  let list;
+  try {
+    list = JSON.parse(decodeURIComponent(cookie.split('; ').find(item => item.startsWith('rv_guilds=')).slice(10)));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter(item => item && typeof item.h === 'string' && hubHost(item.h, hubDomain) && !seen.has(item.h) && seen.add(item.h)).slice(0, 10)
+    .map(item => ({ h: item.h, n: [...String(item.n ?? '')].slice(0, 24).join(''), c: /^#[0-9a-f]{6}$/i.test(item.c) ? item.c : '' }));
+}
+// 要写入的 Cookie:整个主域共享,保留一年
+export function hubCookie(list, hubDomain, secure) {
+  return `rv_guilds=${encodeURIComponent(JSON.stringify(list.slice(0, 10)))}; Domain=.${hubDomain}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`;
+}

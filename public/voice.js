@@ -1,0 +1,657 @@
+import { canHear, canShout, canSpeakIn, isPrioritySpeaker } from './model.js';
+import { currentLanguage, t } from './i18n.js';
+
+// 槽位粘滞时长:自由说话因安静停麦后,这段时间内保留收发通路(与服务端 SLOT_HOLD_MS 的默认值一致)
+export const holdMs = 10_000;
+// 语音诊断日志:localStorage 的 echo-voice-debug 设为 1 并刷新后,在控制台(console.debug)每个事件输出一行;
+// 没开时为 null,调用处一律写 voiceDebug?.(…),参数都不会求值
+export const voiceDebug = localStorage.getItem('echo-voice-debug') === '1' ? (...parts) => console.debug('[voice]', ...parts) : null;
+// 音量超过 100% 时放大支路共用的限幅器(DynamicsCompressorNode 的参数):只压接近满幅的峰值,几路放大后叠加也不破音
+export const limiterParams = { threshold: -2, knee: 2, ratio: 20, attack: 0.003, release: 0.1 };
+// 这个节点自带一段只由上面参数决定的补偿增益(这组参数实测 1.097 倍,约 +0.8dB):不乘回去的话,100% → 105% 切轨时响度会多跳一截,
+// 限幅后的峰值也会被顶过满幅(实测 1.04)而在输出端硬削波。改了上面的参数要重新量(.omc/task35c-browser.mjs 有断言)
+export const limiterTrim = 0.912;
+// 压音:听到别人的优先发言(开着优先发言的频道管理者、喊话、广播)时,其余人的收听音量乘这个系数(约 -13dB);
+// 优先发言全部停下后过这么久才恢复,免得指挥句子间的短停顿让背景音量来回起伏
+export const duckFactor = 0.22;
+export const duckReleaseMs = 300;
+
+// 弱网优化:Opus 打开带内纠错(FEC)和静音不发包(DTX),单声道,码率上限 40kbps
+function tuneOpus(sdp) {
+  const type = sdp.match(/a=rtpmap:(\d+) opus\/48000/i)?.[1];
+  if (!type) return sdp;
+  return sdp.replace(new RegExp(`a=fmtp:${type} ([^\r\n]*)`), (line, params) => {
+    const map = new Map(params.split(';').map(part => part.trim().split('=')));
+    for (const [key, value] of Object.entries({ useinbandfec: '1', usedtx: '1', stereo: '0', maxaveragebitrate: '40000' })) map.set(key, value);
+    return `a=fmtp:${type} ${[...map].map(([key, value]) => `${key}=${value}`).join(';')}`;
+  });
+}
+
+export class Voice {
+  constructor(send, update) {
+    this.send = send;
+    this.update = update;
+    this.peers = new Map();
+    // 转发模式:一个连接到转发服务的 PeerConnection,接收槽位 i 播放 slots[i] 这位成员
+    this.sfu = null;
+    this.slots = [];
+    this.slotAudios = [];
+    this.suppressed = false;
+    this.deafened = false;
+    // 自由说话门控的工作方式(见 setGate);开麦前先记着,处理链建好时下发
+    this.gateConfig = { mode: 'open', threshold: 0 };
+    // 按成员收听音量(Mumble 式),0~3,存于本地
+    this.volumes = new Map(Object.entries(JSON.parse(localStorage.getItem('echo-volumes') || '{}')));
+    // 全局输出音量(0~3)、麦克风增益(0~2);boosts 记着每个播放元素的放大支路(见 applyVolume)
+    this.masterVolume = 1;
+    this.micGain = 1;
+    this.boosts = new Map();
+    // 压音:ducking 是本地开关,ducked 是此刻是否在压音,priorityIds 是不被压的那几位(见 updateDuck)
+    this.ducking = true;
+    this.ducked = false;
+    this.priorityIds = new Set();
+    // 每 2 秒统计一次各连接的延迟、丢包、抖动
+    setInterval(() => { if (this.sfu || this.peers.size) this.measure().then(() => this.update()); }, 2000);
+  }
+
+  async measure() {
+    const list = this.sfu ? [this.sfu] : this.peers.values();
+    for (const peer of list) {
+      if (peer.pc.connectionState !== 'connected') {
+        peer.quality = null;
+        continue;
+      }
+      const stats = await peer.pc.getStats().catch(() => null);
+      if (stats) this.readStats(peer, stats);
+    }
+    voiceDebug?.('net', this.sfu ? 'sfu' : 'p2p', JSON.stringify((this.sfu ? [this.sfu] : [...this.peers.values()]).map(peer => peer.quality && { rtt: peer.quality.rtt, loss: +(peer.quality.loss * 100).toFixed(1), jitter: peer.quality.jitter, relay: peer.quality.relay })));
+  }
+
+  readStats(peer, stats) {
+    let pair;
+    // 转发模式有多个接收槽位:汇总全部,而不是只看最后一个(可能是空槽位)
+    const inbound = { packetsLost: 0, packetsReceived: 0, jitter: null };
+    for (const report of stats.values()) {
+      if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
+      if (report.type !== 'inbound-rtp' || report.kind !== 'audio') continue;
+      inbound.packetsLost += report.packetsLost ?? 0;
+      inbound.packetsReceived += report.packetsReceived ?? 0;
+      if (report.packetsReceived > 0 && report.jitter != null) inbound.jitter = Math.max(inbound.jitter ?? 0, report.jitter);
+    }
+    pair ??= [...stats.values()].find(report => report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded');
+    const local = pair && stats.get(pair.localCandidateId);
+    const remote = pair && stats.get(pair.remoteCandidateId);
+    // 丢包率按两次统计的增量计算
+    const lost = (inbound?.packetsLost ?? 0) - (peer.lastLost ?? 0);
+    const received = (inbound?.packetsReceived ?? 0) - (peer.lastReceived ?? 0);
+    peer.lastLost = inbound?.packetsLost ?? 0;
+    peer.lastReceived = inbound?.packetsReceived ?? 0;
+    peer.quality = {
+      rtt: pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
+      loss: lost + received > 0 ? Math.max(0, lost) / (lost + received) : 0,
+      jitter: inbound?.jitter != null ? Math.round(inbound.jitter * 1000) : null,
+      relay: local?.candidateType === 'relay' || remote?.candidateType === 'relay',
+    };
+  }
+
+  // 发送端:提高音频的网络优先级,限制码率
+  tuneSender(peer) {
+    const sender = peer.sender;
+    if (!sender || peer.tuned) return;
+    const params = sender.getParameters();
+    if (!params.encodings?.length) return;
+    params.encodings[0] = { ...params.encodings[0], maxBitrate: 40000, priority: 'high', networkPriority: 'high' };
+    peer.tuned = true;
+    sender.setParameters(params).catch(error => this.report(peer, error));
+  }
+
+  setVolume(id, value) {
+    this.volumes.set(id, value);
+    localStorage.setItem('echo-volumes', JSON.stringify(Object.fromEntries(this.volumes)));
+    this.route();
+  }
+
+  // 全局输出音量(0~3):与按成员音量相乘,乘积封顶 3 倍
+  setMasterVolume(value) {
+    this.masterVolume = Math.max(0, Math.min(3, value));
+    this.route();
+  }
+
+  setDucking(enabled) {
+    this.ducking = enabled;
+    this.route();
+  }
+
+  // 每次重算路由时更新压音态:进入立即生效,退出延迟 duckReleaseMs(期间又有优先发言就取消恢复)
+  updateDuck(self) {
+    const rooms = this.state?.rooms;
+    const speakers = this.ducking && self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room))) : [];
+    if (speakers.length) {
+      clearTimeout(this.duckTimer);
+      this.duckTimer = null;
+      this.priorityIds = new Set(speakers.map(speaker => speaker.id));
+      if (!this.ducked) voiceDebug?.('duck on');
+      this.ducked = true;
+    } else if (this.ducked && !this.duckTimer) {
+      this.duckTimer = setTimeout(() => {
+        this.duckTimer = null;
+        this.ducked = false;
+        voiceDebug?.('duck off');
+        this.route();
+      }, duckReleaseMs);
+    }
+  }
+
+  // 麦克风增益(0~2):直接发给正在运行的门控节点,不用重新采集
+  setMicGain(value) {
+    this.micGain = Math.max(0, Math.min(2, value));
+    this.chain?.gate.port.postMessage({ type: 'micGain', value: this.micGain });
+  }
+
+  // 一路收听的音量,分两条轨:
+  //   不超过 100%(或静音):播放元素自己出声,浏览器的回声消除照常工作;
+  //   超过 100%:播放元素静音、只负责拉流,声音改走「流 → 增益 → 共用限幅器 → 输出」。
+  // muted 是这一路此刻该不该静音(由路由决定)
+  applyVolume(audio, id, muted) {
+    const effective = Math.min(3, (this.masterVolume ?? 1) * (this.volumes.get(id) ?? 1));
+    const context = this.audioContext;
+    // 放大的前提:上下文在运行(否则会没声音);选了非默认扬声器时上下文也得能切过去(否则放大后的声音从默认扬声器出来)
+    const boosted = !muted && effective > 1 && context?.state === 'running' && (!this.outputId || 'setSinkId' in AudioContext.prototype);
+    let boost = this.boosts.get(audio);
+    if (boosted && !boost) {
+      if (!this.limiter) {
+        this.limiter = context.createDynamicsCompressor();
+        for (const [key, value] of Object.entries(limiterParams)) this.limiter[key].value = value;
+        const trim = context.createGain();
+        trim.gain.value = limiterTrim;
+        this.limiter.connect(trim).connect(context.destination);
+      }
+      boost = { source: context.createMediaStreamSource(audio.srcObject), gain: context.createGain(), target: 0 };
+      boost.gain.gain.value = 0;
+      boost.source.connect(boost.gain).connect(this.limiter);
+      this.boosts.set(audio, boost);
+    }
+    // 压音只乘在最后的音量上,走哪条轨仍按没压音时的倍率定:本来在放大轨的(如 200%)压音期间留在放大轨、只压增益,不来回切轨
+    const duck = this.ducked && !this.priorityIds.has(id) ? duckFactor : 1;
+    audio.muted = muted || boosted;
+    audio.volume = Math.max(0, Math.min(1, effective * duck));
+    // 增益约 10 毫秒滑到目标(回原生轨时滑到 0),切轨与槽位换人都不会咔哒,也不会两条轨同时出声;压音的进出用 30 毫秒
+    const target = boosted ? effective * duck : 0;
+    if (boost && boost.target !== target) boost.gain.gain.setTargetAtTime(boost.target = target, context.currentTime, boost.duck !== duck ? 0.03 : 0.01);
+    if (boost) boost.duck = duck;
+  }
+
+  // 播放元素移除时拆掉它的放大支路
+  dropBoost(audio) {
+    const boost = this.boosts.get(audio);
+    if (!boost) return;
+    boost.source.disconnect();
+    boost.gain.disconnect();
+    this.boosts.delete(audio);
+  }
+
+  playChannelSound(joined) {
+    const context = this.audioContext;
+    if (!context || context.state !== 'running') return;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    const start = context.currentTime;
+    tone.frequency.setValueAtTime(joined ? 660 : 880, start);
+    tone.frequency.setValueAtTime(joined ? 880 : 660, start + 0.09);
+    volume.gain.setValueAtTime(0, start);
+    volume.gain.linearRampToValueAtTime(0.1, start + 0.01);
+    volume.gain.linearRampToValueAtTime(0, start + 0.17);
+    tone.connect(volume).connect(context.destination);
+    tone.start(start);
+    tone.stop(start + 0.17);
+  }
+
+  // 作战通知提示音:普通为两声上扬,紧急为三组急促的高低警报
+  playAlertSound(urgent) {
+    const context = this.audioContext;
+    if (!context || context.state !== 'running') return;
+    const start = context.currentTime;
+    const notes = urgent ? [988, 740, 988, 740, 988, 740] : [660, 988];
+    const step = urgent ? 0.14 : 0.16;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    tone.type = urgent ? 'square' : 'sine';
+    notes.forEach((frequency, index) => tone.frequency.setValueAtTime(frequency, start + index * step));
+    const end = start + notes.length * step;
+    volume.gain.setValueAtTime(0, start);
+    volume.gain.linearRampToValueAtTime(urgent ? 0.06 : 0.12, start + 0.01);
+    volume.gain.setValueAtTime(urgent ? 0.06 : 0.12, end - 0.03);
+    volume.gain.linearRampToValueAtTime(0, end);
+    tone.connect(volume).connect(context.destination);
+    tone.start(start);
+    tone.stop(end);
+  }
+
+  // 供界面读取:成员的连接质量(转发模式下为本机到服务器)、已连通的语音连接数
+  qualityOf(id) {
+    return this.state?.sfu ? this.sfu?.quality : this.peers.get(id)?.quality;
+  }
+
+  connectedCount() {
+    const list = this.sfu ? [this.sfu] : [...this.peers.values()];
+    return list.filter(peer => peer.pc.connectionState === 'connected').length;
+  }
+
+  sync(state) {
+    this.state = state;
+    if (state.sfu) {
+      this.syncSfu();
+      this.route();
+      return;
+    }
+    const self = state.member;
+    const wanted = new Set();
+    if (self?.room) {
+      for (const other of state.members) {
+        if (other.id === self.id || !other.room) continue;
+        if (self.room !== other.room && !canShout(self.role) && !canShout(other.role)) continue;
+        wanted.add(other.id);
+        if (!this.peers.has(other.id)) this.createPeer(other.id);
+      }
+    }
+    for (const [id, peer] of this.peers) {
+      if (wanted.has(id)) continue;
+      peer.pc.close();
+      this.dropBoost(peer.audio);
+      peer.audio?.remove();
+      this.peers.delete(id);
+    }
+    this.route();
+  }
+
+  createPeer(id) {
+    if (!globalThis.RTCPeerConnection) return;
+    // 服务端可配置为强制走中继(跨国或严格防火墙时更稳)
+    const pc = new RTCPeerConnection({ iceServers: this.state.iceServers, iceTransportPolicy: this.state.iceRelayOnly ? 'relay' : 'all' });
+    const initiator = this.state.member.id < id;
+    const peer = { pc, sender: null, audio: null, pendingIce: [], incoming: Promise.resolve(), outgoing: Promise.resolve() };
+    this.peers.set(id, peer);
+    pc.onicecandidate = event => {
+      if (event.candidate) this.signalOut(id, peer, { candidate: event.candidate });
+    };
+    pc.onconnectionstatechange = () => {
+      // 连接失败时由发起方重启 ICE,自动重连
+      if (pc.connectionState === 'failed' && initiator) {
+        pc.restartIce();
+        this.offer(id, peer).catch(error => this.report(peer, error));
+      }
+      this.update();
+    };
+    pc.ontrack = event => {
+      if (event.track.kind !== 'audio' || peer.audio) return;
+      peer.audio = document.createElement('audio');
+      peer.audio.autoplay = true;
+      peer.audio.srcObject = new MediaStream([event.track]);
+      peer.audio.dataset.peer = id;
+      this.applySink(peer.audio);
+      document.body.append(peer.audio);
+      this.route();
+    };
+    if (initiator) {
+      peer.sender = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+      this.offer(id, peer).catch(error => this.report(peer, error));
+    }
+  }
+
+  report(peer, error) {
+    if (peer.pc.signalingState !== 'closed') console.warn('语音连接异常', error);
+  }
+
+  signalOut(id, peer, signal) {
+    const tuned = signal.description ? { description: { type: signal.description.type, sdp: tuneOpus(signal.description.sdp) } } : signal;
+    peer.outgoing = peer.outgoing.then(() => this.send('/api/signal', { to: id, signal: tuned })).catch(error => this.report(peer, error));
+  }
+
+  async offer(id, peer) {
+    await peer.pc.setLocalDescription(await peer.pc.createOffer());
+    this.signalOut(id, peer, { description: peer.pc.localDescription });
+  }
+
+  receive({ from, signal }) {
+    const peer = this.peers.get(from);
+    if (!peer) return;
+    peer.incoming = peer.incoming.then(async () => {
+      const pc = peer.pc;
+      if (pc.signalingState === 'closed') return;
+      if (signal.candidate) {
+        if (pc.remoteDescription) await pc.addIceCandidate(signal.candidate);
+        else peer.pendingIce.push(signal.candidate);
+        return;
+      }
+      await pc.setRemoteDescription(signal.description);
+      for (const candidate of peer.pendingIce.splice(0)) await pc.addIceCandidate(candidate);
+      if (signal.description.type === 'offer') {
+        const transceiver = pc.getTransceivers().find(item => item.receiver.track.kind === 'audio');
+        transceiver.direction = 'sendrecv';
+        peer.sender = transceiver.sender;
+        await pc.setLocalDescription(await pc.createAnswer());
+        this.signalOut(from, peer, { description: pc.localDescription });
+      }
+      this.tuneSender(peer);
+      this.route();
+    }).catch(error => this.report(peer, error));
+  }
+
+  // noise:浏览器自带的回声消除、噪声抑制、自动增益,以及 RNNoise 强力降噪;deviceId 为空时用系统默认麦克风
+  async enableMic(noise = {}, deviceId = '') {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error(t(currentLanguage(), 'voice.secureContext'));
+    if (this.mic?.readyState === 'live') return;
+    const { echoCancellation = true, noiseSuppression = true, autoGainControl = true, rnnoise = true } = noise;
+    // 开麦要等设备授权与降噪加载;期间若已关麦(离开、被降为游客),回来后释放刚拿到的设备
+    const epoch = this.micEpoch = (this.micEpoch || 0) + 1;
+    // 强力降噪开着就关掉浏览器自带的噪声抑制(不管本机存的勾选值):两层叠加会吞人声、压低响度
+    const audio = { echoCancellation, noiseSuppression: rnnoise ? false : noiseSuppression, autoGainControl, channelCount: 1 };
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
+    } catch (error) {
+      // 选定的设备已拔出或失效:改用系统默认设备再试一次
+      if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error;
+      stream = await navigator.mediaDevices.getUserMedia({ audio });
+    }
+    if (epoch !== this.micEpoch) return stream.getTracks().forEach(track => track.stop());
+    this.raw = stream.getAudioTracks()[0];
+    // 处理链(降噪、自由说话门控)就绪后才算开麦:加载期间不能把原始轨道当作麦克风(界面会提前显示已开麦)
+    const { track: mic, chain } = await this.buildChain(this.raw, rnnoise, noiseSuppression);
+    if (epoch !== this.micEpoch) {
+      // releaseMic() 已在等待期间执行过:此时才建好的处理链与轨道一并释放
+      mic.stop();
+      stream.getTracks().forEach(track => track.stop());
+      this.dropChain(chain);
+      return;
+    }
+    this.chain = chain;
+    this.mic = mic;
+    this.mic.enabled = false;
+    // 提示音用的上下文,开麦时确保已唤醒
+    this.resumeAudio();
+    this.mic.addEventListener('ended', () => {
+      this.gateClosed();
+      this.update();
+    });
+    // 实际生效的采集参数(浏览器可能不按请求给),以及这次是否走了强力降噪、有没有门控
+    voiceDebug?.('mic', JSON.stringify({ ...Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(key => [key, this.raw.getSettings()[key]])), rnnoise: Boolean(chain?.node), gate: Boolean(chain) }));
+    this.route();
+    this.update();
+  }
+
+  route() {
+    const self = this.state?.member;
+    if (this.mic) this.mic.enabled = Boolean((self?.talking || this.pressing) && !this.suppressed);
+    if (this.state) this.updateDuck(self);
+    if (this.state?.sfu) return this.routeSfu(self);
+    const now = Date.now();
+    const room = self?.room && this.state.rooms.find(item => item.id === self.room);
+    // 发送端粘滞:自由说话因安静停麦后的一小段时间里(见 holdSend),对同频道的人不摘轨道(麦克风已关,只发静音),再开口时不用等换轨道
+    const holding = this.mic && this.sendHold?.until > now && this.sendHold.room === self?.room && canSpeakIn(self, room);
+    for (const [id, peer] of this.peers) {
+      const other = this.state.members.find(item => item.id === id);
+      const near = Boolean(room && other?.room === room.id);
+      const track = (this.mic?.enabled && canHear(self, other, this.state.rooms)) || (holding && near) ? this.mic : null;
+      if (peer.sender && track !== peer.requestedTrack) {
+        peer.requestedTrack = track;
+        peer.sender.replaceTrack(track).catch(error => this.report(peer, error));
+      }
+      // 收听端粘滞:同伴刚停止在本频道说话,之后一小段时间里只要还在同频道、仍有发言权就不静音,对方再开口时首包直接出声
+      if (other?.talking === 'current') peer.talked = true;
+      else if (peer.talked) {
+        peer.talked = false;
+        peer.heardUntil = now + holdMs;
+        this.routeAfter(holdMs);
+      }
+      if (peer.audio) {
+        const sticky = peer.heardUntil > now && near && canSpeakIn(other, room);
+        const muted = this.deafened || !(canHear(other, self, this.state.rooms) || sticky);
+        this.applyVolume(peer.audio, id, muted);
+        if (voiceDebug) this.debugListen(peer, 'peer', id, id, sticky, muted);
+      }
+    }
+  }
+
+  // 诊断日志:收听通路(转发槽位或直连对端)换了人,或在出声 / 粘滞 / 静音之间切换时记一行;holder 上记着上一次的状态
+  debugListen(holder, kind, index, id, sticky, muted) {
+    const key = `${id || '-'} ${muted ? 'muted' : sticky ? 'sticky' : 'on'}`;
+    if (holder.debugKey !== key) voiceDebug(kind, index, holder.debugKey = key);
+  }
+
+  // 粘滞到期时重算一次路由(摘轨道、静音)
+  routeAfter(ms) {
+    setTimeout(() => this.route(), ms + 20);
+  }
+
+  // 直连模式的发送端粘滞:on 为假即取消(显式停麦、关麦);换了频道或失去发言权自动失效(见 route)
+  holdSend(on) {
+    this.sendHold = on ? { until: Date.now() + holdMs, room: this.state?.member?.room } : null;
+    if (on) this.routeAfter(holdMs);
+  }
+
+  // 麦克风处理链,都在同一个 48kHz 上下文里(RNNoise 要求 48kHz):
+  //   麦克风 → [RNNoise 降噪,第 2 声道带出每帧的语音概率] → 自由说话门控 → 新轨道
+  // 返回新轨道与这条链;浏览器没有 AudioWorklet 时退回原始轨道(按键说话照常,自由说话不可用)
+  async buildChain(raw, rnnoise, noiseSuppression) {
+    this.noiseContext ??= new AudioContext({ sampleRate: 48000 });
+    const context = this.noiseContext;
+    try {
+      await context.resume();
+      this.gateReady ??= context.audioWorklet.addModule('/vad-worklet.js');
+      await this.gateReady;
+    } catch (error) {
+      console.warn('自由说话门控加载失败,改用原始轨道', error);
+      this.gateReady = null;
+      return { track: raw, chain: null };
+    }
+    let node = null;
+    if (rnnoise) {
+      try {
+        const { RnnoiseWorkletNode, loadRnnoise } = await import('./vendor/noise/index.js');
+        this.rnnoiseBinary ??= await loadRnnoise({ url: '/vendor/noise/rnnoise.wasm', simdUrl: '/vendor/noise/rnnoise_simd.wasm' });
+        this.workletReady ??= context.audioWorklet.addModule('/vendor/noise/rnnoise-worklet.js');
+        await this.workletReady;
+        node = new RnnoiseWorkletNode(context, { maxChannels: 1, wasmBinary: this.rnnoiseBinary, outputChannelCount: [2] });
+      } catch (error) {
+        console.warn('强力降噪加载失败,改用浏览器降噪', error);
+        // 不走降噪节点:采集时关掉的浏览器降噪按本机设置恢复
+        raw.applyConstraints({ noiseSuppression: Boolean(noiseSuppression) }).catch(() => {});
+      }
+    }
+    const source = context.createMediaStreamSource(new MediaStream([raw]));
+    // 输入声道数写死、不做混音:上游是降噪节点时,音频与语音概率两个声道原样送进门控
+    const gate = new AudioWorkletNode(context, 'rallyvox-vad-gate', {
+      numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+      channelCount: node ? 2 : 1, channelCountMode: 'explicit', channelInterpretation: 'discrete',
+      processorOptions: { hasProb: Boolean(node), micGain: this.micGain, ...this.gateConfig },
+    });
+    gate.port.onmessage = event => this.onGate(gate, event.data);
+    const destination = context.createMediaStreamDestination();
+    (node ? source.connect(node).connect(gate) : source.connect(gate)).connect(destination);
+    return { track: destination.stream.getAudioTracks()[0], chain: { source, node, gate } };
+  }
+
+  dropChain(chain) {
+    if (!chain) return;
+    chain.source.disconnect();
+    chain.node?.disconnect();
+    chain.node?.destroy();
+    chain.gate.disconnect();
+    chain.gate.port.postMessage('destroy');
+  }
+
+  // 门控的工作方式:mode 为 'vad' 时由门控判定开口(自由说话),'open' 时直通(按键说话 / 喊话 / 广播);threshold 为灵敏度滑块的值
+  setGate(config) {
+    this.gateConfig = config;
+    this.chain?.gate.port.postMessage({ type: 'config', ...config });
+  }
+
+  // 音频线程的回报:门开 / 关(onVad)、麦克风音量(onMeter,约 43 毫秒一次)。回调由界面层挂上
+  onGate(gate, data) {
+    if (this.chain?.gate !== gate) return;
+    if (data.type === 'meter') {
+      this.micLevel = data.level;
+      this.onMeter?.(data.level);
+    } else if (data.type === 'vad') {
+      this.gateSpeaking = data.speaking;
+      voiceDebug?.('gate', data.speaking ? 'open' : 'close', 'level=' + data.level.toFixed(4), 'prob=' + (this.chain.node ? data.prob.toFixed(2) : '-'));
+      this.onVad?.(data.speaking);
+    }
+  }
+
+  // 麦克风没了(关麦、设备拔出):门控视为已关,音量归零
+  gateClosed() {
+    this.micLevel = 0;
+    this.onMeter?.(0);
+    if (!this.gateSpeaking) return;
+    this.gateSpeaking = false;
+    this.onVad?.(false);
+  }
+
+  // 麦克风实时音量(均方根,0~1;降噪开着时是降噪之后的)
+  level() {
+    return this.micLevel || 0;
+  }
+
+  releaseMic() {
+    this.micEpoch = (this.micEpoch || 0) + 1;
+    this.raw?.stop();
+    this.raw = null;
+    this.dropChain(this.chain);
+    this.chain = null;
+    this.mic?.stop();
+    this.mic = null;
+    this.gateClosed();
+    this.sendHold = null;
+    this.route();
+    this.update();
+  }
+
+  // 扬声器输出设备:已有和之后新建的播放元素都切过去;空字符串为系统默认
+  setOutput(deviceId) {
+    this.outputId = deviceId;
+    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio)]) if (audio) this.applySink(audio);
+    this.audioContext?.setSinkId?.(deviceId).catch(error => console.warn('提示音输出设备切换失败', error));
+    // 能不能走放大支路与选的扬声器有关(见 applyVolume)
+    this.route();
+  }
+
+  applySink(audio) {
+    if (this.outputId !== undefined && audio.setSinkId) audio.setSinkId(this.outputId).catch(error => console.warn('输出设备切换失败', error));
+  }
+
+  resumeAudio() {
+    // 提示音(作战通知、@我、进出频道)的音频上下文不依赖开麦:首次用户交互时创建并唤醒
+    if (!this.audioContext) {
+      this.audioContext = new AudioContext();
+      // 上下文被挂起或恢复时重算一次:放大支路只在它运行时才能用,停了要立刻退回播放元素出声
+      this.audioContext.onstatechange = () => this.route();
+      if (this.outputId) this.audioContext.setSinkId?.(this.outputId).catch(error => console.warn('提示音输出设备切换失败', error));
+    }
+    this.audioContext.resume().catch(() => {});
+    // 降噪链在另一个上下文里:它被浏览器挂起时麦克风会没声音,一并唤醒
+    this.noiseContext?.resume().catch(() => {});
+    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio)]) audio?.play().catch(() => {});
+  }
+
+  // ===== 转发模式(自研音频转发服务)=====
+  // 进入语音频道即连接,离开或实时连接断开即断开;谁能听到谁由服务端按槽位决定
+  syncSfu() {
+    const want = Boolean(this.state?.member?.room);
+    if (want && !this.sfu && !this.retryTimer) {
+      this.joinSfu().catch(error => {
+        console.warn('语音服务器连接失败', error);
+        this.leaveSfu();
+        this.retrySfu(5000);
+      });
+    }
+    if (!want && this.sfu) this.leaveSfu();
+  }
+
+  // 延迟后重新接入;同一时间只保留一个重连定时器
+  retrySfu(ms) {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.syncSfu();
+    }, ms);
+  }
+
+  async joinSfu() {
+    const pc = new RTCPeerConnection({ iceServers: this.state.iceServers, iceTransportPolicy: this.state.iceRelayOnly ? 'relay' : 'all' });
+    const sfu = { pc, quality: null };
+    this.sfu = sfu;
+    sfu.sender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+    for (let i = 0; i < this.state.sfu; i++) {
+      const audio = document.createElement('audio');
+      audio.autoplay = true;
+      audio.srcObject = new MediaStream([pc.addTransceiver('audio', { direction: 'recvonly' }).receiver.track]);
+      audio.dataset.slot = i;
+      this.applySink(audio);
+      document.body.append(audio);
+      this.slotAudios.push(audio);
+    }
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') this.tuneSender(sfu);
+      // 连接失败(服务器重启、网络中断):断开后重连
+      if (pc.connectionState === 'failed' && this.sfu === sfu) {
+        this.leaveSfu();
+        this.retrySfu(2000);
+      }
+      this.update();
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    const { sdp, slots } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp });
+    if (this.sfu !== sfu) return;
+    // 服务端答复里加上 FEC、DTX、码率上限,浏览器发送时据此编码
+    await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
+    this.slots = slots;
+    this.route();
+    this.update();
+  }
+
+  leaveSfu() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.sfu?.pc.close();
+    this.sfu = null;
+    for (const audio of this.slotAudios) {
+      this.dropBoost(audio);
+      audio.remove();
+    }
+    this.slotAudios = [];
+    this.slots = [];
+    this.update();
+  }
+
+  // 转发服务重启:丢弃旧连接立即重连
+  resetSfu() {
+    this.leaveSfu();
+    this.retrySfu(Math.random() * 1500);
+  }
+
+  setSlots(slots) {
+    this.slots = slots;
+    this.route();
+  }
+
+  routeSfu(self) {
+    const track = self?.role !== 'guest' && this.mic?.readyState === 'live' ? this.mic : null;
+    if (this.sfu && track !== this.sfu.requestedTrack) {
+      this.sfu.requestedTrack = track;
+      this.sfu.sender.replaceTrack(track).catch(error => console.warn('语音发送异常', error));
+    }
+    const room = self?.room && this.state.rooms.find(item => item.id === self.room);
+    this.slotAudios.forEach((audio, index) => {
+      const id = this.slots[index];
+      const other = id && this.state.members.find(item => item.id === id);
+      // 粘滞槽位:对方刚因安静停麦(说话态已清空),服务端还给他留着槽位。同频道且仍有发言权就不静音,对方再开口时首包直接出声;
+      // 离开频道、被禁言、频道模式收回发言权或槽位被清空,立即静音
+      const sticky = Boolean(other && !other.talking && room && other.room === room.id && canSpeakIn(other, room));
+      const muted = this.deafened || !other || !(canHear(other, self, this.state.rooms) || sticky);
+      this.applyVolume(audio, id, muted);
+      if (voiceDebug) this.debugListen(audio, 'slot', index, id, sticky, muted);
+    });
+  }
+}

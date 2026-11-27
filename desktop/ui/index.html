@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title data-i18n="title"></title>
+  <style>
+    :root { --green: #0284c7; --bar-text: #fff; --bar-hover: #ffffff2e; --close-hover: #e81123; }
+    body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: 48px 1fr; place-items: center; background: #1a1c1f; color: #eee; font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif; }
+    header { place-self: stretch; display: flex; align-items: center; padding-left: 14px; background: var(--green); color: var(--bar-text); user-select: none; }
+    .win-controls { display: flex; align-self: stretch; margin-left: auto; }
+    .win-controls button { display: grid; place-items: center; width: 46px; padding: 0; border-radius: 0; background: transparent; }
+    .win-controls button:hover { background: var(--bar-hover); }
+    #win-close:hover { background: var(--close-hover); }
+    .win-controls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    form { width: 340px; display: grid; gap: 12px; }
+    h1 { margin: 0; font-size: 20px; }
+    input { padding: 8px 10px; border: 1px solid #444; border-radius: 6px; background: #111; color: #eee; font: inherit; }
+    button { padding: 8px; border: 0; border-radius: 6px; background: var(--green); color: var(--bar-text); font: inherit; cursor: pointer; }
+    small { color: #999; }
+    #error { color: #f87171; min-height: 1.5em; margin: 0; }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-win-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-win-max" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></symbol>
+    <symbol id="i-win-restore" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-win-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+  </svg>
+  <header data-tauri-drag-region="deep"><span data-i18n="product"></span>
+    <div class="win-controls">
+      <button type="button" id="win-min" data-i18n-title="minimize"><svg aria-hidden="true"><use href="#i-win-min"/></svg></button>
+      <button type="button" id="win-max" data-i18n-title="maximize"><svg aria-hidden="true"><use href="#i-win-max"/></svg></button>
+      <button type="button" id="win-close" data-i18n-title="close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
+    </div>
+  </header>
+  <form id="form">
+    <h1 data-i18n="heading"></h1>
+    <input name="url" required data-i18n-aria-label="address" placeholder="https://voice.example.com" value="http://localhost:7419" autocomplete="url">
+    <small data-i18n="hint"></small>
+    <button type="submit" data-i18n="connect"></button>
+    <p id="error" role="alert"></p>
+  </form>
+  <script>
+    const dictionaries = window.desktopTranslations;
+    const saved = localStorage.getItem('echo-lang');
+    const lang = Object.hasOwn(dictionaries, saved) ? saved : (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
+    const words = dictionaries[lang];
+    document.documentElement.lang = lang;
+    for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = words[node.dataset.i18n];
+    for (const button of document.querySelectorAll('[data-i18n-title]')) {
+      button.title = words[button.dataset.i18nTitle];
+      button.setAttribute('aria-label', button.title);
+    }
+    for (const node of document.querySelectorAll('[data-i18n-aria-label]')) node.setAttribute('aria-label', words[node.dataset.i18nAriaLabel]);
+
+    const currentWindow = window.__TAURI__.window.getCurrentWindow();
+    const maximize = document.querySelector('#win-max');
+    document.querySelector('#win-min').onclick = () => currentWindow.minimize();
+    maximize.onclick = () => currentWindow.toggleMaximize();
+    document.querySelector('#win-close').onclick = () => currentWindow.close();
+    async function updateMaximize() {
+      const maximized = await currentWindow.isMaximized();
+      maximize.title = maximized ? words.restore : words.maximize;
+      maximize.setAttribute('aria-label', maximize.title);
+      maximize.querySelector('use').setAttribute('href', maximized ? '#i-win-restore' : '#i-win-max');
+    }
+    currentWindow.onResized(updateMaximize);
+    updateMaximize();
+
+    // 提交后由 Rust 保存地址并重启到新服务器
+    const form = document.querySelector('#form');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      try {
+        await window.__TAURI__.core.invoke('connect', { url: form.elements.url.value.trim() });
+      } catch (error) {
+        const message = String(error);
+        const key = ['invalidUrl', 'unsupportedScheme', 'missingWindow'].find(key => dictionaries['zh-CN'][key] === message);
+        document.querySelector('#error').textContent = key ? words[key] : message;
+      }
+    };
+  </script>
+</body>
+</html>

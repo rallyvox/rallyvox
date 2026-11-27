@@ -1,0 +1,31 @@
+# 回声公会服务端 systemd 单元模板:复制到 /etc/systemd/system/echo-guild.service
+# 前提:代码在 /opt/echo-guild,数据在 /var/lib/echo-guild(归 echoguild 用户),
+# 配置在 /etc/echo-guild.env(权限 600,内容参考 .env.example,须含 DATA_DIR=/var/lib/echo-guild)。
+[Unit]
+Description=RallyVox echo-guild
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=echoguild
+Group=echoguild
+WorkingDirectory=/opt/echo-guild
+EnvironmentFile=/etc/echo-guild.env
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning /opt/echo-guild/server.mjs
+Restart=on-failure
+RestartSec=3
+# 收到 SIGTERM 后优雅退出:断开实时连接、结束转发服务、关库
+KillSignal=SIGTERM
+TimeoutStopSec=15
+# 300 人在线时每人一条实时连接,另有转发服务的套接字
+LimitNOFILE=65536
+
+# 基础加固:除数据目录外整个文件系统只读
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# 自定义了 BACKUP_DIR 且不在数据目录内时,把它也加到这里
+ReadWritePaths=/var/lib/echo-guild
+
+[Install]
+WantedBy=multi-user.target

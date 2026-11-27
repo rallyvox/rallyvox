@@ -1,0 +1,9 @@
+# 回声公会 Docker 部署自动更新(由 echo-guild-docker-pull.timer 触发);安装到 /etc/systemd/system/
+[Unit]
+Description=回声公会 Docker 部署自动更新
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/echo-guild-docker-deploy

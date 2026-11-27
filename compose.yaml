@@ -1,0 +1,75 @@
+# 回声公会 Docker 部署
+#   只启动服务端:       docker compose up -d
+#   加 TURN 中继:       docker compose --profile turn up -d
+#   加自动 HTTPS(443): docker compose --profile https up -d
+#   全部:               docker compose --profile turn --profile https up -d
+# 配置写在同目录的 .env(参考 .env.example)。
+# 超过 12 人(或 300 人团战)要启用音频转发:在 .env 里设
+#   SFU_BIN=/usr/local/bin/rallyvox-sfu 与 SFU_PUBLIC_IP=<公网IP>,并在防火墙放行下面映射的 UDP 端口段。
+# 预构建镜像:docker compose pull;想从源码构建:docker compose build。
+
+services:
+  echo-guild:
+    image: ${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+    read_only: true
+    # 只对本机开放,由 Caddy 或你自己的 nginx 提供 HTTPS
+    ports:
+      - "127.0.0.1:7419:7419"
+      # 音频转发:每个工作线程一个 UDP 端口(SFU_PORT 起连续,默认 3479–3486),须对公网开放。
+      # 转发服务把容器内的端口号告诉客户端,所以两边端口号必须相同;改 SFU_PORT 时两边一起改
+      - "3479-3486:3479-3486/udp"
+    volumes:
+      - guild-data:/app/data
+
+  # 自动 HTTPS:需要域名解析到本机、80/443 端口可用(国内服务器需备案)
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [echo-guild]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # TURN 中继:跨国或严格防火墙时使用。用主机网络,便于转发大量 UDP 端口
+  coturn:
+    image: coturn/coturn:4.6
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+      TURN_REALM: ${TURN_REALM:-echo-guild}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    tmpfs:
+      - /tmp:mode=1777
+    volumes:
+      - ./deploy/turnserver.conf:/etc/coturn/turnserver.conf:ro
+      - ./deploy/certs:/certs:ro
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        config=$$(mktemp /tmp/turnserver.XXXXXX)
+        {
+          cat /etc/coturn/turnserver.conf
+          printf '\nstatic-auth-secret=%s\n' "$${TURN_SECRET:?Set TURN_SECRET in .env}"
+        } > "$$config"
+        unset TURN_SECRET
+        exec turnserver -c "$$config" --realm="$$TURN_REALM" $${TURN_EXTERNAL_IP:+--external-ip="$$TURN_EXTERNAL_IP"}
+
+volumes:
+  guild-data:
+  caddy-data:
+  caddy-config:

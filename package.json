@@ -1,0 +1,12 @@
+{
+  "name": "echo-guild",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=22.9.0" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server.mjs",
+    "check": "node --check server.mjs && node --check server/core.mjs && node --check server/sfu.mjs && node --check server/backup.mjs && node --check server/auth.mjs && node --check server/rooms.mjs && node --check server/chat.mjs && node --check server/alerts.mjs && node --check server/integrations.mjs && node --check store.mjs && node --check plugins/eve.mjs && node --check public/app.js && node --check public/app/dialogs.js && node --check public/app/composer.js && node --check public/app/alerts.js && node --check public/app/integrations.js && node --check public/app/mobile.js && node --check public/voice.js && node --check public/vad-core.js && node --check public/vad-worklet.js && node --check public/model.js && node --check public/overlay.js && node --check public/overlay-view.js && node --check public/i18n.js && node --check public/i18n/app.js && node --check public/i18n/html.js && node --check public/i18n/server.js"
+  }
+}

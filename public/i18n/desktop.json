@@ -1,0 +1,32 @@
+{
+  "zh-CN": {
+    "title": "集声 · 连接服务器",
+    "product": "集声",
+    "heading": "连接服务器",
+    "address": "服务器地址",
+    "hint": "填写服主提供的 HTTPS 地址。本机回环地址也可使用 HTTP。",
+    "connect": "连接",
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "close": "关闭",
+    "invalidUrl": "地址格式不对,例如 https://voice.example.com",
+    "unsupportedScheme": "请使用 HTTPS 地址。只有本机回环地址可以使用 HTTP。",
+    "missingWindow": "主窗口不存在"
+  },
+  "en": {
+    "title": "RallyVox · Connect to a Server",
+    "product": "RallyVox",
+    "heading": "Connect to a server",
+    "address": "Server address",
+    "hint": "Enter the HTTPS address from your server admin. You can also use HTTP for loopback addresses.",
+    "connect": "Connect",
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close",
+    "invalidUrl": "Enter a valid server address, such as https://voice.example.com.",
+    "unsupportedScheme": "Use an HTTPS address. HTTP is allowed only for loopback addresses.",
+    "missingWindow": "The main window is unavailable."
+  }
+}

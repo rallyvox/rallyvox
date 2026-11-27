@@ -1,0 +1,278 @@
+# 部署指南
+
+两种部署方式任选其一:Docker(第一节)或 Linux 裸机(第二节)。第三节的端口与内核设置两种方式都要做;超过 12 人同时语音必须启用音频转发服务。
+
+## 一、Docker 部署
+
+**一行开服(推荐)**
+
+在已装好 Docker 与 Docker Compose v2 的 Linux 服务器上,用 root 执行(域名已解析到本机,80 / 443 端口可用):
+
+```sh
+curl -fsSL https://rallyvox.app/install.sh | sudo sh
+```
+
+脚本(即仓库里的 `deploy/install.sh`,官网上的 `site/install.sh` 与它逐字节一致)会:
+
+1. 检查 Docker 与 Compose;没装 Docker 时给出官方安装命令,问你要不要现在装;
+2. 询问域名、社区名、是否启用音频转发(启用时自动探测公网 IPv4,可改);
+3. 生成 48 位随机的会长恢复码,在 `/opt/echo-guild` 写好 `compose.yaml`(服务端 + Caddy 自动 HTTPS)、`.env`(权限 600)与 `Caddyfile`;
+4. 启用音频转发时写 `/etc/sysctl.d/90-echo-guild.conf` 调大 UDP 缓冲(见第三节);
+5. 拉取镜像并启动,等服务就绪后打印访问地址与会长恢复码。
+
+- 目录里已有 `.env` 时脚本拒绝覆盖,要重装请先备份并移走。
+- 可用环境变量预先回答、无人值守:`RV_DOMAIN`、`RV_NAME`、`RV_SFU`(`y` / `n`)、`RV_PUBLIC_IP`、`RV_YES=1`;`RV_DIR` 换安装目录;`RV_IMAGE` 换镜像(只接受正式版本:`:stable` 或版本号)。
+- 国内未备案的服务器 80 / 443 会被拦截,Caddy 申请不到证书,请按下面的手动部署自建 nginx。
+- 脚本不配置 TURN 中继,需要时按下面的说明加上。
+
+**手动部署**
+
+1. 下载 `compose.yaml`、`.env.example` 和 `deploy/` 目录。把 `.env.example` 复制为 `.env`,填写 `PUBLIC_ORIGIN`、社区名称和会长恢复码 `OWNER_CODE`(用于注册频道所有者和找回其密码,需难以猜测)。`INVITE_CODE` 为可选的长期邀请码,一般留空,改用界面里的邀请链接。随机串可以用 `node -p "require('node:crypto').randomBytes(24).toString('hex')"` 生成。
+2. 选择启动方式:
+
+   | 场景 | 命令 |
+   | --- | --- |
+   | 只启动服务端(已有 nginx 等反向代理) | `docker compose up -d` |
+   | 加自动 HTTPS(Caddy,需要 80/443 端口,国内服务器需备案) | `docker compose --profile https up -d` |
+   | 再加 TURN 中继 | `docker compose --profile https --profile turn up -d` |
+
+   使用 Caddy 时,在 `.env` 设置 `DOMAIN`,令 `PUBLIC_ORIGIN=https://<DOMAIN>`、`TRUST_PROXY=1`。自建 nginx 时需转发到 `127.0.0.1:7419`,并对 `/events` 关闭缓冲(`proxy_buffering off`),同时传递 `X-Real-IP`,模板见 `deploy/nginx.conf`。
+3. 更新:`docker compose pull && docker compose up -d`。
+4. **国内未备案服务器**:80/443 会被拦截,不要用 Caddy。改用自己的 nginx 在非标准端口(如 8443)提供 HTTPS,`PUBLIC_ORIGIN` 带上端口;证书用 certbot 的 DNS 验证申请。国内服务器拉不到 Docker Hub 时,可以只拉 `ghcr.io` 上的服务端镜像,coturn 改用系统软件源安装(`apt install coturn`)。
+
+**TURN 中继**
+
+异地和跨国语音取决于双方网络的 WebRTC 连通性。默认只尝试直连,跨国直连经常失败或丢包,建议部署 TURN 中继:
+
+- 中继放在线路质量好的地区(如香港、日本、新加坡)。把证书放到 `deploy/certs/`(`fullchain.pem`、`privkey.pem`),按需修改 `deploy/turnserver.conf`,然后启用 `turn` 配置。防火墙需放行 3478(UDP/TCP)、5349(TCP)和 49160–50160(UDP)。
+- 在 `.env` 里填写 `TURN_URLS`、`TURN_SECRET`(用上面的命令生成)、`TURN_REALM`,云服务器还要填 `TURN_EXTERNAL_IP=公网IP/内网IP`。服务器会给每位成员签发 24 小时有效的临时凭据。
+- 跨国直连不稳定时,设 `ICE_RELAY_ONLY=1`,所有语音强制走中继;中继放在国内带宽较小的服务器上时只作兜底,不要开。
+- 玩家开着代理 TUN 或全局模式时,语音会先绕到代理节点再回中继,延迟大增,UDP 也可能不通。请让玩家把中继服务器 IP 设为直连。
+
+**镜像标签**
+
+对外部署一律使用 `ghcr.io/rallyvox/rallyvox:stable`:它只在打 `v*` 标签发布正式版本时更新,支持 amd64 与 arm64。`compose.yaml` 的默认值与一行开服脚本都是它。`:latest` 跟随主分支的每次提交,仅供开发者内部测试。
+
+**同主域多社区切换(`HUB_DOMAIN`)**
+
+几个实例部署在同一主域的不同子域名下时(如 `cn.example.com`、`us.example.com:8443`),在每个实例的 `.env` 里填同一个主域名:
+
+```ini
+HUB_DOMAIN=example.com
+```
+
+- 成员访问过的实例会记进浏览器里跨子域名的 Cookie `rv_guilds`(只含主机与端口、社区名、主色,最多 10 条,不含账号信息);记了 2 个以上时,顶栏社区名旁出现切换入口,登录窗口底部也会列出其余实例。跳转一律走 `https://`。
+- 登录状态各实例互不相通,切过去要在那边各自登录。
+- 只有请求的 Host 是这个主域名本身或它的子域名时才生效;写错(不是合法域名)服务端会拒绝启动。
+- 部署在 `rallyvox.app` 子域名下的实例(`HUB_DOMAIN=rallyvox.app`)还会出现在官网首屏的「已加入的社区」快捷条里。
+
+
+**启用音频转发(超过 12 人必开)**
+
+镜像里已带转发服务 `/usr/local/bin/rallyvox-sfu`(构建镜像时编译,amd64 / arm64 都有),默认不启用。在 `.env` 里加两行后 `docker compose up -d`:
+
+```ini
+SFU_BIN=/usr/local/bin/rallyvox-sfu
+SFU_PUBLIC_IP=<服务器公网 IP>
+```
+
+- `compose.yaml` 已把 UDP `3479-3486` 映射到宿主机,防火墙 / 安全组要放行这一段。
+- 转发服务把容器内的端口号告诉客户端,宿主机与容器的端口号必须相同。要换端口时改 `.env` 的 `SFU_PORT`,并把 `compose.yaml` 里映射的两边一起改。
+- 工作线程数默认等于 CPU 核数(最多 8),每个线程占一个端口;核数少于 8 时多映射的端口闲置,不影响使用。
+
+**备份目录**
+
+容器根文件系统只读,只有数据卷 `/app/data` 可写。定时备份默认写到 `/app/data/backups`,不用改;自定义 `BACKUP_DIR` 时必须放在 `/app/data` 里面。备份和数据库在同一个数据卷上,防不了整盘损坏,请定期拷到别处:
+
+```sh
+docker compose cp echo-guild:/app/data/backups ./backups
+```
+
+**自动更新(Docker)**
+
+打 `v*` 标签发版时,工作流除了版本号标签还会更新 `:stable`(见上文「镜像标签」)。要自动更新的服务器把 `.env` 里的 `ECHO_IMAGE` 指向 `:stable`,再装上部署脚本(宿主机需要有 `curl`):
+
+```sh
+install -o root -g root -m 755 deploy/echo-guild-docker-deploy.sh /usr/local/bin/echo-guild-docker-deploy
+```
+
+脚本每次运行:拉取镜像 → 镜像没变就直接退出(不备份、不重启,不打断语音)→ 在线备份数据库到数据卷的 `backups/pre-deploy-<时间>.db`(保留 5 份,不动定时备份的 `guild-*.db`)→ 只重建主服务(不动同一份 compose 里的 Caddy、coturn)→ 健康检查最多 15 秒;失败就把镜像标签指回旧镜像并重建,以退出码 1 结束。
+
+- 回滚只换回旧镜像,**不恢复数据库**;确实需要时用上面那份 `pre-deploy-*.db` 按第四节手动恢复。
+- 部署失败的镜像记在 `/var/lib/echo-guild-docker-deploy/failed`,同一个镜像不再重试(否则定时器每 2 分钟重启一次服务);修复后重新发版即可。
+- 默认 compose 目录是 `/opt/echo-guild`、服务名 `echo-guild`、健康检查地址 `http://127.0.0.1:7419/api/state`。不一样时(比如换了目录,或没有把 7419 映射到宿主机)写进 `/etc/echo-guild-docker-deploy.env`:
+
+  ```sh
+  COMPOSE_DIR=/srv/my-voice
+  SERVICE=echo-guild
+  HEALTH=http://127.0.0.1:7419/api/state
+  ```
+
+- 脚本不会更新它自己,仓库里的脚本有改动时要手动同步到服务器。
+
+触发方式二选一:
+
+**方式 A:打标签后由 GitHub Actions 经 SSH 触发**(服务器的 SSH 端口对 GitHub 开放时用)
+
+1. 生成一对部署专用的密钥(`ssh-keygen -t ed25519 -f deploy_key -N ""`),公钥加进服务器的 `authorized_keys`,并限定这把钥匙只能执行部署脚本:
+
+   ```
+   command="sudo /usr/local/bin/echo-guild-docker-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding ssh-ed25519 AAAA... deploy
+   ```
+
+   用 root 登录时去掉 `sudo`;用普通用户时在 sudoers 里只放行这一条命令:`<用户名> ALL=(root) NOPASSWD: /usr/local/bin/echo-guild-docker-deploy`。
+2. 在仓库的 Settings → Secrets and variables → Actions 里添加:
+
+   | Secret | 必填 | 说明 |
+   | --- | --- | --- |
+   | `DEPLOY_HOST` | 是 | 服务器域名或 IP |
+   | `DEPLOY_KEY` | 是 | 上一步的私钥全文 |
+   | `DEPLOY_USER` | 否 | 登录用户,默认 `root` |
+   | `DEPLOY_PORT` | 否 | SSH 端口,默认 `22` |
+   | `DEPLOY_HOST_KEY` | 否 | `ssh-keyscan -p <端口> <主机>` 的输出;填了就严格校验主机公钥,不填则首次连接时接受 |
+   | `DEPLOY_CMD` | 否 | 远端执行的命令,默认 `/usr/local/bin/echo-guild-docker-deploy`(用了上面的 `command=` 限定时以服务器那边为准) |
+
+没配 `DEPLOY_HOST` 或 `DEPLOY_KEY` 时这一步自动跳过,不影响镜像构建。镜像是私有的也不用在服务器上存令牌:工作流把本次运行的临时令牌经标准输入交给脚本,脚本在临时目录里登录,结束即删。
+
+**方式 B:服务器定时器每 2 分钟自己检查**(SSH 不对 GitHub 开放的服务器,例如国内节点)
+
+```sh
+install -m 644 deploy/echo-guild-docker-pull.service deploy/echo-guild-docker-pull.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now echo-guild-docker-pull.timer
+```
+
+只需要服务器能主动连出去拉镜像,不用开放任何入站端口。私有镜像要先在服务器上用 root 执行一次 `docker login ghcr.io`(用只有 `read:packages` 权限的令牌),公开镜像不用。更新记录:`journalctl -u echo-guild-docker-pull`。
+
+## 二、Linux 裸机部署
+
+需要 Node.js 22.9 或更新版本(模板按 `/usr/bin/node` 写),无需安装 npm 依赖。
+
+1. 建用户和目录,放代码:
+
+   ```sh
+   useradd --system --home /var/lib/echo-guild --shell /usr/sbin/nologin echoguild
+   install -d -o echoguild -g echoguild -m 700 /var/lib/echo-guild
+   install -d /opt/echo-guild
+   # 把 server.mjs store.mjs package.json LICENSE server/ public/ plugins/ 放进 /opt/echo-guild
+   ```
+
+2. 配置:把 `.env.example` 复制为 `/etc/echo-guild.env`(权限 600),填 `PUBLIC_ORIGIN`、`OWNER_CODE` 等,并加上 `DATA_DIR=/var/lib/echo-guild`、`TRUST_PROXY=1`。
+3. 服务:`deploy/echo-guild.service` 复制到 `/etc/systemd/system/`,然后 `systemctl daemon-reload && systemctl enable --now echo-guild`。模板把整个文件系统设为只读,只有 `/var/lib/echo-guild` 可写;自定义的 `BACKUP_DIR` 不在数据目录里时,要加进 `ReadWritePaths`。
+4. 反向代理:`deploy/nginx.conf` 是 HTTPS 模板,换成自己的域名和证书路径。`/events` 与 `/overlay-events` 已关闭缓冲并把空闲超时放到 1 小时,否则实时推送会卡住或被掐断。
+5. 自动更新(可选):`deploy/echo-guild-pull.sh`、`deploy/echo-guild-deploy.sh` 安装到 `/usr/local/bin/`(去掉 `.sh` 后缀),`echo-guild-pull.service` 与 `.timer` 安装到 systemd。定时器每 2 分钟拉一次版本标签,发现新版本就:校验语法 → 在线备份数据库 → 停服替换代码 → 健康检查,失败自动回滚代码和数据库。`echo-guild-pull.sh` 里的仓库地址与部署密钥路径按自己的改。**这两个脚本更新后要手动同步到服务器**,自动更新不会更新它们自己。
+
+**转发服务的安装与更新**
+
+转发服务是独立的可执行文件,不在代码包里,自动更新也不会动它。不要在小内存的线上机器上编译(链接阶段很吃内存),用下面任一种办法拿到文件:
+
+- 从镜像里取(静态链接,同架构的 Linux 都能跑):
+
+  ```sh
+  docker create --name sfu-tmp <镜像地址>
+  docker cp sfu-tmp:/usr/local/bin/rallyvox-sfu .
+  docker rm sfu-tmp
+  ```
+
+- 在同架构、系统版本不高于服务器的 Linux 机器上编译:`cd sfu && cargo build --release`,产物是 `sfu/target/release/rallyvox-sfu`。
+
+传到服务器后安装并重启(先放临时名字再改名,避免覆盖正在运行的文件):
+
+```sh
+install -m 755 rallyvox-sfu /usr/local/bin/rallyvox-sfu.new
+mv /usr/local/bin/rallyvox-sfu.new /usr/local/bin/rallyvox-sfu
+systemctl restart echo-guild
+```
+
+在 `/etc/echo-guild.env` 里设 `SFU_BIN=/usr/local/bin/rallyvox-sfu` 与 `SFU_PUBLIC_IP=<公网 IP>`。转发服务与服务端的指令格式要配套,升级服务端的版本说明里提到转发服务有改动时,两个一起更新。
+
+## 三、300 人语音:网络与内核
+
+**端口与防火墙**
+
+| 用途 | 端口 | 说明 |
+| --- | --- | --- |
+| 网页与接口 | TCP 443(或自选的 HTTPS 端口) | 经 nginx / Caddy 反向代理到本机 7419;7419 不要对外开放 |
+| 音频转发 | UDP 3479–3486 | 每个工作线程一个,`SFU_PORT` 起连续 |
+| TURN 中继 | UDP + TCP 3478、TCP 5349(TLS) | 客户端连不上转发端口时兜底 |
+| TURN 中继端口段 | UDP 49160–50160 | 与 `deploy/turnserver.conf` 的 `min-port` / `max-port` 一致 |
+
+云服务器的安全组和系统防火墙两处都要放行。
+
+**`SFU_PUBLIC_IP` 必须填公网 IP**
+
+转发服务把这个地址告诉客户端。不填时是 `127.0.0.1`,只有服务器本机能连上语音,外网成员进频道后一直连不上。
+
+- 云服务器网卡上通常只有内网 IP(公网 IP 由云厂商做 NAT):`SFU_BIND` 保持 `0.0.0.0`,`SFU_PUBLIC_IP` 填公网 IP。
+- 只能填 IP,不能填域名。
+- 不用就整行删掉或注释掉,**不要写成 `SFU_PUBLIC_IP=` 留空**:空值会让转发服务启动即退出并反复重启。
+- 公网部署却没填时,服务端启动会打印一行提示,诊断接口也会报 `sfu_public_ip`。
+
+**UDP 缓冲区**
+
+Linux 默认的 UDP 收发缓冲只有约 200KB,几百人同时在线、多人说话时会在内核里丢包。在宿主机上(Docker 部署也是改宿主机)新建 `/etc/sysctl.d/90-echo-guild.conf`:
+
+```ini
+net.core.rmem_max=16777216
+net.core.wmem_max=16777216
+net.core.rmem_default=2097152
+```
+
+执行 `sysctl --system` 生效,然后重启服务端。
+
+**中继配额**
+
+`deploy/turnserver.conf` 的 `total-quota=600`、端口段 1001 个,按 300 人全部走中继留了余量。中继流量全部经过这台服务器,带宽小的机器只适合兜底,不要开 `ICE_RELAY_ONLY`。
+
+## 四、备份与恢复
+
+所有数据(账号、频道、聊天记录、图片)都在数据目录的 `guild.db` 一个文件里。
+
+- **定时备份**:默认每 24 小时一次,不停服、不阻塞读写,存到 `<数据目录>/backups/guild-<日期>-<时间>.db`,保留最近 7 份。用 `BACKUP_INTERVAL_HOURS`(`0` 关闭)、`BACKUP_KEEP`、`BACKUP_DIR` 调整。
+- **手动备份**(服务运行中即可):
+
+  ```sh
+  node --disable-warning=ExperimentalWarning /opt/echo-guild/server/backup.mjs /var/lib/echo-guild /root/guild-manual.db
+  # Docker:
+  docker compose exec echo-guild node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
+  ```
+
+- **发版备份**:自动更新脚本每次部署前先做一次在线备份,存到 `/var/backups/echo-guild/guild-<时间>.db`,保留 5 份。
+- **异地存放**:备份默认和数据库在同一块盘上,请用 rsync / scp / 对象存储定期拷走。
+- 不要在服务运行时直接复制 `guild.db`:最近的写入还在 `guild.db-wal` 里,单独复制主文件得到的可能是旧数据甚至损坏的库。
+
+**恢复**(必须先停服,并删掉旧的 `guild.db-wal`、`guild.db-shm`,否则旧日志会被套用到恢复出来的库上):
+
+```sh
+systemctl stop echo-guild
+rm -f /var/lib/echo-guild/guild.db-wal /var/lib/echo-guild/guild.db-shm
+cp /var/lib/echo-guild/backups/guild-<日期>-<时间>.db /var/lib/echo-guild/guild.db
+chown echoguild:echoguild /var/lib/echo-guild/guild.db
+systemctl start echo-guild
+```
+
+Docker:
+
+```sh
+docker compose stop echo-guild
+docker compose run --rm --no-deps --entrypoint sh echo-guild -c \
+  'rm -f /app/data/guild.db-wal /app/data/guild.db-shm && cp /app/data/backups/guild-<日期>-<时间>.db /app/data/guild.db'
+docker compose up -d
+```
+
+## 五、运行状态与排查
+
+- 在「社区资料 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
+- `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志。
+- 日志:`journalctl -u echo-guild`;自动更新记录:`journalctl -u echo-guild-pull`。
+
+## 六、300 人上线前真机验收清单
+
+以下各项在开发机(Windows)上验证不了或只验证了一部分,上线前要在真实环境逐项过一遍。
+
+1. **优雅退出(Linux)**:`systemctl stop echo-guild` 应在 15 秒内结束,日志无报错;停止后数据目录里没有残留的 `guild.db-wal`(或大小为 0),再启动数据完整。再用 `systemctl kill -s SIGINT echo-guild` 试一次,结果相同(`SIGTERM` 与 `SIGINT` 走同一条退出路径)。
+2. **转发服务崩溃恢复**:语音频道里有人时执行 `pkill -ABRT rallyvox-sfu` 模拟工作线程 panic。日志应出现「转发服务退出(SIGABRT),2 秒后重启」,客户端几秒内自动重连、语音恢复;诊断接口 `sfu.restarts` 加一。
+3. **公网多人通话与中继兜底**:至少 3 个不同网络(含手机热点)的客户端同时通话,信号格正常;再让其中一个客户端处于屏蔽 UDP 的网络(或临时设 `ICE_RELAY_ONLY=1`),确认经 TURN 中继仍能通话。
+4. **EVE 登录与同步**:在 CCP 开发者后台注册应用、填回调地址,用真实角色走一遍登录、绑定小号、切换主角色,手动同步一次规则,核对身份映射。
+5. **Windows 桌面端**:安装包实机加载服务器;游戏在前台时全局按键说话、悬浮窗、系统通知与任务栏闪烁正常。
+6. **Docker 多架构**:amd64 与 arm64 机器各拉一次镜像,按第一节启用转发服务,确认 `rallyvox-sfu` 能启动、多人通话正常、只读容器下定时备份能写出文件。

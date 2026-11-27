@@ -1,0 +1,251 @@
+// 作战通知:横幅、通知列表与发布表单、响应的增量更新、提醒合并与响铃、外部推送配置
+import { isGlobal, manages, roles } from '../model.js';
+import { setHtml } from '../overlay-view.js';
+
+export function initAlerts(ctx) {
+  const {
+    $, esc, tr, desktop, api, voice, notify, rooms, members, roomName, icon, setText, render, bindForm, enterRoom,
+  } = ctx;
+
+  // ===== 作战通知 =====
+  const alertsDialog = $('#alerts-dialog');
+  const alertForm = $('#alert-form');
+  const alertStatuses = ['ack', 'omw', 'no'];
+  const webhookTypes = ['discord', 'telegram', 'slack', 'wecom', 'dingtalk', 'feishu'];
+  // 本次打开页面期间手动关掉的横幅
+  const hiddenAlerts = new Set();
+  const serverNow = () => Date.now() + ctx.clockOffset;
+  const alertActive = alert => !alert.closedAt && serverNow() < (alert.startAt || alert.at) + 2 * 3_600_000;
+  const canPublishAlert = () => Boolean(ctx.state.member && (isGlobal(ctx.state.member.role) || ['ca', 'ca2'].includes(ctx.state.member.role)));
+  const canManageAlert = alert => alert.by === ctx.state.member?.id || isGlobal(ctx.state.member?.role);
+  const awaitingMe = alert => alertActive(alert) && alert.targeted && !alert.myResponse;
+  const visibleAlerts = () => (ctx.state.member && ctx.state.alerts) || [];
+
+  function alertWhen(alert) {
+    const left = alert.startAt - serverNow();
+    if (left <= 0) return tr('app.alert.started');
+    const minutes = Math.ceil(left / 60_000);
+    return minutes < 60 ? tr('app.alert.inMinutes', { minutes }) : tr('app.alert.inHours', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+  }
+  const alertTime = alert => new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(alert.startAt - ctx.clockOffset);
+  const alertTag = alert => tr(alert.level === 'urgent' ? 'alert.urgentTag' : 'alert.tag');
+  const nameOf = id => members().find(member => member.id === id)?.name || tr('app.member.left');
+  function alertScopeText(alert) {
+    if (alert.scope.type === 'all') return tr('app.alert.scopeAll');
+    if (alert.scope.type === 'roles') return alert.scope.roles.map(role => tr(roles[role].name)).join(tr('app.list.separator'));
+    return alert.scope.rooms.map(roomName).join(tr('app.list.separator'));
+  }
+
+  // 主区顶部横幅:只显示需要我响应的最新一条
+  // 紧急优先,其次最新发布
+  const alertPriority = (a, b) => (b.level === 'urgent') - (a.level === 'urgent') || b.at - a.at;
+  // 列表每 15 秒重绘,记住展开过的名单与「已结束」分组
+  const openDetails = new Set();
+  const detailsAttr = key => ` data-details="${key}"${openDetails.has(key) ? ' open' : ''}`;
+
+  function renderAlertBanner() {
+    const banner = $('#alert-banner');
+    const waiting = visibleAlerts().filter(item => awaitingMe(item) && !hiddenAlerts.has(item.id)).sort(alertPriority);
+    const alert = waiting[0];
+    const more = waiting.length - 1;
+    banner.toggleAttribute('hidden', !alert);
+    banner.classList.toggle('urgent', alert?.level === 'urgent');
+    if (!alert) return setHtml(banner, '');
+    const buttons = alertStatuses.map(status => `<button class="button ${status === 'ack' ? 'primary' : ''}" type="button" data-alert-respond="${status}" data-alert="${alert.id}">${tr(`app.alert.${status}`)}</button>`).join('');
+    setHtml(banner, `${icon('siren')}<div class="ab-main"><strong class="truncate" title="${esc(alert.title)}">${esc(alertTag(alert))} · ${esc(alert.title)}</strong>
+    <small class="truncate">${esc(tr('app.alert.meta', { room: roomName(alert.room), time: alertTime(alert), when: alertWhen(alert), name: alert.byName }))}</small>${alert.note ? `<small class="truncate" title="${esc(alert.note)}">${esc(alert.note)}</small>` : ''}${more ? `<button class="text-button ab-more" type="button" data-alert-list>${tr('app.alert.more', { count: more })}</button>` : ''}</div>
+    <div class="ab-actions">${buttons}<button class="button" type="button" data-alert-join="${alert.room}" data-alert="${alert.id}">${tr('app.alert.join')}</button></div><button class="ghost-icon ab-close" type="button" data-alert-hide="${alert.id}" title="${tr('ui.close')}" aria-label="${tr('ui.close')}"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>`);
+  }
+
+  function alertCard(alert) {
+    const active = alertActive(alert);
+    // 完整名单只有发布者与 MA+ 收得到;其他人只有统计数字
+    const names = { ack: [], omw: [], no: [] };
+    for (const [id, response] of Object.entries(alert.responses || {})) names[response.status]?.push(nameOf(id));
+    const pending = (alert.targets || []).filter(id => !alert.responses[id]).map(nameOf);
+    const stat = status => `<span class="stat ${status}">${tr(`app.alert.${status}`)} ${alert.counts[status]}</span>`;
+    const roster = [...alertStatuses.map(status => [status, names[status]]), ['pending', pending]]
+      .filter(([, names]) => names.length).map(([status, names]) => `<p><b>${tr(`app.alert.${status}`)}</b> ${esc(names.join(tr('app.list.separator')))}</p>`).join('');
+    const mine = active && alert.targeted ? alertStatuses.map(status => `<button class="chip ${alert.myResponse === status ? 'primary' : ''}" type="button" data-alert-respond="${status}" data-alert="${alert.id}">${tr(`app.alert.${status}`)}</button>`).join('') : '';
+    const manage = active && canManageAlert(alert) ? `<button class="chip" type="button" data-alert-action="nudge" data-alert="${alert.id}">${tr('app.alert.nudge')}</button><button class="chip danger" type="button" data-alert-action="close" data-alert="${alert.id}">${tr('app.alert.close')}</button>` : '';
+    return `<article class="alert-card ${alert.level === 'urgent' ? 'urgent' : ''} ${active ? '' : 'ended'}">
+    <header><strong class="truncate" title="${esc(alert.title)}">${esc(alert.title)}</strong>${alert.level === 'urgent' ? `<span class="mode-tag urgent">${tr('ui.alertUrgent')}</span>` : ''}<span class="grow"></span><small>${active ? esc(alertWhen(alert)) : tr('app.alert.ended')}</small></header>
+    <p class="ac-meta">${esc(tr('app.alert.cardMeta', { room: roomName(alert.room), time: alertTime(alert), scope: alertScopeText(alert), name: alert.byName }))}</p>
+    ${alert.note ? `<p class="ac-note">${esc(alert.note)}</p>` : ''}
+    <div class="ac-stats">${[...alertStatuses, 'pending'].map(stat).join('')}</div>
+    ${roster ? `<details class="ac-roster"${detailsAttr(`roster:${alert.id}`)}><summary>${tr('app.alert.roster')}</summary>${roster}</details>` : ''}
+    ${mine || manage ? `<div class="ac-actions">${mine}<span class="grow"></span>${manage}</div>` : ''}</article>`;
+  }
+
+  function renderAlerts() {
+    const list = visibleAlerts();
+    const open = $('#alerts-open');
+    open.toggleAttribute('hidden', !canPublishAlert() && !list.length);
+    const waiting = list.filter(awaitingMe).length;
+    const badge = open.querySelector('.count-badge');
+    badge.toggleAttribute('hidden', !waiting);
+    setText(badge, String(waiting));
+    renderAlertBanner();
+    if (!alertsDialog.open) return;
+    $('#alert-new').toggleAttribute('hidden', !canPublishAlert() || !alertForm.hidden);
+    const active = list.filter(alertActive).sort(alertPriority);
+    const ended = list.filter(item => !alertActive(item)).sort((a, b) => b.at - a.at);
+    const groups = (active.length ? `<h3 class="alert-group">${tr('app.alert.activeGroup', { count: active.length })}</h3>${active.map(alertCard).join('')}` : `<p class="empty">${tr('app.alert.noneActive')}</p>`)
+      + (ended.length ? `<details class="alert-ended"${detailsAttr('ended')}><summary>${tr('app.alert.endedGroup', { count: ended.length })}</summary>${ended.map(alertCard).join('')}</details>` : '');
+    setHtml($('#alert-list'), list.length ? groups : `<p class="empty">${tr('app.alert.empty')}</p>`);
+    const hooks = ctx.state.webhooks;
+    $('#webhooks').toggleAttribute('hidden', !hooks);
+    if (!hooks) return;
+    const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    setHtml($('#webhook-list'), hooks.length ? hooks.map(hook => {
+      // 地址里带密钥,只露出主机和末尾几位,防止截图外泄
+      const result = !hook.lastAt ? tr('app.webhook.never') : hook.lastError ? tr('app.webhook.failed', { error: hook.lastError, time: date.format(hook.lastAt) }) : tr('app.webhook.ok', { time: date.format(hook.lastAt) });
+      return `<div class="ban-row"><div><strong>${esc(tr(`webhook.${hook.type}`))}</strong><small class="${hook.lastError ? 'error' : ''}">${esc(hook.host)}/…${esc(hook.tail)} · ${esc(result)}</small></div><button class="button" type="button" data-webhook-test="${hook.id}">${tr('app.webhook.test')}</button><button class="button" type="button" data-webhook-remove="${hook.id}">${tr('app.webhook.remove')}</button></div>`;
+    }).join('') : `<p class="empty">${tr('app.webhook.empty')}</p>`);
+  }
+  setInterval(renderAlerts, 15_000);
+  // toggle 不冒泡,在捕获阶段记录展开状态
+  $('#alert-list').addEventListener('toggle', event => {
+    const key = event.target.dataset?.details;
+    if (key) event.target.open ? openDetails.add(key) : openDetails.delete(key);
+  }, true);
+
+  // 收到提醒:提示音 + 系统通知(桌面端交给 Rust,浏览器用 Notification)
+  // 10 秒内连续到达的提醒合并:第一条立即响,其余攒到窗口结束再响一次
+  const alertBurstMs = 10_000;
+  let alertBurst;
+  function receiveAlert({ id, kind }) {
+    const alert = visibleAlerts().find(item => item.id === id);
+    if (!alert) return;
+    hiddenAlerts.delete(id);
+    renderAlerts();
+    if (alertBurst) return alertBurst.pending.set(id, { alert, kind });
+    startAlertBurst();
+    ringAlerts([{ alert, kind }]);
+  }
+  // 有人响应:就地更新统计与本人响应;发布者与 MA+ 另带是谁、什么状态,用来更新名单
+  function receiveAlertResponse({ id, counts, myResponse, member, status, at }) {
+    ctx.state.alerts = ctx.state.alerts?.map(alert => (alert.id !== id ? alert : {
+      ...alert, counts, ...(myResponse && { myResponse }), ...(member && alert.responses && { responses: { ...alert.responses, [member]: { status, at } } }),
+    }));
+    renderAlerts();
+  }
+  function startAlertBurst() {
+    alertBurst = { pending: new Map() };
+    setTimeout(() => {
+      const pending = [...alertBurst.pending.values()];
+      alertBurst = undefined;
+      if (!pending.length) return;
+      startAlertBurst();
+      ringAlerts(pending);
+    }, alertBurstMs);
+  }
+  function ringAlerts(list) {
+    voice.playAlertSound(list.some(({ alert }) => alert.level === 'urgent'));
+    const [{ alert, kind }] = list;
+    const title = list.length > 1 ? tr('app.alert.many', { count: list.length })
+      : `${kind === 'new' ? '' : `${tr(`app.alert.kind.${kind}`)} · `}${alertTag(alert)} · ${alert.title}`;
+    const body = list.length > 1 ? list.map(item => item.alert.title).join(tr('app.list.separator'))
+      : tr('app.alert.meta', { room: roomName(alert.room), time: alertTime(alert), when: alertWhen(alert), name: alert.byName });
+    if (desktop) desktop.emit('desktop-alert', { title, body });
+    else if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body, tag: list.length > 1 ? 'alerts' : alert.id });
+  }
+
+  function openAlertForm() {
+    const self = ctx.state.member;
+    const form = alertForm;
+    form.reset();
+    const manageable = rooms().filter(room => manages(self, room));
+    form.elements.room.replaceChildren(...manageable.map(room => new Option(room.name, room.id, false, room.id === (self.room && manageable.some(item => item.id === self.room) ? self.room : manageable[0]?.id))));
+    const types = isGlobal(self.role) ? ['all', 'roles', 'rooms'] : ['rooms'];
+    form.elements.scope.replaceChildren(...types.map(type => new Option(tr(`app.alert.scope.${type}`), type)));
+    const local = new Date(serverNow() - new Date().getTimezoneOffset() * 60_000);
+    form.elements.startAt.value = local.toISOString().slice(0, 16);
+    $('#alert-external').toggleAttribute('hidden', !isGlobal(self.role) || !ctx.state.webhooks?.length);
+    renderAlertPick();
+    form.hidden = false;
+    renderAlerts();
+    form.elements.title.focus();
+  }
+
+  // 按身份 / 按频道时列出可勾选项
+  function renderAlertPick() {
+    const type = alertForm.elements.scope.value;
+    const pick = $('#alert-pick');
+    pick.toggleAttribute('hidden', type === 'all');
+    const options = type === 'roles' ? Object.keys(roles).map(role => [role, tr(roles[role].name)])
+      : rooms().filter(room => manages(ctx.state.member, room)).map(room => [room.id, room.name]);
+    pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
+  }
+
+  $('#alerts-open').onclick = () => {
+    fillWebhookTypes();
+    alertForm.hidden = true;
+    alertsDialog.showModal();
+    renderAlerts();
+  };
+  $('#alert-new').onclick = openAlertForm;
+  $('#alert-cancel').onclick = () => {
+    alertForm.hidden = true;
+    renderAlerts();
+  };
+  alertForm.elements.scope.onchange = renderAlertPick;
+  bindForm('#alert-form', async () => {
+    const form = alertForm.elements;
+    const type = form.scope.value;
+    const picked = [...alertForm.querySelectorAll('[name="pick"]:checked')].map(input => input.value);
+    const startAt = form.startAt.value ? new Date(form.startAt.value).getTime() + ctx.clockOffset : undefined;
+    await api('/api/alert', {
+      title: form.title.value, note: form.note.value, room: form.room.value, startAt, level: form.urgent.checked ? 'urgent' : 'normal',
+      external: form.external.checked, scope: { type, ...(type === 'roles' && { roles: picked }), ...(type === 'rooms' && { rooms: picked }) },
+    });
+    alertForm.hidden = true;
+    notify(tr('app.alert.published'));
+    renderAlerts();
+  }, false);
+
+  // 横幅与列表里的按钮
+  document.addEventListener('click', async event => {
+    const target = event.target.closest('[data-alert-list], [data-alert-respond], [data-alert-action], [data-alert-join], [data-alert-hide], [data-webhook-test], [data-webhook-remove]');
+    if (!target) return;
+    const { alert, alertRespond, alertAction, alertJoin, alertHide, webhookTest, webhookRemove } = target.dataset;
+    try {
+      if (target.matches('[data-alert-list]')) {
+        $('#alerts-open').click();
+      } else if (alertHide) {
+        hiddenAlerts.add(alertHide);
+        renderAlerts();
+      } else if (alertJoin) {
+        ctx.selected = alertJoin;
+        render();
+        // 从横幅成功加入集合频道才视为「收到」
+        const joined = await enterRoom(alertJoin);
+        const item = joined && alert && visibleAlerts().find(entry => entry.id === alert);
+        if (item && awaitingMe(item)) api('/api/alert-respond', { alert, status: 'ack' }).catch(() => {});
+      } else if (alertRespond) {
+        // 借这次点击请求浏览器通知权限(必须由用户操作触发)
+        if (!desktop && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+        await api('/api/alert-respond', { alert, status: alertRespond });
+      } else if (alertAction) {
+        if (alertAction === 'close' && !await ctx.confirmBox(tr('app.alert.confirmClose'), { danger: true })) return;
+        await api('/api/alert-action', { alert, action: alertAction });
+        if (alertAction === 'nudge') notify(tr('app.alert.nudged'));
+      } else if (webhookTest) {
+        const { ok, error } = await api('/api/webhooks', { test: webhookTest });
+        notify(ok ? tr('app.webhook.testOk') : tr('app.webhook.testFailed', { error }));
+      } else if (webhookRemove) {
+        await api('/api/webhooks', { remove: webhookRemove });
+      }
+    } catch (error) {
+      notify(error.message);
+    }
+  });
+
+  const fillWebhookTypes = () => $('#webhook-form').elements.type.replaceChildren(...webhookTypes.map(type => new Option(tr(`webhook.${type}`), type)));
+  bindForm('#webhook-form', values => api('/api/webhooks', values), false);
+
+
+  return {
+    renderAlerts, receiveAlert, receiveAlertResponse,
+  };
+}

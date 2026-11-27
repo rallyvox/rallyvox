@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0284c7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="RallyVox">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <title data-i18n="product.name"></title>
+  <script>
+    // 首屏前应用主题,避免闪烁
+    document.documentElement.dataset.theme = localStorage.getItem('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const accent = localStorage.getItem('echo-accent') || localStorage.getItem('echo-guild-accent');
+    if (accent) document.documentElement.style.setProperty('--accent', accent);
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+  <!-- 手机专属界面(≤680px):只在窄屏生效,桌面端不加载这份规则 -->
+  <link rel="stylesheet" href="/mobile.css" media="(max-width: 680px)">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <!-- SVG 图标库 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-reply" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></g></symbol>
+    <symbol id="i-smile-plus" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11v1a10 10 0 1 1-9-10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" x2="9.01" y1="9" y2="9" /><line x1="15" x2="15.01" y1="9" y2="9" /><path d="M16 5h6" /><path d="M19 2v6" /></g></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></g></symbol>
+    <symbol id="i-siren" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-6a5 5 0 1 1 10 0v6" /><path d="M5 21a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2z" /><path d="M21 12h1" /><path d="M18.5 4.5 18 5" /><path d="M2 12h1" /><path d="M12 2v1" /><path d="m4.929 4.929.707.707" /><path d="M12 12v6" /></g></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></g></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></g></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /> <path d="M16 9a5 5 0 0 1 0 6" /> <path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></g></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3" /> <path d="M19 10v2a7 7 0 0 1-14 0v-2" /> <rect x="9" y="2" width="6" height="13" rx="3" /></g></symbol>
+    <symbol id="i-mic-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19v3" /> <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" /> <path d="M16.95 16.95A7 7 0 0 1 5 12v-2" /> <path d="M18.89 13.23A7 7 0 0 0 19 12v-2" /> <path d="m2 2 20 20" /> <path d="M9 9v3a3 3 0 0 0 5.12 2.12" /></g></symbol>
+    <symbol id="i-head" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" /></g></symbol>
+    <symbol id="i-head-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14h-1.343" /> <path d="M9.128 3.47A9 9 0 0 1 21 12v3.343" /> <path d="m2 2 20 20" /> <path d="M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3" /> <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 2.636-6.364" /></g></symbol>
+    <symbol id="i-hangup" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272" /> <path d="M22 2 2 22" /> <path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473" /></g></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="M12 5v14" /></g></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></g></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" /></g></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /> <path d="M16 3.128a4 4 0 0 1 0 7.744" /> <path d="M22 21v-2a4 4 0 0 0-3-3.87" /> <circle cx="9" cy="7" r="4" /></g></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M19 8v6m-3-3h6" /></g></symbol>
+    <symbol id="i-panel-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M15 3v18m-7-12 3 3-3 3" /></g></symbol>
+    <symbol id="i-panel-open" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M15 3v18m-5-12-3 3 3 3" /></g></symbol>
+    <symbol id="i-hash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="9" y2="9" /> <line x1="4" x2="20" y1="15" y2="15" /> <line x1="10" x2="8" y1="3" y2="21" /> <line x1="16" x2="14" y1="3" y2="21" /></g></symbol>
+    <symbol id="i-crown" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z" /> <path d="M5 21h14" /></g></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" /></g></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z" /></g></symbol>
+    <symbol id="i-chat-off" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 19H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.7.7 0 0 1 2 21.286V5a2 2 0 0 1 1.184-1.826" /> <path d="m2 2 20 20" /> <path d="M8.656 3H20a2 2 0 0 1 2 2v11.344" /></g></symbol>
+    <symbol id="i-out" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m16 17 5-5-5-5" /> <path d="M21 12H9" /> <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /></g></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M4.929 4.929 19.07 19.071" /></g></symbol>
+    <symbol id="i-scroll-text" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4" /><path d="M19 17V5a2 2 0 0 0-2-2H4m6 5h5m-5 4h5" /></g></symbol>
+    <symbol id="i-badge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /></g></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /> <circle cx="12" cy="12" r="3" /></g></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></g></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></g></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4" /> <rect width="10" height="7" x="12" y="13" rx="2" /></g></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /> <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></g></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></g></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" /> <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14" /> <path d="M8 6v8" /></g></symbol>
+    <symbol id="i-radio" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9" /> <path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5" /> <circle cx="12" cy="9" r="2" /> <path d="M16.2 4.8c2 2 2.26 5.11.8 7.47" /> <path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1" /> <path d="M9.5 18h5" /> <path d="m8 22 4-11 4 11" /></g></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" /></g></symbol>
+    <symbol id="i-waves" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4" /> <path d="M9 5v14" /> <path d="M15 8v8" /> <path d="M20 10v4" /></g></symbol>
+    <symbol id="i-signal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 20h.01" /> <path d="M7 20v-4" /> <path d="M12 20v-8" /> <path d="M17 20V8" /> <path d="M22 4v16" /></g></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></g></symbol>
+    <symbol id="i-win-min" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></g></symbol>
+    <symbol id="i-win-max" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /></g></symbol>
+    <symbol id="i-win-restore" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></g></symbol>
+    <symbol id="i-win-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12M6 6l12 12" /></g></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></g></symbol>
+  </svg>
+
+  <div class="app">
+    <header class="titlebar">
+      <div class="brand">
+        <button class="guild-open" id="guild-open" type="button" data-i18n-title="ui.guildProfile"><span class="logo" id="guild-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong id="guild-name"></strong></button>
+        <button class="tb-button" id="hub-open" type="button" aria-haspopup="menu" data-i18n-aria-label="ui.hubSwitch" data-i18n-title="ui.hubSwitch" hidden><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button class="guild-no" id="guild-number" type="button" data-i18n-title="ui.copyNumber"></button>
+        <span class="status" id="status"></span>
+      </div>
+      <div class="title-actions">
+        <button id="pip-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.pinnedOverlay" data-i18n-title="ui.pinnedOverlay"><svg><use href="#i-pip"/></svg></button>
+        <button id="theme-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.toggleTheme" data-i18n-title="ui.toggleLightDark"><svg><use href="#i-moon"/></svg></button>
+        <button id="alerts-open" class="tb-button" type="button" data-i18n-aria-label="ui.alerts" data-i18n-title="ui.alerts" hidden><svg><use href="#i-siren"/></svg><span class="tb-label" data-i18n="ui.alertsShort"></span><span class="count-badge" hidden></span></button>
+        <button id="dm-open" class="tb-button" type="button" data-i18n-aria-label="ui.directMessages" data-i18n-title="ui.directMessages" hidden><svg><use href="#i-message"/></svg><span class="dot" hidden></span></button>
+        <button id="roster-toggle" class="tb-button" type="button" aria-controls="roster" data-i18n-aria-label="ui.toggleRoster" data-i18n-title="ui.memberList"><svg><use href="#i-users"/></svg></button>
+        <button id="invites-open" class="tb-button" type="button" data-i18n-aria-label="ui.invites" data-i18n-title="ui.invites" hidden><svg><use href="#i-link"/></svg></button>
+        <button id="m-settings" class="tb-button m-only" type="button" data-i18n-aria-label="ui.voiceSettings"><svg><use href="#i-gear"/></svg></button>
+        <button id="m-me" class="m-only" type="button" data-i18n-aria-label="ui.myProfile" hidden></button>
+      </div>
+    </header>
+
+    <aside class="sidebar" data-i18n-aria-label="ui.guildChannels">
+      <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
+      <button id="sidebar-invite" class="button" type="button" hidden><svg aria-hidden="true"><use href="#i-user-plus"/></svg><span data-i18n="ui.inviteMembers"></span></button>
+      <nav id="channels" class="channels" data-i18n-aria-label="ui.voiceChannels"></nav>
+    </aside>
+
+    <main class="main" data-i18n-aria-label="ui.currentChannel">
+      <div id="room-heading" class="room-head"><button id="roster-open" class="ghost-icon" type="button" aria-controls="roster" data-i18n-aria-label="ui.expandRoster" data-i18n-title="ui.expandRoster" hidden><svg><use href="#i-panel-open"/></svg></button></div>
+      <div id="room-listen-bar" class="listen-bar" hidden></div>
+      <div id="room-notice" class="room-notice" hidden>
+        <button class="text-button" type="button" aria-expanded="false"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><span class="truncate"></span></button>
+        <button class="ghost-icon" type="button" data-i18n-aria-label="ui.closeAnnouncement" data-i18n-title="ui.closeAnnouncement"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
+      </div>
+      <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
+      <section id="stage" class="stage" data-i18n-aria-label="ui.channelMembers"></section>
+      <section class="chat" data-i18n-aria-label="ui.channelChat">
+        <div id="messages" class="messages" role="log" data-i18n-aria-label="ui.channelMessages"></div>
+        <form id="chat-form" class="composer">
+          <div class="typing" aria-live="polite" hidden></div><button class="jump-latest" type="button" hidden></button>
+          <div class="draft-bar" hidden></div><div class="mention-picker" role="listbox" hidden></div>
+          <button class="ghost-icon attach" type="button" data-attach data-i18n-aria-label="ui.attachImage" data-i18n-title="ui.attachImage"><svg><use href="#i-image"/></svg></button><input class="attach-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          <textarea name="text" rows="1" data-i18n-aria-label="ui.channelMessages" maxlength="500" data-i18n-placeholder="ui.channelMessageHint" autocomplete="off"></textarea>
+          <button class="button primary" type="submit" data-i18n="ui.send"></button>
+        </form>
+      </section>
+    </main>
+
+    <aside class="roster" id="roster" data-i18n-aria-label="ui.guildMembers">
+      <div class="side-head"><span data-i18n="ui.members"></span><span class="count" id="member-count"></span><button id="bans-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.banList"><svg aria-hidden="true"><use href="#i-ban"/></svg></button><button id="logs-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.logs" data-i18n-title="ui.logs"><svg aria-hidden="true"><use href="#i-scroll-text"/></svg></button><button id="roster-close" class="ghost-icon" type="button" aria-controls="roster" data-i18n-aria-label="ui.collapseRoster" data-i18n-title="ui.collapseRoster"><svg><use href="#i-panel-close"/></svg></button></div>
+      <div id="members" class="members"></div>
+      <p class="roster-tip" data-i18n="ui.manageMemberHint"></p>
+      <details class="legend"><summary><span class="chevron" aria-hidden="true"></span><span data-i18n="ui.rolesGuide"></span></summary><div id="legend-roles"></div></details>
+    </aside>
+
+    <!-- 底部状态栏(参照 YY):我的语音控制 · 说话状态 · 喊话 · 连接 -->
+    <footer class="statusbar" data-i18n-aria-label="ui.voiceStatus">
+      <div class="sb-main" id="identity"></div>
+      <div class="sb-shout" id="voice-card" data-i18n-aria-label="ui.shout" hidden></div>
+      <div class="sb-link" id="voice-link"></div>
+      <button id="voice-expand" class="m-only" type="button" aria-expanded="false" aria-controls="voice-console" data-i18n-aria-label="ui.voiceConsole"><svg><use href="#i-up"/></svg></button>
+      <div id="voice-console" class="m-only"></div>
+    </footer>
+
+    <!-- 手机底部导航(≤680px 才显示):频道 / 聊天 / 成员 -->
+    <nav id="tabbar" class="tabbar m-only" data-i18n-aria-label="ui.mobileTabs">
+      <button type="button" data-tab="channels"><svg aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="ui.channels"></span><b class="tab-badge" hidden></b></button>
+      <button type="button" data-tab="chat"><svg aria-hidden="true"><use href="#i-message"/></svg><span data-i18n="ui.tabChat"></span></button>
+      <button type="button" data-tab="members"><svg aria-hidden="true"><use href="#i-users"/></svg><span data-i18n="ui.members"></span><b class="tab-badge quiet" hidden></b></button>
+    </nav>
+  </div>
+  <div id="sheet-backdrop" class="m-only"></div>
+
+  <dialog id="dm-dialog" class="dm-window" aria-labelledby="dm-name">
+    <div class="modal-title">
+      <span id="dm-avatar"></span>
+      <h2 id="dm-name" class="truncate"></h2>
+      <button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
+    </div>
+    <div id="dm-messages" class="messages" role="log" data-i18n-aria-label="ui.dmMessages"></div>
+    <form id="dm-form" class="composer">
+      <div class="typing" aria-live="polite" hidden></div><button class="jump-latest" type="button" hidden></button>
+      <div class="draft-bar" hidden></div><div class="mention-picker" role="listbox" hidden></div>
+      <button class="ghost-icon attach" type="button" data-attach data-i18n-aria-label="ui.attachImage" data-i18n-title="ui.attachImage"><svg><use href="#i-image"/></svg></button><input class="attach-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+      <textarea name="text" rows="1" data-i18n-aria-label="ui.dmMessages" maxlength="500" data-i18n-placeholder="ui.dmMessageHint" autocomplete="off" autofocus></textarea>
+      <button class="button primary" type="submit" data-i18n="ui.send"></button>
+    </form>
+  </dialog>
+
+  <dialog id="bans-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.banList"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div id="ban-list" class="ban-list"></div>
+      <p data-i18n="ui.banHint"></p>
+    </div>
+  </dialog>
+  <dialog id="logs-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.modLogs"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div id="log-list" class="ban-list"></div>
+    </div>
+  </dialog>
+  <dialog id="room-dialog">
+    <form id="room-form" class="modal">
+      <div class="modal-title"><h2 id="room-form-title" class="truncate"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <input type="hidden" name="room">
+      <div class="dialog-columns">
+        <div class="dialog-column">
+          <div class="avatar-edit"><span id="room-image-preview" class="room-thumb big"></span><label class="button"><span data-i18n="ui.channelImage"></span><input type="file" id="room-image-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label></div>
+          <label><span data-i18n="ui.channelName"></span><input name="name" maxlength="24" required></label>
+          <label><span data-i18n="ui.description"></span><input name="description" maxlength="80"></label>
+          <label><span data-i18n="ui.channelAnnouncement"></span><textarea name="notice" maxlength="500" rows="4" data-i18n-placeholder="ui.announcementHint"></textarea></label>
+        </div>
+        <div class="dialog-column">
+          <label><span data-i18n="ui.channelMode"></span><select name="mode"></select></label>
+          <label><span data-i18n="ui.queueTime"></span><input name="micTime" type="number" min="30" max="3600" step="30" required></label>
+          <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+          <fieldset id="room-listen" class="alert-pick" hidden></fieldset>
+        </div>
+      </div>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
+    </form>
+  </dialog>
+  <dialog id="guild-dialog">
+    <form id="guild-form" class="modal">
+      <div class="modal-title"><h2 class="truncate" data-i18n="ui.guildProfile" data-i18n-title="ui.guildProfile"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div id="guild-edit" class="guild-edit dialog-columns">
+        <div class="dialog-column">
+          <h3 data-i18n="ui.basicInfo"></h3>
+          <div class="guild-head"><span class="room-thumb big" id="guild-logo-preview"></span><div><strong id="guild-dialog-name" class="truncate"></strong><button class="guild-no" type="button" id="guild-dialog-number"></button></div></div>
+          <p class="guild-intro" id="guild-intro-view"></p>
+          <div class="dialog-column edit-fields">
+            <label class="button"><span class="truncate" data-i18n="ui.guildLogo" data-i18n-title="ui.guildLogo"></span><input type="file" id="guild-logo-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>
+            <label><span class="truncate" data-i18n="ui.guildName" data-i18n-title="ui.guildName"></span><input name="name" maxlength="28" required></label>
+            <label><span class="truncate" data-i18n="ui.guildIntro" data-i18n-title="ui.guildIntro"></span><textarea name="intro" maxlength="500" rows="4" data-i18n-placeholder="ui.guildIntroHint"></textarea></label>
+          </div>
+        </div>
+        <div class="dialog-column edit-fields">
+          <h3 data-i18n="ui.settings"></h3>
+          <div class="term-row">
+            <label><span data-i18n="ui.termChinese"></span><input name="term" list="term-presets" maxlength="4" required></label>
+            <datalist id="term-presets"></datalist>
+            <label><span data-i18n="ui.termEnglish"></span><input name="termEn" maxlength="24" required></label>
+            <small class="truncate" data-i18n="ui.termHint" data-i18n-title="ui.termHint"></small>
+          </div>
+          <fieldset class="swatches"><legend class="truncate" data-i18n="ui.guildAccent" data-i18n-title="ui.guildAccent"></legend><div class="accent-row" id="guild-accent-row"></div></fieldset>
+          <label><span data-i18n="ui.receptionChannel"></span><select name="reception"></select></label>
+          <label class="inline"><input type="checkbox" name="guestsReceptionOnly"><span data-i18n="ui.receptionOnly"></span></label>
+          <button class="button" type="button" id="eve-open" data-i18n="ui.eveOpen"></button>
+          <button class="button" type="button" id="bot-tokens-open" data-i18n="ui.botTokens"></button>
+          <label><span class="truncate" data-i18n="ui.guildLang" data-i18n-title="ui.guildLang"></span><select name="lang"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
+          <label><span class="truncate" data-i18n="ui.guildTimeZone" data-i18n-title="ui.guildTimeZone"></span><select name="timeZone"></select></label>
+        </div>
+        <button class="button primary block edit-fields" type="submit" data-i18n="ui.save"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="share-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.shareChannel"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <pre class="share-text" id="share-text"></pre>
+      <button class="button primary block" type="button" id="share-copy" data-i18n="ui.copyShare"></button>
+      <button class="button block" type="button" id="share-invite" hidden data-i18n="ui.includeInvite"></button>
+      <small data-i18n="ui.shareHint"></small>
+    </div>
+  </dialog>
+  <dialog id="reset-password-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.resetPassword"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <pre class="share-text" id="reset-password-text"></pre>
+      <button class="button primary block" type="button" id="reset-password-copy" data-i18n="ui.copyPassword"></button>
+      <small data-i18n="ui.resetPasswordHint"></small>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog">
+    <form id="settings-form" class="modal" method="dialog">
+      <div class="modal-title"><h2 data-i18n="ui.voiceSettings"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div class="dialog-columns">
+        <div class="dialog-column">
+          <label><span data-i18n="ui.language"></span><select name="language" id="language"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
+          <fieldset class="seg"><legend data-i18n="ui.talkMode"></legend>
+            <label><input type="radio" name="mode" value="ptt"><span data-i18n="ui.ptt"></span></label>
+            <label><input type="radio" name="mode" value="vad"><span data-i18n="ui.vad"></span></label>
+          </fieldset>
+          <div class="vad-row" id="vad-row"><span data-i18n="ui.sensitivity"></span><div class="meter"><i id="vad-level"></i><b id="vad-mark"></b></div><input type="range" name="threshold" min="0" max="30" step="1" data-i18n-aria-label="ui.threshold"></div>
+          <fieldset class="swatches"><legend data-i18n="ui.accent"></legend><div class="accent-row" id="accent-row"></div></fieldset>
+          <fieldset class="seg"><legend data-i18n="ui.inGame"></legend>
+            <label><input type="radio" name="overlay" value="all"><span data-i18n="ui.allMembers"></span></label>
+            <label><input type="radio" name="overlay" value="speaking"><span data-i18n="ui.speakersOnly"></span></label>
+          </fieldset>
+          <button class="button" type="button" id="overlay-move" hidden data-i18n="ui.moveOverlay"></button>
+          <div class="obs-row"><button class="button" type="button" id="obs-copy" data-i18n="ui.copyObs"></button><small data-i18n="ui.obsHint"></small></div>
+        </div>
+        <div class="dialog-column">
+          <label><span data-i18n="ui.audioIn"></span><select name="audioIn"></select></label>
+          <label class="volume-row"><span data-i18n="ui.micGain"></span><span class="volume"><input type="range" name="micGain" min="0" max="200" step="5"><span></span></span></label>
+          <label id="audio-out-field"><span data-i18n="ui.audioOut"></span><select name="audioOut"></select></label>
+          <label class="volume-row"><span data-i18n="ui.outputVolume"></span><span class="volume"><input type="range" name="outputVolume" min="0" max="300" step="5"><span></span></span></label>
+          <fieldset class="checks"><legend data-i18n="ui.audio"></legend>
+            <label><input type="checkbox" name="rnnoise"><span data-i18n="ui.rnnoise"></span></label>
+            <label><input type="checkbox" name="noiseSuppression"><span data-i18n="ui.noiseSuppression"></span></label>
+            <label><input type="checkbox" name="echoCancellation"><span data-i18n="ui.echoCancellation"></span></label>
+            <label><input type="checkbox" name="autoGainControl"><span data-i18n="ui.autoGain"></span></label>
+            <label><input type="checkbox" name="ducking"><span data-i18n="ui.ducking"></span></label>
+            <label><input type="checkbox" name="channelSounds"><span data-i18n="ui.channelSounds"></span></label>
+          </fieldset>
+          <div class="keys" id="key-list"></div>
+          <p data-i18n="ui.hotkeyHint"></p>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button class="button" type="button" id="account-open" data-i18n="ui.account"></button>
+        <button class="button primary" type="submit" data-i18n="ui.done"></button>
+      </div>
+    </form>
+  </dialog>
+  <div class="notice" id="notice" role="status" popover="manual" hidden></div>
+  <div class="context-menu" id="context-menu" role="menu" hidden></div>
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <!-- 个人资料卡 -->
+  <div class="profile-card" id="profile-card" role="dialog" data-i18n-aria-label="ui.profile" hidden></div>
+  <dialog id="profile-dialog">
+    <form id="profile-form" class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.editProfile"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div class="avatar-edit"><span id="avatar-preview" class="avatar big"></span><label class="button"><span data-i18n="ui.changeAvatar"></span><input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label><small data-i18n="ui.imageHint"></small></div>
+      <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" required></label>
+      <label><span data-i18n="ui.bio"></span><textarea name="bio" maxlength="120" rows="3" data-i18n-placeholder="ui.bioHint"></textarea></label>
+      <label><span data-i18n="ui.tags"></span><input name="tags" maxlength="60" data-i18n-placeholder="ui.tagsHint"></label>
+      <fieldset class="swatches" id="name-colors"><legend data-i18n="ui.nameColor"></legend></fieldset>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
+    </form>
+  </dialog>
+
+  <!-- 登录窗口:未登录时覆盖整个界面 -->
+  <div class="auth" id="auth" hidden>
+    <div class="auth-card">
+      <div class="auth-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="auth-guild"></strong><small data-i18n="ui.guildVoice"></small></div></div>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" role="tab" data-auth-tab="login" aria-selected="true" data-i18n="ui.login"></button>
+        <button type="button" role="tab" data-auth-tab="register" aria-selected="false" data-i18n="ui.register"></button>
+      </div>
+      <form id="login-form" class="auth-form" data-auth-panel="login">
+        <label><span data-i18n="ui.username"></span><input name="username" autocomplete="username" required maxlength="20"></label>
+        <label><span data-i18n="ui.password"></span><input name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+        <label class="inline"><input type="checkbox" name="remember" checked><span data-i18n="ui.rememberMe"></span></label>
+        <button class="button primary block" type="submit" data-i18n="ui.login"></button>
+        <a class="button block eve-login" href="/api/auth/eve/start?intent=login" hidden data-i18n="ui.eveLogin"></a>
+        <button class="text-button" type="button" data-auth-tab="recover" data-i18n="ui.ownerRecovery"></button>
+      </form>
+      <form id="register-form" class="auth-form" data-auth-panel="register" hidden>
+        <p class="auth-note" id="register-note"><span data-i18n="ui.registerNote"></span> <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.haveAccount"></button></p>
+        <label><span data-i18n="ui.inviteCode"></span><input name="invite" required maxlength="128" autocomplete="off" data-i18n-placeholder="ui.inviteHint"></label>
+        <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username" data-i18n-placeholder="ui.usernameHint"></label>
+        <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
+        <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <button class="button primary block" type="submit" data-i18n="ui.join"></button>
+        <a class="button block eve-login" href="/api/auth/eve/start?intent=login" hidden data-i18n="ui.eveLogin"></a>
+      </form>
+      <form id="recover-form" class="auth-form" data-auth-panel="recover" hidden>
+        <p data-i18n="ui.recoveryHelp"></p>
+        <label><span data-i18n="ui.recoveryCode"></span><input name="code" type="password" required maxlength="256" autocomplete="off"></label>
+        <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <button class="button primary block" type="submit" data-i18n="ui.resetLogin"></button>
+        <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.backToLogin"></button>
+      </form>
+      <div class="auth-hub" id="auth-hub" hidden></div>
+      <footer><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
+    </div>
+  </div>
+  <dialog id="eve-dialog">
+    <form id="eve-form" class="modal eve-modal">
+      <div class="modal-title"><h2 class="truncate" data-i18n="ui.eveTitle" data-i18n-title="ui.eveTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div class="dialog-columns">
+        <div class="dialog-column">
+          <label class="inline"><input type="checkbox" name="enabled"><span data-i18n="ui.eveEnabled"></span></label>
+          <label><span data-i18n="ui.eveCallback"></span><span class="eve-row"><input id="eve-callback" readonly><button class="button" type="button" id="eve-callback-copy" data-i18n="ui.copy"></button></span></label>
+          <label><span data-i18n="ui.eveClientId"></span><input name="clientId" maxlength="64" autocomplete="off"></label>
+          <label><span data-i18n="ui.eveClientSecret"></span><input name="clientSecret" type="password" maxlength="128" autocomplete="new-password"></label>
+          <fieldset class="seg"><legend data-i18n="ui.eveAuthority"></legend>
+            <label><input type="radio" name="authority" value="builtin"><span data-i18n="ui.eveBuiltin"></span></label>
+            <label><input type="radio" name="authority" value="external"><span data-i18n="ui.eveExternal"></span></label>
+          </fieldset>
+          <p id="eve-external-hint" data-i18n="ui.eveExternalHint"></p>
+          <div id="eve-policy">
+            <label><span data-i18n="ui.eveUnmatched"></span><select name="unmatched"><option value="deny" data-i18n="ui.eveDeny"></option><option value="guest" data-i18n="ui.eveAsGuest"></option></select></label>
+            <label><span data-i18n="ui.eveOnLeave"></span><select name="onLeave"><option value="guest" data-i18n="ui.eveToGuest"></option><option value="kick" data-i18n="ui.eveKick"></option></select></label>
+            <label class="inline"><input type="checkbox" name="protectAdmins"><span data-i18n="ui.eveProtectAdmins"></span></label>
+            <label class="inline"><input type="checkbox" name="syncNickname"><span data-i18n="ui.eveSyncNickname"></span></label>
+            <small id="eve-preview" class="truncate"></small>
+          </div>
+        </div>
+        <div class="dialog-column" id="eve-rules">
+          <fieldset class="seg"><legend data-i18n="ui.eveScopeMode"></legend>
+            <label><input type="radio" name="scopeMode" value="corp"><span data-i18n="ui.eveCorpMode"></span></label>
+            <label><input type="radio" name="scopeMode" value="alliance"><span data-i18n="ui.eveAllianceMode"></span></label>
+          </fieldset>
+          <h3 id="eve-primary-title"></h3>
+          <span class="eve-row"><input id="eve-primary-query" maxlength="64" data-i18n-placeholder="ui.eveQueryHint"><button class="button" type="button" data-eve-resolve="primary" data-i18n="ui.eveResolve"></button><button class="button" type="button" id="eve-mine"></button></span>
+          <span class="eve-row"><span id="eve-primary-name" class="eve-name truncate"></span><select id="eve-primary-role"></select></span>
+          <span class="eve-row" id="eve-same-alliance"><label class="inline"><input type="checkbox" name="allowSameAlliance"><span class="truncate" id="eve-same-label"></span></label><select name="sameAllianceRole"></select></span>
+          <h3 id="eve-rules-title"></h3>
+          <div id="eve-rule-list" class="eve-list"></div>
+          <span class="eve-row"><select id="eve-add-type"><option value="corp" data-i18n="ui.eveCorp"></option><option value="alliance" data-i18n="ui.eveAlliance"></option></select><input id="eve-add-query" maxlength="64" data-i18n-placeholder="ui.eveQueryHint"><button class="button" type="button" data-eve-resolve="rule" data-i18n="ui.eveAdd"></button></span>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button class="button" type="button" id="eve-sync" data-i18n="ui.eveSyncNow"></button>
+        <button class="button primary" type="submit" data-i18n="ui.save"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="account-dialog">
+    <form id="account-form" class="modal">
+      <div class="modal-title"><h2 id="account-title"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <p id="account-hint"></p>
+      <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username"></label>
+      <label id="old-password-field"><span data-i18n="ui.currentPassword"></span><input name="oldPassword" type="password" maxlength="128" autocomplete="current-password"></label>
+      <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
+      <button class="button block" type="button" id="logout" data-i18n="ui.logout"></button>
+      <section id="account-eve" class="eve-section" hidden>
+        <h3 data-i18n="ui.eveCharacters"></h3>
+        <div id="account-eve-list" class="eve-list"></div>
+        <a class="button block" href="/api/auth/eve/start?intent=bind" data-i18n="ui.eveAddCharacter"></a>
+      </section>
+    </form>
+  </dialog>
+  <div id="react-picker" class="react-picker" role="menu" hidden></div>
+  <dialog id="image-dialog" class="image-dialog"><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button><img alt=""></dialog>
+  <dialog id="alerts-dialog">
+    <div class="modal alerts-modal">
+      <div class="modal-title"><h2 data-i18n="ui.alerts"></h2><button id="alert-new" class="button primary" type="button" data-i18n="ui.alertNew" hidden></button><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <form id="alert-form" class="alert-form" hidden>
+        <label><span data-i18n="ui.alertTitle"></span><input name="title" maxlength="40" required></label>
+        <div class="alert-row">
+          <label><span data-i18n="ui.alertRoom"></span><select name="room" required></select></label>
+          <label><span data-i18n="ui.alertStart"></span><input name="startAt" type="datetime-local"></label>
+        </div>
+        <label><span data-i18n="ui.alertNote"></span><textarea name="note" maxlength="200" rows="2"></textarea></label>
+        <div class="alert-row">
+          <label><span data-i18n="ui.alertScope"></span><select name="scope"></select></label>
+          <div class="alert-checks">
+            <label class="inline"><input type="checkbox" name="urgent"><span data-i18n="ui.alertUrgent"></span></label>
+            <label class="inline" id="alert-external"><input type="checkbox" name="external"><span data-i18n="ui.alertExternal"></span></label>
+          </div>
+        </div>
+        <fieldset id="alert-pick" class="alert-pick"></fieldset>
+        <div class="alert-form-actions"><button class="button" type="button" id="alert-cancel" data-i18n="ui.cancel"></button><button class="button primary" type="submit" data-i18n="ui.alertPublish"></button></div>
+      </form>
+      <div id="alert-list" class="alert-list"></div>
+      <section id="webhooks" class="webhooks" hidden>
+        <h3 data-i18n="ui.webhooks"></h3>
+        <div id="webhook-list" class="ban-list"></div>
+        <form id="webhook-form" class="webhook-form"><select name="type"></select><input name="url" type="url" required maxlength="500" data-i18n-placeholder="ui.webhookUrl"><button class="button" type="submit" data-i18n="ui.add"></button></form>
+        <small data-i18n="ui.webhookHint"></small>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="bot-tokens-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 class="truncate" data-i18n="ui.botTokens" data-i18n-title="ui.botTokens"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <form id="bot-token-form" class="bot-token-form">
+        <label><span data-i18n="ui.botTokenName"></span><input name="name" maxlength="32" required></label>
+        <fieldset class="checks"><legend data-i18n="ui.botTokenScopes"></legend>
+          <label><input type="checkbox" name="members:read" checked><span class="truncate" data-i18n="ui.botScopeRead"></span></label>
+          <label><input type="checkbox" name="members:write" checked><span class="truncate" data-i18n="ui.botScopeWrite"></span></label>
+          <label><input type="checkbox" name="alerts:write" checked><span class="truncate" data-i18n="ui.botScopeAlerts"></span></label>
+          <label><input type="checkbox" name="ops:read"><span class="truncate" data-i18n="ui.botScopeOps"></span></label>
+        </fieldset>
+        <button class="button primary" type="submit" data-i18n="ui.generate"></button>
+      </form>
+      <div id="bot-token-new" class="bot-token-new" hidden>
+        <strong data-i18n="ui.botTokenOnce"></strong>
+        <span class="eve-row"><input id="bot-token-value" readonly><button class="button" type="button" id="bot-token-copy" data-i18n="ui.copy"></button></span>
+      </div>
+      <div id="bot-token-list" class="ban-list"></div>
+    </div>
+  </dialog>
+  <dialog id="invites-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.invites"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <form id="invite-form" class="invite-form">
+        <label><span data-i18n="ui.expiry"></span><select name="days"><option value="1" data-i18n="ui.oneDay"></option><option value="7" selected data-i18n="ui.sevenDays"></option><option value="30" data-i18n="ui.thirtyDays"></option><option value="0" data-i18n="ui.never"></option></select></label>
+        <label><span data-i18n="ui.uses"></span><select name="maxUses"><option value="1" data-i18n="ui.oneUse"></option><option value="10" selected data-i18n="ui.tenUses"></option><option value="50" data-i18n="ui.fiftyUses"></option><option value="0" data-i18n="ui.unlimited"></option></select></label>
+        <label><span data-i18n="ui.role"></span><select name="role"><option value="member" data-i18n="role.member"></option><option value="vip" data-i18n="role.vip"></option><option value="guest" data-i18n="role.guest"></option></select></label>
+        <button class="button primary" type="submit" data-i18n="ui.generate"></button>
+      </form>
+      <div id="invite-list" class="ban-list"></div>
+    </div>
+  </dialog>
+  <dialog id="channel-dialog">
+    <form id="channel-form" class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.newVoiceChannel"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <label><span data-i18n="ui.channelName"></span><input name="name" required maxlength="24"></label>
+      <label><span data-i18n="ui.location"></span><select name="parent"></select></label>
+      <label><span data-i18n="ui.description"></span><input name="description" maxlength="80"></label>
+      <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+      <button class="button primary block" type="submit" data-i18n="ui.createChannel"></button>
+    </form>
+  </dialog>
+  <dialog id="role-dialog">
+    <form id="role-form" class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.changeRole"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <p id="role-subject"></p>
+      <input type="hidden" name="member">
+      <label><span data-i18n="ui.newRole"></span><select name="role" required></select></label>
+      <label id="scope-field" hidden><span data-i18n="ui.scope"></span><select name="scope"></select></label>
+      <button class="button primary block" type="submit" data-i18n="ui.confirmRole"></button>
+    </form>
+  </dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-text">
+    <form class="modal" method="dialog">
+      <div class="modal-title"><h2 data-i18n="ui.confirmTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <p id="confirm-text"></p>
+      <input name="value" maxlength="80" aria-labelledby="confirm-text" hidden>
+      <div class="dialog-actions"><button class="button close" type="button" data-i18n="ui.cancel"></button><button id="confirm-ok" class="button primary" type="submit" value="ok" autofocus data-i18n="ui.confirm"></button></div>
+    </form>
+  </dialog>
+</body>
+</html>

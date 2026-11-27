@@ -1,0 +1,13 @@
+本目录文件来自 @sapphi-red/web-noise-suppressor 0.4.1(MIT,见 LICENSE),
+https://github.com/sapphi-red/web-noise-suppressor
+其中 rnnoise*.wasm 编译自 RNNoise(BSD-3-Clause,Copyright Xiph.Org Foundation / Jean-Marc Valin),
+https://github.com/xiph/rnnoise
+
+本地补丁(RALLYVOX 任务 35a):rnnoise-worklet.js 的处理器构造函数里,在 port.addEventListener('message', …) 之后补了
+this.port.start()。原版只用 addEventListener 监听而没有启动端口,节点 destroy() 发来的消息送不到,
+每次关麦都留下一个不退出的处理器和一份 WASM 实例。
+
+本地补丁(RALLYVOX 任务 35b):rnnoise-worklet.js 把每帧(480 采样)_rnnoise_process_frame() 返回的语音概率
+写到输出的第 maxChannels 个声道(单声道输入时即第 2 声道),与降噪后的音频走同样的环形缓冲延迟、逐采样对齐;
+节点没有开这个声道时行为与原版相同。index.js 的 RnnoiseWorkletNode 构造参数多认一个 outputChannelCount 并原样传给
+AudioWorkletNode(不传时与原版相同)。

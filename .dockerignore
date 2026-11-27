@@ -1,0 +1,13 @@
+.env
+.env.*
+data
+node_modules
+.git
+.github
+.claude
+.omc
+desktop
+deploy
+*.md
+sfu/target
+site

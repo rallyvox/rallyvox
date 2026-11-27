@@ -1,0 +1,221 @@
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { t } from './public/i18n.js';
+import { canEnter } from './public/model.js';
+import { body, clearTalk, data, deviceOf, digest, event, fingerprint, guildView, host, hubFor, leaveRoom, listSources, notice, notify, origin, overlayState, overlays, ownerCode, persist, personalFields, personalLists, port, presence, receptionRoom, reject, reply, roomBans, sent, sessionKey, sfuBin, sharedFields, sharedLists, snapshot, store, streams, termParams, voiceHooks, who } from './server/core.mjs';
+import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
+import * as auth from './server/auth.mjs';
+import * as rooms from './server/rooms.mjs';
+import * as chat from './server/chat.mjs';
+import * as alerts from './server/alerts.mjs';
+import * as integrations from './server/integrations.mjs';
+
+// 挂接语音转发钩子并启动转发服务(未配置 SFU_BIN 则退回网状直连)
+Object.assign(voiceHooks, { route: routeVoice, drop: dropVoice });
+if (sfuBin) startSfu();
+
+// 路由表:各领域模块导出「路径 → 处理函数」。early 在解析请求体之前分发(键为「方法 路径」);
+// open 无需登录;routes 需登录,处理函数没有自行回复时由入口统一广播并回本人快照
+const early = new Map(Object.entries({ ...chat.early, ...integrations.early }));
+const open = new Map(Object.entries(auth.open));
+const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
+
+// 网状直连约 12 人到顶;配置转发服务后默认 300,可用 MAX_ONLINE 调整
+const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 300 : 12);
+// script-src 的哈希对应 index.html 中的首屏主题脚本。
+const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
+  + "script-src 'self' 'sha256-wCefHsOwfiArVUtW5yqOdebAu8jg5QIfdnGHM7JXZDk=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+  + "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
+const assets = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/mobile.css': ['mobile.css', 'text/css; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/app/alerts.js': ['app/alerts.js', 'text/javascript; charset=utf-8'],
+  '/app/integrations.js': ['app/integrations.js', 'text/javascript; charset=utf-8'],
+  '/app/composer.js': ['app/composer.js', 'text/javascript; charset=utf-8'],
+  '/app/dialogs.js': ['app/dialogs.js', 'text/javascript; charset=utf-8'],
+  '/app/mobile.js': ['app/mobile.js', 'text/javascript; charset=utf-8'],
+  '/model.js': ['model.js', 'text/javascript; charset=utf-8'],
+  '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
+  '/i18n/app.js': ['i18n/app.js', 'text/javascript; charset=utf-8'],
+  '/i18n/html.js': ['i18n/html.js', 'text/javascript; charset=utf-8'],
+  '/i18n/server.js': ['i18n/server.js', 'text/javascript; charset=utf-8'],
+  '/voice.js': ['voice.js', 'text/javascript; charset=utf-8'],
+  '/vad-core.js': ['vad-core.js', 'text/javascript; charset=utf-8'],
+  '/vad-worklet.js': ['vad-worklet.js', 'text/javascript; charset=utf-8'],
+  '/overlay': ['overlay.html', 'text/html; charset=utf-8'],
+  '/overlay.js': ['overlay.js', 'text/javascript; charset=utf-8'],
+  '/overlay.css': ['overlay.css', 'text/css; charset=utf-8'],
+  '/overlay-view.js': ['overlay-view.js', 'text/javascript; charset=utf-8'],
+  // 添加到主屏幕(PWA):清单与图标;不做离线缓存
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/icon-512.png': ['icon-512.png', 'image/png'],
+  // RNNoise 强力降噪(第三方,见 public/vendor/noise/NOTICE.txt)
+  '/vendor/noise/index.js': ['vendor/noise/index.js', 'text/javascript; charset=utf-8'],
+  '/vendor/noise/rnnoise-worklet.js': ['vendor/noise/rnnoise-worklet.js', 'text/javascript; charset=utf-8'],
+  '/vendor/noise/rnnoise.wasm': ['vendor/noise/rnnoise.wasm', 'application/wasm'],
+  '/vendor/noise/rnnoise_simd.wasm': ['vendor/noise/rnnoise_simd.wasm', 'application/wasm'],
+};
+
+// 静态文件按修改时间缓存字节与 ETag:文件没改就不重复读盘和算摘要,改了刷新即生效
+const assetCache = new Map();
+function assetFile(asset) {
+  const url = new URL(`./public/${asset}`, import.meta.url);
+  const { mtimeMs } = statSync(url);
+  let entry = assetCache.get(asset);
+  if (entry?.mtimeMs !== mtimeMs) {
+    const bytes = readFileSync(url);
+    entry = { mtimeMs, bytes, etag: `"${createHash('sha256').update(bytes).digest('base64url').slice(0, 22)}"` };
+    assetCache.set(asset, entry);
+  }
+  return entry;
+}
+
+async function handle(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  const { pathname: path, searchParams } = new URL(req.url, 'http://localhost');
+  const key = sessionKey(req);
+  const member = who(key);
+  // EVE 回调由 CCP 页面跨站跳回,浏览器不带 SameSite=Strict 的设备 Cookie;用发起授权时记下的设备,不重新签发
+  const device = path === '/api/auth/eve/callback' ? '' : deviceOf(req, res);
+  // 记录成员用过的设备(最多 8 个),拉黑时一并封禁
+  if (member && device && !(member.devices || []).includes(device)) {
+    persist({ ...data, members: data.members.map(item => item.id === member.id ? { ...item, devices: [...(item.devices || []).slice(-7), device] } : item) });
+  }
+  if (req.method === 'GET' && Object.hasOwn(assets, path)) {
+    const [asset, type] = assets[path];
+    if (type.startsWith('text/html')) {
+      res.setHeader('Content-Security-Policy', htmlCsp);
+      res.setHeader('X-Frame-Options', 'DENY');
+    }
+    const { bytes, etag } = assetFile(asset);
+    const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, 'Permissions-Policy': 'microphone=(self), camera=()' };
+    if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
+    res.writeHead(200, headers);
+    res.end(bytes);
+    return;
+  }
+  // hubDomain 只在这里下发(可选字段,没配 HUB_DOMAIN 或 Host 对不上时不带):它只取决于访问的域名,不随推送变化
+  if (req.method === 'GET' && path === '/api/state') return reply(res, 200, { ...snapshot(member?.id), hubDomain: hubFor(req.headers.host) });
+  if (early.has(`${req.method} ${path}`)) return early.get(`${req.method} ${path}`)({ req, res, member, searchParams, device });
+  if (req.method === 'GET' && path.startsWith('/files/')) {
+    // 聊天图片(chat- 开头)可能来自受限频道或私聊,须登录;头像、频道图、标志保持公开
+    const chat = path.startsWith('/files/chat-');
+    if (chat && !member) reject(401, 'err.join', termParams());
+    const file = store.getFile(path.slice(7));
+    if (!file) reject(404, 'err.fileMissing');
+    // 文件 ID 随机且内容不变,可长期缓存;禁止被当作页面执行
+    res.writeHead(200, { 'Content-Type': file.mime, 'Cache-Control': `${chat ? 'private' : 'public'}, max-age=31536000, immutable`, 'Content-Security-Policy': "default-src 'none'; sandbox" });
+    res.end(Buffer.from(file.data));
+    return;
+  }
+  if (req.method === 'GET' && path === '/overlay-events') {
+    const key = new URL(req.url, 'http://localhost').searchParams.get('key') || '';
+    const owner = key && data.members.find(item => item.overlayKey === digest(key));
+    if (!owner) reject(401, 'err.overlayKey');
+    const connections = overlays.get(owner.id) || new Set();
+    if (connections.size >= 4) reject(409, 'err.overlayLimit');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+    connections.add(res);
+    overlays.set(owner.id, connections);
+    event(res, 'overlay', overlayState(owner.id));
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000);
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      connections.delete(res);
+      if (!connections.size) overlays.delete(owner.id);
+    });
+    return;
+  }
+  if (req.method === 'GET' && path === '/events') {
+    if (!member) reject(401, 'err.join', termParams());
+    if (!streams.has(member.id) && streams.size >= maxOnline) reject(409, 'err.onlineLimit');
+    const connections = streams.get(member.id) || new Set();
+    res.session = member.sessions.find(session => session.hash === key);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+    res.write(': connected\n\n');
+    connections.add(res);
+    streams.set(member.id, connections);
+    // 单端顶号:同账号只保留最新的页面;新连接已加入,旧连接关闭时不会清掉在线状态。
+    // 旧页面可能正按着麦,说话态清空,由新页面重新按键(notify() 随后同步)
+    if (connections.size > 1 && presence.get(member.id)) clearTalk(presence.get(member.id));
+    for (const old of [...connections]) {
+      if (old === res) continue;
+      event(old, 'replaced', notice('notice.replacedLogin'));
+      connections.delete(old);
+      old.end();
+    }
+    const reception = receptionRoom();
+    const ban = roomBans.get(member.id);
+    if (!presence.has(member.id) && canEnter(member, reception, guildView()) && !(ban?.room === reception.id && ban.until > Date.now())) {
+      presence.set(member.id, { room: reception.id, talking: null });
+    }
+    const state = snapshot(member.id);
+    event(res, 'state', state);
+    sent.set(res, { ...fingerprint(state, [...sharedFields, ...personalFields], [...sharedLists, ...personalLists]), sources: listSources(state.member) });
+    notify();
+    const heartbeat = setInterval(() => {
+      if (res.session.expiresAt <= Date.now()) res.end();
+      else res.write(': ping\n\n');
+    }, 15_000);
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      sent.delete(res);
+      connections.delete(res);
+      if (!connections.size && streams.get(member.id) === connections) {
+        streams.delete(member.id);
+        leaveRoom(member.id);
+        notify();
+      }
+    });
+    return;
+  }
+  if (path.startsWith('/api/v1/')) return integrations.handleBot(req, res, path, searchParams);
+  if (req.method !== 'POST' || !path.startsWith('/api/')) reject(404, 'err.notFound');
+  if (req.headers.origin !== (origin || `http://${req.headers.host}`)) reject(403, 'err.origin');
+  const input = await body(req, path === '/api/upload' ? 800_000 : 32_768);
+  if (open.has(path)) return open.get(path)({ req, res, input, device });
+  const actor = who(key);
+  if (!actor) reject(401, 'err.join', termParams());
+  const route = routes.get(path);
+  if (!route) reject(404, 'err.action');
+  await route({ req, res, input, actor, key, current: presence.get(actor.id), device });
+  if (res.headersSent) return;
+  notify();
+  reply(res, 200, snapshot(actor.id));
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch(error => {
+    if (!error.status) console.error(error);
+    if (!res.headersSent) reply(res, error.status || 500, error.status
+      ? { error: error.message, code: error.code, params: error.params }
+      : { error: t('zh-CN', 'err.internal'), code: 'err.internal', params: {} });
+    else res.end();
+  });
+});
+
+// 优雅退出:停止接入、断开实时连接、结束转发服务、关库
+let stopping = false;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  server.close();
+  for (const connections of [...streams.values(), ...overlays.values()]) for (const stream of connections) stream.end();
+  server.closeAllConnections();
+  stopSfu();
+  store.close();
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+server.listen(port, host, () => {
+  console.log(`RallyVox 集声 · ${origin || `http://${host}:${port}`}`);
+  if (!process.env.OWNER_CODE) console.log(`本地会长恢复码(用于注册频道所有者):${ownerCode}`);
+});

@@ -1,0 +1,164 @@
+// 音频转发服务:Rust 子进程的生命周期与语音槽位路由
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank } from '../public/model.js';
+import { data, origin, presence, recordError, roomView, sfuBin, sfuSlots, tell } from './core.mjs';
+
+// 成员 id → 收听槽位 [说话者 id | null, ...]
+export const voiceSlots = new Map();
+export const voiceRouteKeys = new Map();
+const sfuWaiting = new Map();
+let sfuProcess = null;
+let sfuRequest = 0;
+// 重启退避:2s → 4s → 8s → 15s 封顶;就绪后稳定运行 30 秒即重置
+let sfuBackoff = 2000;
+let sfuReadyAt = 0;
+// 异常退出后的那次启动就绪时,通知在语音里的人重连
+let sfuResetPending = false;
+// 进程正在退出:转发服务结束后不再重启
+let stopping = false;
+// 公网部署却没填公网 IP:转发服务默认只报 127.0.0.1,外网玩家连不上语音
+const loopback = ['', 'localhost', '127.0.0.1', '::1', '[::1]'];
+export const sfuLocalOnly = Boolean(sfuBin && origin && !loopback.includes(new URL(origin).hostname) && loopback.includes(process.env.SFU_PUBLIC_IP || ''));
+if (sfuLocalOnly) console.warn('⚠️ 已启用音频转发但 SFU_PUBLIC_IP 未设置(默认 127.0.0.1):外网玩家连不上语音,请在环境变量里填服务器公网 IP。');
+// 运行态摘要(给诊断接口):各工作线程最近一帧统计在读取时求和
+const status = { workers: 0, port: 0, restarts: 0, lastExitCode: null, lastExitAt: null };
+const workerStats = new Map();
+let statsAt = null;
+export function sfuStatus() {
+  const sum = key => [...workerStats.values()].reduce((total, item) => total + item[key], 0);
+  return { enabled: Boolean(sfuBin), running: Boolean(sfuProcess && sfuReadyAt), ...status,
+    stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn') } };
+}
+export function startSfu() {
+  sfuProcess = spawn(sfuBin, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  createInterface({ input: sfuProcess.stdout }).on('line', line => {
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    // 运维排查:SFU_STATS=1 时打印转发服务每 5 秒的收发包统计
+    if (message.op === 'stats' && process.env.SFU_STATS) console.log('转发统计', line);
+    if (message.op === 'stats') {
+      workerStats.set(message.worker, message);
+      statsAt = Date.now();
+    }
+    if (message.op === 'ready') {
+      sfuReadyAt = Date.now();
+      Object.assign(status, { workers: message.workers, port: message.port });
+      if (sfuResetPending) {
+        sfuResetPending = false;
+        for (const id of presence.keys()) tell(id, 'voice-reset', {});
+      }
+    }
+    if (message.op === 'answer' || message.op === 'error') {
+      sfuWaiting.get(message.req)?.(message);
+      sfuWaiting.delete(message.req);
+    }
+  });
+  sfuProcess.stdin.on('error', () => {});
+  sfuProcess.on('exit', (code, signal) => {
+    if (stopping) return;
+    // 被信号结束(如工作线程 panic 后 abort)时 code 为 null,记信号名
+    Object.assign(status, { restarts: status.restarts + 1, lastExitCode: code, lastExitAt: Date.now() });
+    workerStats.clear();
+    statsAt = null;
+    recordError('sfu', `转发服务退出(${code ?? signal})`);
+    // 异常退出:清空状态,退避后重启;新进程就绪后再通知客户端重连
+    if (sfuReadyAt && Date.now() - sfuReadyAt > 30_000) sfuBackoff = 2000;
+    const delay = sfuBackoff;
+    sfuBackoff = Math.min(sfuBackoff * 2, 15_000);
+    sfuReadyAt = 0;
+    sfuResetPending = true;
+    console.error(`转发服务退出(${code ?? signal}),${delay / 1000} 秒后重启`);
+    sfuProcess = null;
+    voiceSlots.clear();
+    voiceRouteKeys.clear();
+    for (const resolve of sfuWaiting.values()) resolve(null);
+    sfuWaiting.clear();
+    setTimeout(startSfu, delay).unref();
+  });
+}
+export function sfuSend(message) {
+  sfuProcess?.stdin.write(JSON.stringify(message) + '\n');
+}
+export function sfuOffer(peer, sdp) {
+  return new Promise(resolve => {
+    if (!sfuProcess) return resolve(null);
+    const req = ++sfuRequest;
+    sfuWaiting.set(req, resolve);
+    sfuSend({ op: 'offer', req, peer, sdp });
+    setTimeout(() => sfuWaiting.delete(req) && resolve(null), 5000).unref();
+  });
+}
+// 进程退出时调用:结束转发服务且不再重启
+export function stopSfu() {
+  stopping = true;
+  sfuProcess?.kill();
+}
+
+// 断开某人的转发连接并清掉其收听槽位(挂到 core 的 voiceHooks.drop)
+export function dropVoice(memberId) {
+  voiceSlots.delete(memberId);
+  voiceRouteKeys.delete(memberId);
+  sfuSend({ op: 'drop', peer: memberId });
+}
+
+// 槽位粘滞的到期回收:只留一个定时器,对准最早到期的那位,向上取整到整秒(同一秒内到期的合并成一次);
+// 到期只重算路由,不发状态广播
+let holdTimer = null;
+let holdTimerAt = Infinity;
+function scheduleHoldExpiry(at) {
+  if (at === holdTimerAt) return;
+  clearTimeout(holdTimer);
+  holdTimerAt = at;
+  holdTimer = at === Infinity ? null : setTimeout(() => {
+    holdTimer = null;
+    holdTimerAt = Infinity;
+    routeVoice();
+  }, Math.max(0, at - Date.now()));
+  holdTimer?.unref();
+}
+
+// 按谁在说话计算每个收听者的槽位:能听到的说话者按优先级取前 N(喊话 / 广播优先,其次身份高,再次先开口);
+// 已在槽位里的说话者位置不动,变化时通知转发服务与本人
+export function routeVoice() {
+  if (!sfuBin) return;
+  const speakers = [];
+  // 粘滞者:刚因安静停麦、槽位还留着的人。每次重算都在这里校验(没过期、没换频道、仍有发言权),
+  // 禁言、换身份、频道改模式、调频道都会走到这里,不满足就当场收回,不用在各处写路径分别清
+  const holders = [];
+  const now = Date.now();
+  for (const [id, spot] of presence) {
+    if (!spot.talking && spot.slotHoldUntil) {
+      const holder = data.members.find(item => item.id === id);
+      const room = data.rooms.find(item => item.id === spot.room);
+      if (spot.slotHoldUntil > now && spot.slotHoldRoom === spot.room && holder && room && canSpeakIn(holder, roomView(room))) {
+        holders.push({ id, room: spot.room, talking: 'current', until: spot.slotHoldUntil });
+      } else spot.slotHoldUntil = 0;
+      continue;
+    }
+    const member = spot.talking && data.members.find(item => item.id === id);
+    // 优先发言者(喊话 / 分层喊话 / 广播,或开着优先发言的频道管理者)和指挥(MA 及以上、该频道管理者)固定转发,不参与转发服务的音量竞争
+    const room = member && data.rooms.find(item => item.id === spot.room);
+    if (member) speakers.push({ id, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room) || isGlobal(member.role) || Boolean(room && manages(member, room)) });
+  }
+  speakers.sort((a, b) => (a.talking === 'current') - (b.talking === 'current') || rank(a.role) - rank(b.role) || a.since - b.since);
+  // 粘滞者排在所有正在说话的人之后(槽位满了就让位),彼此间刚停麦的优先;不固定转发,指挥也一样
+  holders.sort((a, b) => b.until - a.until);
+  scheduleHoldExpiry(holders.length ? Math.ceil(Math.min(...holders.map(holder => holder.until)) / 1000) * 1000 : Infinity);
+  const candidates = [...speakers, ...holders];
+  for (const [id, spot] of presence) {
+    const listener = { id, room: spot.room, listening: spot.listening || [] };
+    // 粘滞槽位只留给同频道的人;经监听 / 旁听跨频道听到的不占粘滞
+    const chosen = candidates.filter(speaker => (speaker.until ? speaker.id !== id && speaker.room === spot.room : canHear(speaker, listener, data.rooms))).slice(0, sfuSlots).map(speaker => speaker.id);
+    const before = voiceSlots.get(id) || Array(sfuSlots).fill(null);
+    const slots = before.map(speaker => chosen.includes(speaker) ? speaker : null);
+    for (const speaker of chosen) if (!slots.includes(speaker)) slots[slots.indexOf(null)] = speaker;
+    const pinned = speakers.filter(speaker => speaker.pinned && slots.includes(speaker.id)).map(speaker => speaker.id);
+    const key = slots.join() + '|' + pinned.join();
+    if (key === voiceRouteKeys.get(id)) continue;
+    voiceRouteKeys.set(id, key);
+    voiceSlots.set(id, slots);
+    sfuSend({ op: 'route', peer: id, slots, pinned });
+    tell(id, 'voice-slots', { slots });
+  }
+}

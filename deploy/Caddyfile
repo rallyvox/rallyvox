@@ -1,0 +1,10 @@
+# 回声公会自动 HTTPS:域名取自 .env 的 DOMAIN
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy echo-guild:7419 {
+		# 传递真实 IP(服务端需 TRUST_PROXY=1)
+		header_up X-Real-IP {remote_host}
+		# 实时事件(SSE)立即下发,不缓冲
+		flush_interval -1
+	}
+}

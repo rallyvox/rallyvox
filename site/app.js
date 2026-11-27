@@ -1,0 +1,199 @@
+// 官网脚本:中英 / 明暗切换、按配置显隐入口、竞品对比表、一键复制、同主域「已加入的社区」快捷条、
+// 模拟指挥压音演示台、滚屏渐入与卡片微光。零依赖、零外部请求。
+import config from './config.js';
+import dict from './i18n.js';
+
+const root = document.documentElement;
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+const store = (key, value) => { try { localStorage.setItem(key, value); } catch { /* 隐私模式下存不了,本次照样生效 */ } };
+let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
+let theme = root.dataset.theme === 'light' ? 'light' : 'dark';
+const t = key => dict[lang][key] ?? dict.zh[key] ?? key;
+const fill = text => text.replace('{license}', config.licenseName).replace('{name}', config.licenseName);
+
+// ---------- 同主域书签:与 public/model.js 的 hubHost / readHubGuilds / hubCookie 规则一致(官网单独部署,不能直接导入) ----------
+export function hubHost(host, hubDomain) {
+  const match = /^([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::([1-9]\d{0,4}))?$/.exec(host);
+  return Boolean(match && hubDomain && (match[1] === hubDomain || match[1].endsWith(`.${hubDomain}`)) && (!match[2] || Number(match[2]) <= 65535));
+}
+export function readHubGuilds(cookie, hubDomain) {
+  let list;
+  try {
+    list = JSON.parse(decodeURIComponent(cookie.split('; ').find(item => item.startsWith('rv_guilds=')).slice(10)));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter(item => item && typeof item.h === 'string' && hubHost(item.h, hubDomain) && !seen.has(item.h) && seen.add(item.h)).slice(0, 10)
+    .map(item => ({ h: item.h, n: [...String(item.n ?? '')].slice(0, 24).join(''), c: /^#[0-9a-f]{6}$/i.test(item.c) ? item.c : '' }));
+}
+export function hubCookie(list, hubDomain, secure) {
+  return `rv_guilds=${encodeURIComponent(JSON.stringify(list.slice(0, 10)))}; Domain=.${hubDomain}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`;
+}
+
+// 竞品对比:每格的状态点(good 绿 / part 黄 / no 灰),行顺序与 rows 一致
+const rows = ['client', 'cost', 'paid', 'web', 'command', 'data'];
+const status = {
+  us: ['good', 'good', 'good', 'good', 'good', 'good'],
+  discord: ['part', 'part', 'part', 'good', 'part', 'no'],
+  kook: ['part', 'part', 'part', 'good', 'part', 'no'],
+  mumble: ['good', 'good', 'good', 'no', 'good', 'good'],
+  ts: ['part', 'no', 'part', 'no', 'good', 'part'],
+};
+const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
+const escape = text => String(text).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+
+function render() {
+  root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  root.dataset.lang = lang;
+  root.dataset.theme = theme;
+  document.title = t('meta.title');
+  $('meta[name=description]').content = t('meta.desc');
+  $('meta[name=theme-color]').content = theme === 'dark' ? '#080c14' : '#f4f8fc';
+  for (const el of $$('[data-i18n]')) el.textContent = fill(t(el.dataset.i18n));
+  for (const el of $$('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
+  for (const el of $$('[data-i18n-alt]')) el.alt = t(el.dataset.i18nAlt);
+  $('#footer-tagline').textContent = fill(t('footer.tagline'));
+  $('#footer-license').textContent = fill(t('footer.license'));
+  const toggle = $('#theme-toggle');
+  toggle.innerHTML = icon(theme === 'dark' ? 'i-sun' : 'i-moon');
+  toggle.title = toggle.ariaLabel = t(theme === 'dark' ? 'nav.themeLight' : 'nav.themeDark');
+  $('#lang-toggle').ariaLabel = t('nav.langTitle');
+  $('#shot-desktop').src = `assets/app-desktop-${lang}-${theme}.webp`;
+  $('#shot-mobile').src = $('#shot-tree').src = `assets/app-mobile-${lang}-${theme}.webp`;
+  // 手机上表格改成卡片,产品名经 data-label 显示在每格前面
+  const names = { us: t('compare.us'), discord: 'Discord', kook: 'KOOK', mumble: 'Mumble', ts: 'TeamSpeak 6' };
+  $('#compare-body').innerHTML = rows.map((row, index) => `<tr><th scope="row">${escape(t('row.' + row))}</th>${Object.keys(status).map(id =>
+    `<td class="st-${status[id][index]}${id === 'us' ? ' us' : ''}" data-label="${escape(names[id])}"><span><i class="dot"></i>${escape(fill(t(`c.${id}.${row}`)))}</span></td>`).join('')}</tr>`).join('');
+  renderHub();
+}
+
+// 配置驱动的链接:没填的可选入口整个隐藏;安装脚本 / 镜像都没有时连同部署区、导航与首屏按钮一起隐藏
+function links() {
+  for (const el of $$('[data-href]')) {
+    const value = String(config[el.dataset.href] ?? '').trim();
+    if (!value) { el.hidden = true; continue; }
+    el.href = 'mail' in el.dataset ? `mailto:${value}` : value;
+  }
+  if (config.licenseUrl) $('#footer-license').href = config.licenseUrl;
+  const install = Boolean(config.installUrl), compose = Boolean(config.image);
+  $('#code-install').closest('.term').hidden = !install;
+  $('#code-compose').closest('.term').hidden = !compose;
+  for (const el of [$('#deploy'), $('.links a[href="#deploy"]'), $('.cta a[href="#deploy"]')]) el.hidden = !install && !compose;
+  $('#code-install').textContent = `curl -fsSL ${config.installUrl} | sudo sh`;
+  $('#code-compose').textContent = [
+    'services:',
+    '  rallyvox:',
+    `    image: ${config.image}`,
+    '    restart: unless-stopped',
+    '    env_file: .env',
+    '    read_only: true',
+    '    ports:',
+    '      - "127.0.0.1:7419:7419"',
+    '      - "3479-3486:3479-3486/udp"',
+    '    volumes:',
+    '      - data:/app/data',
+    'volumes:',
+    '  data:',
+  ].join('\n');
+}
+
+// 「欢迎回来 · 已加入的社区」:只在配了 hubDomain 且浏览器里有合法书签时出现
+function renderHub() {
+  const list = config.hubDomain ? readHubGuilds(document.cookie, config.hubDomain) : [];
+  $('#hub').hidden = !list.length;
+  $('#hub-list').innerHTML = list.map(item => `<li><a href="https://${escape(item.h)}" rel="noopener"><i class="dot"${item.c ? ` style="background:${item.c}"` : ''}></i><span>${escape(item.n || item.h)}</span></a><button type="button" class="hub-remove" data-host="${escape(item.h)}" title="${escape(t('hub.remove'))}" aria-label="${escape(t('hub.remove'))}">${icon('i-win-close')}</button></li>`).join('');
+}
+$('#hub-list').addEventListener('click', event => {
+  const button = event.target.closest('.hub-remove');
+  if (!button) return;
+  const rest = readHubGuilds(document.cookie, config.hubDomain).filter(item => item.h !== button.dataset.host);
+  document.cookie = hubCookie(rest, config.hubDomain, location.protocol === 'https:');
+  renderHub();
+});
+
+$('#lang-toggle').addEventListener('click', () => {
+  lang = lang === 'zh' ? 'en' : 'zh';
+  store('rv-site-lang', lang);
+  // 地址栏带着 ?lang= 时一起改,刷新后仍是刚选的语言
+  const url = new URL(location.href);
+  if (url.searchParams.has('lang')) { url.searchParams.set('lang', lang); history.replaceState(null, '', url); }
+  render();
+});
+$('#theme-toggle').addEventListener('click', () => {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  store('rv-site-theme', theme);
+  render();
+});
+
+// 一键复制:优先用剪贴板接口,不可用时退回选中文字 + execCommand
+for (const button of $$('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const code = document.getElementById(button.dataset.copy);
+    let ok = false;
+    try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+    }
+    button.classList.toggle('done', ok);
+    button.innerHTML = icon(ok ? 'i-check' : 'i-copy') + `<span>${escape(t(ok ? 'deploy.copied' : 'deploy.copyFail'))}</span>`;
+    clearTimeout(button.timer);
+    button.timer = setTimeout(() => {
+      button.classList.remove('done');
+      button.innerHTML = icon('i-copy') + `<span data-i18n="deploy.copy">${escape(t('deploy.copy'))}</span>`;
+    }, 1800);
+  });
+}
+
+// ---------- 模拟指挥压音:按住 = 指挥发言,松开 300 毫秒后回弹;快速点一下保持 2.4 秒,方便看清 ----------
+const demo = $('#duck-demo'), duckButton = $('#duck-btn'), duckLabel = $('#duck-label');
+let releaseTimer = 0, downAt = 0;
+function duck(on) {
+  clearTimeout(releaseTimer);
+  demo.classList.toggle('on', on);
+  duckButton.setAttribute('aria-pressed', String(on));
+  duckLabel.dataset.i18n = on ? 'demo.pressing' : 'demo.press';
+  duckLabel.textContent = t(duckLabel.dataset.i18n);
+}
+const release = delay => { clearTimeout(releaseTimer); releaseTimer = setTimeout(() => duck(false), delay); };
+duckButton.addEventListener('pointerdown', event => {
+  if (event.button) return;
+  downAt = performance.now();
+  duckButton.setPointerCapture?.(event.pointerId);
+  duck(true);
+});
+duckButton.addEventListener('pointerup', () => release(performance.now() - downAt < 300 ? 2400 : 300));
+duckButton.addEventListener('pointercancel', () => release(300));
+duckButton.addEventListener('keydown', event => {
+  if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); downAt = performance.now(); duck(true); }
+});
+duckButton.addEventListener('keyup', event => {
+  if (event.key === ' ' || event.key === 'Enter') release(performance.now() - downAt < 300 ? 2400 : 300);
+});
+
+// ---------- 滚屏渐入与卡片微光(减少动效时都不做) ----------
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (calm || !('IntersectionObserver' in window)) {
+  root.classList.add('reveal-off');
+} else {
+  root.classList.add('reveal-on');
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) { entry.target.classList.add('in'); observer.unobserve(entry.target); }
+  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.12 });
+  for (const el of $$('.reveal')) observer.observe(el);
+  document.addEventListener('pointermove', event => {
+    const card = event.target.closest?.('.glass');
+    if (!card) return;
+    const box = card.getBoundingClientRect();
+    card.style.setProperty('--mx', `${event.clientX - box.left}px`);
+    card.style.setProperty('--my', `${event.clientY - box.top}px`);
+  }, { passive: true });
+}
+
+links();
+render();

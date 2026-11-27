@@ -1,0 +1,10 @@
+# 每 2 分钟检查一次新版本;安装到 /etc/systemd/system/ 后 systemctl enable --now echo-guild-pull.timer
+[Unit]
+Description=回声公会自动更新定时检查
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

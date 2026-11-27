@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RALLYVOX · 集声</title>
+  <meta name="description" content="">
+  <meta name="theme-color" content="#080c14">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <!-- 先定主题与语言,避免首屏闪一下:主题默认深色,只认本地保存的选择;语言 URL 的 ?lang= 优先,其次本地保存,最后跟随浏览器 -->
+  <script>
+    (function () {
+      var root = document.documentElement, saved = {};
+      try { saved.theme = localStorage.getItem('rv-site-theme'); saved.lang = localStorage.getItem('rv-site-lang'); } catch (e) {}
+      var query = /[?&]lang=(zh|en)\b/.exec(location.search);
+      var lang = query ? query[1] : saved.lang === 'zh' || saved.lang === 'en' ? saved.lang : /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
+      root.dataset.theme = saved.theme === 'light' ? 'light' : 'dark';
+      root.dataset.lang = lang;
+      root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    })();
+  </script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-speaker" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /> <path d="M16 9a5 5 0 0 1 0 6" /> <path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></g></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" /> <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14" /> <path d="M8 6v8" /></g></symbol>
+    <symbol id="i-siren" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18v-6a5 5 0 1 1 10 0v6" /><path d="M5 21a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2z" /><path d="M21 12h1" /><path d="M18.5 4.5 18 5" /><path d="M2 12h1" /><path d="M12 2v1" /><path d="m4.929 4.929.707.707" /><path d="M12 12v6" /></g></symbol>
+    <symbol id="i-waves" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4" /> <path d="M9 5v14" /> <path d="M15 8v8" /> <path d="M20 10v4" /></g></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /> <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></g></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2" /></g></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></g></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" /></g></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></g></symbol>
+    <symbol id="i-win-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12M6 6l12 12" /></g></symbol>
+  </svg>
+  <div class="nebula" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="wrap bar">
+      <a class="brand" href="#top">
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 512 512"><rect x="123" y="192" width="44" height="128" rx="22"/><rect x="197" y="128" width="44" height="256" rx="22"/><rect x="271" y="160" width="44" height="192" rx="22"/><rect x="345" y="192" width="44" height="128" rx="22"/></svg></span>
+        <span class="brand-name" data-i18n="brand.name"></span>
+        <span class="beta-badge" data-i18n="brand.beta"></span>
+      </a>
+      <nav class="links" aria-label="Sections">
+        <a href="#command" data-i18n="nav.command"></a>
+        <a href="#light" data-i18n="nav.light"></a>
+        <a href="#compare" data-i18n="nav.compare"></a>
+        <a href="#deploy" data-i18n="nav.deploy"></a>
+      </nav>
+      <div class="tools">
+        <button type="button" class="tool lang" id="lang-toggle" data-i18n="nav.lang" data-i18n-title="nav.langTitle"></button>
+        <button type="button" class="tool icon" id="theme-toggle"><svg aria-hidden="true"><use href="#i-sun"/></svg></button>
+        <a class="button ghost small gh" data-href="repo" target="_blank" rel="noopener"><span data-i18n="nav.github"></span></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-copy">
+        <h1><span data-i18n="hero.titleA"></span><span class="grad" data-i18n="hero.titleB"></span></h1>
+        <p class="sub" data-i18n="hero.sub"></p>
+        <div class="cta">
+          <a class="button primary large" href="#deploy" data-i18n="hero.deploy"></a>
+          <a class="button ghost large" data-href="repo" target="_blank" rel="noopener" data-i18n="hero.github"></a>
+          <a class="text-link" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demo"></a>
+        </div>
+        <div class="hub" id="hub" hidden>
+          <span class="hub-title" data-i18n="hub.title"></span>
+          <ul class="hub-list" id="hub-list"></ul>
+        </div>
+      </div>
+      <div class="wrap stage">
+        <div class="glow-base" aria-hidden="true"></div>
+        <figure class="desk glass">
+          <img id="shot-desktop" src="assets/app-desktop-zh-dark.webp" width="1920" height="1200" fetchpriority="high" data-i18n-alt="shot.desktop" alt="">
+        </figure>
+        <figure class="phone">
+          <img id="shot-mobile" src="assets/app-mobile-zh-dark.webp" width="750" height="1624" data-i18n-alt="shot.mobile" alt="">
+        </figure>
+        <ul class="badges">
+          <li class="badge glass"><i class="dot shout"></i><span data-i18n="badge.duck"></span></li>
+          <li class="badge glass"><i class="dot accent"></i><span data-i18n="badge.mem"></span></li>
+          <li class="badge glass"><i class="dot speak"></i><span data-i18n="badge.latency"></span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Showcase 1:舰队指挥 + 模拟压音互动台(纯动画,不碰麦克风) -->
+    <section class="section" id="command">
+      <div class="wrap split">
+        <div class="split-copy reveal">
+          <p class="kicker shout-k" data-i18n="cmd.kicker"></p>
+          <h2 data-i18n="cmd.title"></h2>
+          <p class="body" data-i18n="cmd.body"></p>
+          <ul class="tags">
+            <li><i class="dot shout"></i><span data-i18n="cmd.tag1"></span></li>
+            <li><i class="dot accent"></i><span data-i18n="cmd.tag2"></span></li>
+            <li><i class="dot accent"></i><span data-i18n="cmd.tag3"></span></li>
+          </ul>
+        </div>
+        <div class="demo glass reveal" id="duck-demo">
+          <div class="demo-head">
+            <span class="demo-ch"><svg aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="demo.channel"></span></span>
+            <span class="demo-live" data-i18n="demo.live"></span>
+          </div>
+          <ul class="demo-list">
+            <li class="demo-row fc"><span class="av">J</span><span class="nm"><b>Jay</b><em data-i18n="demo.fc"></em></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">M</span><span class="nm"><b>Mia</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">L</span><span class="nm"><b>Lulu</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">B</span><span class="nm"><b>Bei</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+          </ul>
+          <button type="button" class="demo-btn" id="duck-btn" aria-pressed="false"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><span id="duck-label" data-i18n="demo.press"></span></button>
+          <p class="demo-hint" data-i18n="demo.hint"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Showcase 2:极致轻量 · 可视化对比 -->
+    <section class="section" id="light">
+      <div class="wrap split reverse">
+        <div class="split-copy reveal">
+          <p class="kicker" data-i18n="light.kicker"></p>
+          <h2 data-i18n="light.title"></h2>
+          <p class="body" data-i18n="light.body"></p>
+        </div>
+        <div class="bars glass reveal">
+          <div class="bar-group">
+            <h3 data-i18n="bar.sfu"></h3>
+            <div class="bar us" style="--w: 5.6%"><span class="bar-name" data-i18n="bar.sfuUs"></span><span class="bar-track"><i></i></span><b>20 MB</b></div>
+            <div class="bar them" style="--w: 100%"><span class="bar-name" data-i18n="bar.sfuThem"></span><span class="bar-track"><i></i></span><b>360 MB</b></div>
+            <span class="save" data-i18n="bar.sfuSave"></span>
+          </div>
+          <div class="bar-group kpis">
+            <h3 data-i18n="bar.load"></h3>
+            <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem"></span></div>
+            <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99"></span></div>
+          </div>
+          <div class="bar-group">
+            <h3 data-i18n="bar.client"></h3>
+            <div class="bar us" style="--w: 1.2%"><span class="bar-name" data-i18n="bar.clientUs"></span><span class="bar-track"><i></i></span><b>~4.5 MB</b></div>
+            <div class="bar them range" style="--w: 100%"><span class="bar-name" data-i18n="bar.clientThem"></span><span class="bar-track"><i></i></span><b>350–600 MB</b></div>
+          </div>
+          <p class="bar-server"><i class="dot speak"></i><span data-i18n="bar.server"></span></p>
+          <p class="note" data-i18n="bar.note"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Showcase 3:大小错落的 Bento 拼图 -->
+    <section class="section" id="features">
+      <div class="wrap">
+        <h2 class="center reveal" data-i18n="bento.title"></h2>
+        <div class="bento">
+          <article class="tile t-tree glass reveal">
+            <div class="tile-copy">
+              <h3 data-i18n="b1.title"></h3>
+              <p data-i18n="b1.body"></p>
+              <ul class="legend">
+                <li><i class="dot speak"></i><span data-i18n="b1.speak"></span></li>
+                <li><i class="dot shout"></i><span data-i18n="b1.shout"></span></li>
+                <li><i class="dot accent"></i><span data-i18n="b1.listen"></span></li>
+              </ul>
+            </div>
+            <div class="tile-shot"><img id="shot-tree" src="assets/app-mobile-zh-dark.webp" width="750" height="1624" data-i18n-alt="shot.mobile" alt=""></div>
+          </article>
+          <article class="tile t-ping glass reveal">
+            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-siren"/></svg></span>
+            <h3 data-i18n="b2.title"></h3>
+            <p data-i18n="b2.body"></p>
+            <ul class="platforms"><li>Discord</li><li>Telegram</li><li>Slack</li><li>WeCom</li><li>DingTalk</li><li>Feishu</li></ul>
+            <div class="tally" aria-hidden="true">
+              <div class="tally-bar"><i class="ack" style="--n: 24"></i><i class="omw" style="--n: 6"></i><i class="no" style="--n: 2"></i></div>
+              <div class="tally-text"><span><i class="dot speak"></i><span data-i18n="b2.ack"></span> 24</span><span><i class="dot accent"></i><span data-i18n="b2.omw"></span> 6</span><span><i class="dot muted"></i><span data-i18n="b2.no"></span> 2</span></div>
+            </div>
+          </article>
+          <article class="tile t-audio glass reveal">
+            <span class="tile-icon speak"><svg aria-hidden="true"><use href="#i-waves"/></svg></span>
+            <h3 data-i18n="b3.title"></h3>
+            <p data-i18n="b3.body"></p>
+          </article>
+          <article class="tile t-game glass reveal">
+            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-link"/></svg></span>
+            <h3 data-i18n="b4.title"></h3>
+            <p data-i18n="b4.body"></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="compare">
+      <div class="wrap">
+        <h2 class="center reveal" data-i18n="compare.title"></h2>
+        <p class="lead reveal" data-i18n="compare.lead"></p>
+        <div class="table-wrap glass reveal">
+          <table class="compare">
+            <thead><tr><th scope="col"></th><th scope="col" class="us" data-i18n="compare.us"></th><th scope="col">Discord</th><th scope="col">KOOK</th><th scope="col">Mumble</th><th scope="col">TeamSpeak 6</th></tr></thead>
+            <tbody id="compare-body"></tbody>
+          </table>
+        </div>
+        <p class="note center" data-i18n="compare.note"></p>
+      </div>
+    </section>
+
+    <section class="section" id="deploy">
+      <div class="wrap">
+        <p class="kicker center" data-i18n="deploy.kicker"></p>
+        <h2 class="center reveal" data-i18n="deploy.title"></h2>
+        <p class="lead reveal" data-i18n="deploy.lead"></p>
+        <div class="terminals">
+          <div class="term glass featured reveal">
+            <div class="term-bar"><i></i><i></i><i></i><span class="term-title" data-i18n="deploy.script"></span>
+              <button type="button" class="copy" data-copy="code-install"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
+            <pre class="prompt"><code id="code-install"></code></pre>
+            <p class="note" data-i18n="deploy.scriptNote"></p>
+          </div>
+          <div class="term glass reveal">
+            <div class="term-bar"><i></i><i></i><i></i><span class="term-title">compose.yaml</span>
+              <button type="button" class="copy" data-copy="code-compose"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
+            <pre><code id="code-compose"></code></pre>
+            <p class="note" data-i18n="deploy.composeNote"></p>
+          </div>
+        </div>
+        <p class="deploy-foot"><span data-i18n="deploy.foot"></span> · <a class="text-link" data-href="docs" target="_blank" rel="noopener" data-i18n="deploy.docs"></a></p>
+      </div>
+    </section>
+
+    <section class="section" id="beta">
+      <div class="wrap">
+        <div class="beta-banner reveal">
+          <h2 data-i18n="beta.title"></h2>
+          <p data-i18n="beta.body"></p>
+          <div class="beta-actions">
+            <a class="button light" data-href="issuesUrl" target="_blank" rel="noopener" data-i18n="beta.issues"></a>
+            <a class="button glass-btn" data-href="discussionsUrl" target="_blank" rel="noopener" data-i18n="beta.discussions"></a>
+            <a class="button glass-btn" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="beta.demo"></a>
+            <a class="button glass-btn" data-href="communityUrl" target="_blank" rel="noopener" data-i18n="beta.community"></a>
+            <a class="button glass-btn" data-href="contactEmail" data-mail data-i18n="beta.email"></a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="footer">
+    <div class="wrap foot">
+      <p><b data-i18n="brand.name"></b> · <span id="footer-tagline"></span></p>
+      <p class="foot-links">
+        <a data-href="repo" target="_blank" rel="noopener" data-i18n="footer.github"></a>
+        <a data-href="docs" target="_blank" rel="noopener" data-i18n="footer.docs"></a>
+        <a target="_blank" rel="noopener" id="footer-license"></a>
+        <span data-i18n="footer.icons"></span>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

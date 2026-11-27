@@ -1,0 +1,119 @@
+# 构建多架构镜像并发布到 GitHub 容器仓库(ghcr.io/<所有者>/<仓库名>,组织仓库 rallyvox/rallyvox 即 ghcr.io/rallyvox/rallyvox)
+name: docker
+
+on:
+  # 只改文档、桌面端、部署脚本或官网时不构建服务端镜像(这些路径都不进镜像);路径过滤对打标签的推送不生效,v* 标签照常构建
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'desktop/**'
+      - 'deploy/**'
+      - 'site/**'
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'desktop/**'
+      - 'deploy/**'
+      - 'site/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# 同一分支被新提交取代时取消还在跑的旧构建;标签(发版)的构建不取消
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 语法检查
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run check
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 标签:main → latest;v1.2.3 → 1.2.3、1.2、stable(只有打 v* 标签才更新 stable);另附提交短哈希
+      - name: 生成镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # 打 v* 标签且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/echo-guild-docker-deploy.sh,见 docs/DEPLOY.md)。
+  # 可选:没配 DEPLOY_HOST / DEPLOY_KEY 时直接跳过;服务器的 22 端口不对 GitHub 开放时改用服务器上的定时器自拉
+  deploy:
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    steps:
+      - name: SSH 触发服务器更新
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          DEPLOY_CMD: ${{ secrets.DEPLOY_CMD }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_KEY" ]; then
+            echo "未配置 DEPLOY_HOST / DEPLOY_KEY,跳过 SSH 部署"
+            exit 0
+          fi
+          key="$RUNNER_TEMP/deploy_key"
+          hosts="$RUNNER_TEMP/deploy_known_hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          # 私钥只落在权限 600 的临时文件里,步骤结束(含失败)即删
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$key")
+          if [ -n "$DEPLOY_HOST_KEY" ]; then
+            printf '%s\n' "$DEPLOY_HOST_KEY" > "$hosts"
+            strict=yes
+          else
+            strict=accept-new
+          fi
+          # 拉取私有镜像用的临时凭据经标准输入传给远端(第 1 行用户名,第 2 行令牌),不进命令行、不打日志
+          printf '%s\n%s\n' "$GHCR_USER" "$GHCR_TOKEN" | ssh -T -i "$key" -p "${DEPLOY_PORT:-22}" \
+            -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking="$strict" -o UserKnownHostsFile="$hosts" \
+            "${DEPLOY_USER:-root}@$DEPLOY_HOST" "${DEPLOY_CMD:-/usr/local/bin/echo-guild-docker-deploy}"

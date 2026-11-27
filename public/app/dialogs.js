@@ -1,0 +1,565 @@
+// 独立弹窗:资料卡与编辑资料、社区资料与主色、频道新建 / 设置 / 分享、身份更换、黑名单、管理日志、邀请链接、重置密码、语音设置与按键绑定
+import { assignable, canSetListenFrom, canShout, isGlobal, manages, modes, roles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
+import { t, termFor } from '../i18n.js';
+import { gameName, setHtml } from '../overlay-view.js';
+
+export function initDialogs(ctx) {
+  const {
+    $, esc, tr, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
+      avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm,
+      openDm, stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip,
+  } = ctx;
+
+  // 黑名单管理(MA 及以上)
+  function renderBans() {
+    $('#bans-open').toggleAttribute('hidden', !ctx.state.bans);
+    setTip($('#bans-open'), `${tr('app.bans.name')}${ctx.state.bans?.length ? ` ${ctx.state.bans.length}` : ''}`);
+    if (!ctx.state.bans) {
+      $('#bans-dialog').close();
+      setHtml($('#ban-list'), '');
+      return;
+    }
+    const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong>${esc(ban.name)}</strong><small>${tr('app.bans.row', { actor: esc(ban.by), date: date.format(ban.at) })}${ban.reason ? ` · ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
+  }
+  $('#bans-open').onclick = () => $('#bans-dialog').showModal();
+  $('#ban-list').onclick = event => {
+    const id = event.target.closest('[data-unban]')?.dataset.unban;
+    if (id) api('/api/unban', { ban: id }).catch(error => notify(error.message));
+  };
+
+  // 管理日志(MA 及以上)
+  function renderLogs() {
+    $('#logs-open').toggleAttribute('hidden', !ctx.state.logs);
+    if (!ctx.state.logs) {
+      $('#logs-dialog').close();
+      setHtml($('#log-list'), '');
+      return;
+    }
+    const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    setHtml($('#log-list'), ctx.state.logs.length ? [...ctx.state.logs].reverse().map(log => {
+      const action = log.actionCode ? t(ctx.lang, log.actionCode, log.actionParams) : log.action;
+      const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, entry.params)).join(tr('app.list.separator')) : log.detail;
+      return `<div class="ban-row"><div><strong>${esc(log.actorName)} ${esc(action)}${log.targetName ? ` ${esc(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
+    }).join('') : `<p class="empty">${tr('app.logs.empty')}</p>`);
+  }
+  $('#logs-open').onclick = () => $('#logs-dialog').showModal();
+
+
+  // ===== 公会资料、频道号、分享 =====
+  let roomImageData = null;
+  let logoData = null;
+  function renderGuild() {
+    const guild = ctx.state.guild || {};
+    setText($('#guild-number'), guild.number ? tr('app.guild.number', { number: guild.number }) : '');
+    $('#guild-number').toggleAttribute('hidden', !guild.number);
+    const logo = guild.logo ? `<img src="/files/${esc(guild.logo)}" alt="">` : '<i></i><i></i><i></i><i></i>';
+    setHtml($('#guild-logo'), logo);
+    setHtml($('.auth-brand .logo'), logo);
+  }
+
+  $('#guild-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
+  $('#guild-dialog-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
+  $('#guild-open').onclick = () => {
+    if (!ctx.state.member) return;
+    const guild = ctx.state.guild || {};
+    const editable = ctx.state.invites !== undefined;
+    logoData = null;
+    $('#guild-logo-preview').innerHTML = guild.logo ? `<img src="/files/${esc(guild.logo)}" alt="">` : '<span class="logo"><i></i><i></i><i></i><i></i></span>';
+    $('#guild-dialog-name').textContent = guild.name;
+    $('#guild-dialog-name').dataset.tip = guild.name;
+    $('#guild-dialog-number').textContent = tr('app.guild.number', { number: guild.number });
+    $('#guild-intro-view').textContent = guild.intro || tr('app.guild.noIntro');
+    $('#guild-intro-view').hidden = editable;
+    $('#guild-edit').classList.toggle('readonly', !editable);
+    const form = $('#guild-form');
+    form.elements.name.value = guild.name;
+    form.elements.term.value = termFor('zh-CN', guild);
+    form.elements.termEn.value = termFor('en', guild);
+    form.elements.intro.value = guild.intro || '';
+    renderAccents($('#guild-accent-row'), guild.accent || '#0284c7');
+    // 设了最低身份的频道不能当接待频道,选项置灰(当前接待频道除外)
+    form.elements.reception.innerHTML = rooms().map(room => `<option value="${esc(room.id)}"${room.minRole && room.id !== guild.reception ? ' disabled' : ''}>${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
+    form.elements.reception.value = guild.reception;
+    form.elements.guestsReceptionOnly.checked = guild.guestsReceptionOnly;
+    form.elements.lang.value = guild.lang;
+    // 常用时区;社区存了列表外的时区时补一项,避免保存时丢失
+    const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
+    form.elements.timeZone.replaceChildren(...zones.map(zone => new Option(zone === 'UTC' ? tr('app.guild.utcEve') : zone, zone)));
+    form.elements.timeZone.value = guild.timeZone;
+    $('#guild-dialog').showModal();
+  };
+  const timeZones = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney'];
+  bindForm('#guild-form', async values => {
+    if (logoData) await api('/api/upload', { purpose: 'logo', data: logoData });
+    const { guild } = await api('/api/guild', { ...values, accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on' });
+    notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
+  });
+  // 频道图片、公会标志:同头像一样裁剪压缩(512×512)
+  for (const [input, preview, set] of [['#room-image-file', '#room-image-preview', value => { roomImageData = value; }], ['#guild-logo-file', '#guild-logo-preview', value => { logoData = value; }]]) {
+    $(input).onchange = async event => {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      try {
+        const value = await squareImage(file, 512);
+        set(value);
+        $(preview).innerHTML = `<img src="${value}" alt="">`;
+      } catch {
+        notify(tr('app.image.readFailed'));
+      }
+    };
+  }
+
+  // 分享:频道号 + 子频道 + 直达链接,可附带邀请链接
+  let shareInvite = '';
+  function shareContent() {
+    const room = rooms().find(item => item.id === ctx.selected);
+    const link = `${location.origin}${location.pathname}#${shareInvite ? `invite=${encodeURIComponent(shareInvite)}&` : ''}c=${room.num}`;
+    return tr('app.share.content', { name: ctx.state.guild.name, number: ctx.state.guild.number, room: room.name, id: room.num, description: room.description ? `\n${room.description}` : '', action: tr(shareInvite ? 'app.share.join' : 'app.share.open'), link });
+  }
+  function openShare() {
+    shareInvite = '';
+    $('#share-text').textContent = shareContent();
+    $('#share-invite').hidden = ctx.state.invites === undefined;
+    $('#share-dialog').showModal();
+  }
+  $('#share-copy').onclick = () => copyText($('#share-text').textContent, tr('app.share.copied'));
+  $('#share-invite').onclick = async () => {
+    try {
+      shareInvite = (await api('/api/invites', defaultInvite)).code;
+      $('#share-text').textContent = shareContent();
+      $('#share-invite').hidden = true;
+      copyText($('#share-text').textContent, tr('app.share.inviteCopied'));
+    } catch (error) {
+      notify(error.message);
+    }
+  };
+
+  // ===== 界面主色:个人设置优先,否则跟随公会默认 =====
+  const accents = { '#0284c7': 'app.accent.stellar', '#16a34a': 'app.accent.yy', '#0ea5e9': 'app.accent.sky', '#2563eb': 'app.accent.blue', '#7c3aed': 'app.accent.violet', '#db2777': 'app.accent.pink', '#ea580c': 'app.accent.orange', '#0d9488': 'app.accent.teal', '#475569': 'app.accent.graphite' };
+  function applyAccent() {
+    const color = localStorage.getItem('echo-accent') || ctx.state.guild?.accent || '';
+    if (color) document.documentElement.style.setProperty('--accent', color);
+    else document.documentElement.style.removeProperty('--accent');
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', color || '#0284c7');
+  }
+  function renderAccents(row, value) {
+    const personal = row.id === 'accent-row';
+    const guildColor = ctx.state.guild?.accent || '#0284c7';
+    const custom = value && !accents[value];
+    row.innerHTML = `${personal ? `<label class="swatch follow-swatch" title="${esc(tr('app.accent.followHint'))}"><input type="radio" name="accent" value="" ${value ? '' : 'checked'}><span style="--c:${guildColor}"></span><small class="follow truncate">${esc(tr('app.accent.follow'))}</small></label>` : ''}
+    ${Object.entries(accents).map(([color, name]) => `<label class="swatch" title="${tr(name)}" style="--c:${color}"><input type="radio" name="accent" value="${color}" aria-label="${tr(name)}" ${value === color ? 'checked' : ''}><span></span></label>`).join('')}
+    <label class="swatch custom-swatch ${custom ? 'selected' : ''}" title="${tr('app.accent.custom')}" style="--c:${esc(value || guildColor)}"><input type="color" id="${personal ? 'accent-custom' : 'guild-accent-custom'}" value="${esc(value || guildColor)}" aria-label="${tr('app.accent.customLabel')}"><span></span>${icon('plus')}</label>`;
+  }
+  for (const row of document.querySelectorAll('.accent-row')) {
+    row.oninput = event => {
+      event.stopPropagation();
+      const { type, value } = event.target;
+      if (type === 'color') {
+        for (const radio of row.querySelectorAll('[type=radio]')) radio.checked = radio.value === value;
+      }
+      const picker = row.querySelector('[type=color]');
+      picker.value = value || ctx.state.guild?.accent || '#0284c7';
+      picker.parentElement.style.setProperty('--c', picker.value);
+      picker.parentElement.classList.toggle('selected', Boolean(value && !accents[value]));
+      if (row.id === 'accent-row') {
+        if (value) localStorage.setItem('echo-accent', value);
+        else localStorage.removeItem('echo-accent');
+        applyAccent();
+      }
+    };
+  }
+
+
+  // ===== 邀请链接管理(MA 及以上)=====
+  const defaultInvite = { days: 7, maxUses: 10, role: 'member' };
+  const inviteUrl = code => `${location.origin}${location.pathname}#invite=${encodeURIComponent(code)}`;
+  async function copyInvite(code, message) {
+    try {
+      await navigator.clipboard.writeText(inviteUrl(code));
+      notify(tr(message));
+    } catch {
+      notify(tr('app.invites.copyFailed'));
+    }
+  }
+  async function createAndCopyInvite(values) {
+    const { code } = await api('/api/invites', values);
+    await copyInvite(code, 'app.invites.created');
+  }
+  function renderInvites() {
+    if (!ctx.state.invites) {
+      $('#invites-dialog').close();
+      setHtml($('#invite-list'), '');
+      return;
+    }
+    const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
+    setHtml($('#invite-list'), ctx.state.invites.length ? ctx.state.invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: esc(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
+  }
+  $('#invites-open').onclick = $('#sidebar-invite').onclick = () => $('#invites-dialog').showModal();
+
+  $('#invite-list').onclick = async event => {
+    const copy = event.target.closest('[data-copy-invite]')?.dataset.copyInvite;
+    const revoke = event.target.closest('[data-revoke]')?.dataset.revoke;
+    if (copy) await copyInvite(copy, 'app.invites.copied');
+    if (revoke) api('/api/invites', { revoke }).catch(error => notify(error.message));
+  };
+
+  bindForm('#invite-form', createAndCopyInvite, false);
+  bindForm('#channel-form', values => api('/api/channels', values));
+  bindForm('#role-form', values => api('/api/role', values));
+  bindForm('#room-form', async values => {
+    if (roomImageData) await api('/api/upload', { purpose: 'room', room: values.room, data: roomImageData });
+    // 监听来源:只有动过才提交(免得改个名字就把上级管理员配的来源冲掉)
+    const { listen, ...rest } = values;
+    const pick = $('#room-listen');
+    const listenFrom = [...pick.querySelectorAll(':checked')].map(input => input.value);
+    await api('/api/room-settings', { ...rest, micTime: Number(values.micTime), ...(!pick.hidden && listenFrom.join() !== pick.dataset.initial && { listenFrom }) });
+  });
+
+  // 身份选项:CA 需选子频道,CA2 需选二级子频道,只列出自己管理的
+  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && id !== 'owner').map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr('app.room.atLeast', { role: tr(roles[id].name) })}</option>`).join('')}`;
+  function syncScope() {
+    const form = $('#role-form');
+    const role = form.elements.role.value;
+    const field = $('#scope-field');
+    field.hidden = !roles[role]?.scoped;
+    if (field.hidden) return;
+    const options = rooms().filter(room => (role === 'ca' ? !room.parent : room.parent) && manages(ctx.state.member, room));
+    form.elements.scope.innerHTML = options.map(room => `<option value="${room.id}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
+  }
+  $('#role-form').elements.role.onchange = syncScope;
+
+  function openChannelDialog(parent) {
+    const form = $('#channel-form');
+    const parents = rooms().filter(room => !room.parent && manages(ctx.state.member, room));
+    form.elements.parent.innerHTML = `${canShout(ctx.state.member.role) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(room.name) })}</option>`).join('')}`;
+    if (parent) form.elements.parent.value = parent;
+    form.elements.minRole.innerHTML = minRoleOptions('');
+    $('#channel-dialog').showModal();
+  }
+  $('#channel-add').onclick = () => openChannelDialog();
+
+  function openRoomSettings(room) {
+    const form = $('#room-form');
+    roomImageData = null;
+    $('#room-image-preview').innerHTML = room.image ? `<img src="/files/${esc(room.image)}" alt="">` : icon('speaker');
+    form.elements.name.value = room.name;
+    form.elements.description.value = room.description || '';
+    form.elements.notice.value = room.notice || '';
+    const title = $('#room-form-title');
+    title.textContent = tr('app.room.settingsTitle', { room: room.name });
+    title.dataset.tip = title.textContent;
+    form.elements.room.value = room.id;
+    form.elements.mode.innerHTML = Object.entries(modes).map(([id, mode]) => `<option value="${id}" ${id === (room.mode || 'free') ? 'selected' : ''}>${tr(mode.name)} · ${tr(mode.hint)}</option>`).join('');
+    // 麦序时长只在麦序模式下显示;收起时放回原值照旧提交(免得一个看不见的非法值卡住保存)
+    form.elements.mode.onchange = () => {
+      const queue = form.elements.mode.value === 'queue';
+      form.elements.micTime.closest('label').hidden = !queue;
+      if (!queue) form.elements.micTime.value = room.micTime || 300;
+    };
+    form.elements.mode.onchange();
+    form.elements.minRole.innerHTML = minRoleOptions(room.minRole || '');
+    // 接待频道不能设最低身份:收起这一项,原值照旧提交(老数据不改)
+    form.elements.minRole.closest('label').hidden = room.id === ctx.state.guild?.reception;
+    // 单向监听:只在转发模式下、且我还管理着别的频道时出现;只列出我同时管理的其他频道
+    const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item)) : [];
+    const pick = $('#room-listen');
+    pick.hidden = !sources.length;
+    pick.dataset.initial = sources.filter(item => room.listenFrom?.includes(item.id)).map(item => item.id).join();
+    pick.innerHTML = `<legend>${tr('app.room.listenFrom')}</legend>${sources.map(item => `<label class="inline"><input type="checkbox" name="listen" value="${esc(item.id)}"${room.listenFrom?.includes(item.id) ? ' checked' : ''}><span class="truncate">${esc(item.name)}</span></label>`).join('')}<small>${tr('app.room.listenHint')}</small>`;
+    $('#room-dialog').showModal();
+  }
+
+  // ===== 个人资料卡:左键点成员打开,右键仍是管理菜单 =====
+  let profilePoint;
+  function positionProfile() {
+    const card = $('#profile-card');
+    if (card.hidden) return;
+    const top = Math.max(8, $('.titlebar').getBoundingClientRect().bottom + 8);
+    const bottom = Math.min(innerHeight, $('.statusbar').getBoundingClientRect().top) - 8;
+    card.style.maxHeight = `${bottom - top}px`;
+    const y = Math.max(top, profilePoint.y ?? bottom);
+    const upward = y + card.offsetHeight > bottom;
+    card.style.left = `${Math.max(8, Math.min(profilePoint.x, innerWidth - card.offsetWidth - 8))}px`;
+    card.style.top = upward ? 'auto' : `${y}px`;
+    card.style.bottom = upward ? `${innerHeight - bottom}px` : 'auto';
+    card.style.transformOrigin = upward ? 'bottom left' : 'top left';
+  }
+  window.addEventListener('resize', positionProfile);
+  document.addEventListener('scroll', positionProfile, true);
+
+  function renderProfileVoice() {
+    const card = $('#profile-card');
+    if (card.hidden) return;
+    const member = members().find(item => item.id === card.dataset.target);
+    if (!member) return closeProfile();
+    const location = member.room ? tr('app.profile.inRoom', { room: roomName(member.room) }) : tr(member.online ? 'app.status.online' : 'app.status.offline');
+    setText(card.querySelector('.pc-meta'), [location, talkLabel(member)].filter(Boolean).join(' · ') + (member.joinedAt ? tr('app.profile.joined', { date: ctx.joinedDate.format(member.joinedAt) }) : ''));
+    const listening = member.room && member.room === ctx.state.member?.room && member.id !== ctx.state.member.id;
+    card.querySelector('.volume').toggleAttribute('hidden', !listening);
+    setHtml(card.querySelector('.quality'), listening && !ctx.state.sfu ? qualityBadge(member.id) : '');
+    positionProfile();
+  }
+
+  function openProfile(id, point) {
+    const member = members().find(item => item.id === id);
+    if (!member) return;
+    const self = member.id === ctx.state.member?.id;
+    const card = $('#profile-card');
+    card.dataset.target = id;
+    const vol = Math.round((voice.volumes.get(id) ?? 1) * 100);
+    const hours = Math.floor((member.voiceSeconds || 0) / 3600);
+    // 名字完整显示:主名(有游戏身份时是「[缩写] 角色名」)可换行,昵称不同时另起一行
+    const game = gameName(member);
+    card.innerHTML = `<div class="pc-banner"></div>
+    <div class="pc-head">${avatar({ ...member, talking: null }, 'big')}<div><strong title="${esc(fullName(member))}">${nameHtml(game ? { ...member, name: game.tag } : member)}${activeDot(member)}</strong>${game?.nick ? `<small class="pc-nick">${esc(game.nick)}</small>` : ''}<div class="pc-role">${roleTag(member.role)}${member.scope ? `<small class="truncate" title="${esc(roomName(member.scope))}">${esc(roomName(member.scope))}</small>` : ''}</div></div></div>
+    <div class="pc-body">
+      <div class="pc-level">${levelHtml(member, true)}<small>${tr('app.profile.hours', { hours })}${member.level !== undefined ? tr('app.profile.nextLevel', { hours: Math.ceil(hoursToNext(member.voiceSeconds)) }) : ''}</small></div>
+      ${member.bio ? `<p class="pc-bio">${esc(member.bio)}</p>` : ''}
+      ${member.tags?.length ? `<div class="pc-tags">${member.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}
+      <small class="pc-meta"></small>
+      ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}
+      <span class="quality"></span>
+      <label class="volume" title="${tr('app.voice.localVolume')}">${icon('speaker')}<input type="range" min="0" max="300" step="5" value="${vol}" data-volume="${id}" aria-label="${tr('app.voice.memberVolume', { name: esc(member.name) })}"><span>${vol}%</span></label>
+      <div class="pc-actions${self ? " self" : ""}">${self ? `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button><button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>
+    </div>`;
+    profilePoint = point;
+    card.hidden = false;
+    renderProfileVoice();
+    // 已绑定角色(含小号)只有 MA+ 能查,按需拉取
+    const section = card.querySelector('.pc-eve');
+    if (section) api(`/api/member-identities?${new URLSearchParams({ member: id })}`).then(({ identities }) => {
+      const list = identities.filter(item => item.provider === 'eve');
+      if (!list.length || card.dataset.target !== id) return;
+      section.innerHTML = `<summary>${tr('app.eve.adminOnly', { count: list.length })}</summary>${list.map(item => eveRow(item)).join('')}`;
+      section.hidden = false;
+      positionProfile();
+    }).catch(error => notify(error.message));
+  }
+  // 一行角色:[缩写] 角色名 + 主角色标记 + 可选操作按钮
+  const eveRow = (item, actions = '') => `<div class="eve-item"><span class="truncate" title="${esc(item.allianceName ? `${item.corpName} / ${item.allianceName}` : item.corpName)}">${esc(`[${item.corpTicker}] ${item.name}`)}</span>${item.main ? `<span class="eve-main">${tr('app.eve.main')}</span>` : ''}${actions}</div>`;
+  const closeProfile = () => { $('#profile-card').hidden = true; };
+  // 成员列表、频道树、舞台、公屏头像和状态栏头像都可打开资料卡。
+  document.addEventListener('click', event => {
+    if (event.target.closest('#profile-card')) return;
+    const node = event.target.closest('#members [data-member], .tree-member[data-member], .tile[data-member], .sb-avatar[data-member], #m-me[data-member], .queue-list [data-member], #messages .message > .avatar');
+    if (!node) return closeProfile();
+    const point = node.matches('.sb-avatar') ? { x: node.getBoundingClientRect().left } : { x: event.clientX, y: event.clientY };
+    openProfile(node.dataset.member || node.parentElement.dataset.author, point);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeProfile(); });
+  $('#profile-card').onclick = event => {
+    if (event.target.closest('.volume, .pc-eve')) return;
+    const action = event.target.closest('[data-pc]')?.dataset.pc;
+    const id = $('#profile-card').dataset.target;
+    const rect = $('#profile-card').getBoundingClientRect();
+    closeProfile();
+    if (action === 'edit') openProfileEditor();
+    if (action === 'dm') openDm(id);
+    if (action === 'manage') openMenu(id, rect.left, rect.top);
+    if (action === 'logout') logout();
+  };
+
+  // ===== 编辑资料 =====
+  let avatarData = null;
+  function openProfileEditor() {
+    const self = members().find(item => item.id === ctx.state.member.id);
+    const form = $('#profile-form');
+    avatarData = null;
+    $('#avatar-preview').outerHTML = avatar({ ...self, talking: null }, 'big').replace('class="avatar', 'id="avatar-preview" class="avatar');
+    form.elements.name.value = self.name;
+    form.elements.bio.value = self.bio || '';
+    form.elements.tags.value = (self.tags || []).join(',');
+    $('#name-colors').innerHTML = `<legend>${tr('app.profile.nameColor')}</legend>${Object.entries(nameColors).map(([key, color]) => {
+      const locked = !canUseNameColor(self, key);
+      const label = tr(color.name) + (locked ? tr('app.profile.unlocks', { level: color.level }) : '');
+      return `<label class="swatch ${key === 'rainbow' ? 'rainbow-swatch' : ''}" title="${label}" style="${color.color ? `--c:${color.color}` : ''}"><input type="radio" name="nameColor" value="${key}" aria-label="${label}" ${key === (self.nameColor || '') ? 'checked' : ''} ${locked ? 'disabled' : ''}><span></span>${locked ? icon('lock') : ''}</label>`;
+    }).join('')}`;
+    $('#profile-dialog').showModal();
+  }
+  // 头像:居中裁成正方形,缩放到 256×256,压缩为 WebP
+  $('#avatar-file').onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      avatarData = await squareImage(file, 256);
+      $('#avatar-preview').innerHTML = `<img src="${avatarData}" alt="">`;
+    } catch {
+      notify(tr('app.image.readFailed'));
+    }
+  };
+  async function squareImage(file, size) {
+    const bitmap = await createImageBitmap(file);
+    const side = Math.min(bitmap.width, bitmap.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    canvas.getContext('2d').drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
+    bitmap.close();
+    return canvas.toDataURL('image/webp', 0.85);
+  }
+  bindForm('#profile-form', async values => {
+    if (avatarData) await api('/api/upload', { purpose: 'avatar', data: avatarData });
+    await api('/api/profile', { ...values, tags: values.tags.split(/[,，、\s]+/) });
+    notify(tr('app.profile.saved'));
+  });
+
+  // 重置密码结果:明文临时密码只在本弹窗显示一次,由管理员私下转交
+  function showResetPassword(member, { username, password }) {
+    $('#reset-password-text').textContent = [
+      tr('app.reset.member', { name: member.name }),
+      username ? tr('app.reset.username', { username }) : tr('app.reset.noUsername'),
+      tr('app.reset.password', { password }),
+    ].join('\n');
+    $('#reset-password-dialog').showModal();
+  }
+  $('#reset-password-copy').onclick = () => copyText($('#reset-password-text').textContent, tr('app.reset.copied'));
+
+  function openRoleDialog(member) {
+    const id = member.id;
+    const form = $('#role-form');
+    $('#role-subject').textContent = tr('app.member.currentRole', { name: member.name, role: tr(roles[member.role].name) });
+    form.elements.member.value = id;
+    form.elements.role.innerHTML = assignable(ctx.state.member.role, member.role).map(role => `<option value="${role}" ${role === member.role ? 'selected' : ''}>${tr(roles[role].short)} · ${tr(roles[role].name)}</option>`).join('');
+    syncScope();
+    $('#role-dialog').showModal();
+  };
+
+
+  // 按成员调节收听音量
+  $('#profile-card').oninput = event => {
+    const id = event.target.dataset.volume;
+    if (!id) return;
+    voice.setVolume(id, event.target.value / 100);
+    event.target.nextElementSibling.textContent = `${event.target.value}%`;
+  };
+
+
+  // 语音设置弹窗
+  const keyLabels = { current: 'app.voice.talkHere', direct: 'app.voice.shout', all: 'app.voice.broadcast' };
+  let capturing = null;
+  function renderSettings() {
+    const form = $('#settings-form');
+    form.elements.language.value = ctx.lang;
+    form.elements.mode.value = settings.mode;
+    form.elements.threshold.value = settings.threshold;
+    // 麦克风音量、输出音量:滑块右侧显示百分比
+    for (const name of ['micGain', 'outputVolume']) {
+      form.elements[name].value = settings[name];
+      form.elements[name].nextElementSibling.textContent = `${settings[name]}%`;
+    }
+    form.elements.overlay.value = settings.overlay;
+    form.elements.channelSounds.checked = settings.channelSounds;
+    form.elements.ducking.checked = settings.ducking;
+    renderAccents($('#accent-row'), localStorage.getItem('echo-accent') || '');
+    for (const [key, on] of Object.entries(settings.noise)) form.elements[key].checked = on;
+    // 强力降噪开着时浏览器噪声抑制不生效(voice.js 采集时强制关闭),置灰但保留勾选值
+    form.elements.noiseSuppression.disabled = settings.noise.rnnoise;
+    renderDevices();
+    $('#vad-row').hidden = settings.mode !== 'vad';
+    $('#vad-mark').style.left = `${settings.threshold / 30 * 100}%`;
+    $('#key-list').innerHTML = Object.entries(keyLabels).map(([id, label]) => {
+      const action = esc(tr(label));
+      const key = esc(capturing === id ? tr('app.key.capture') : keyName(settings.keys[id]));
+      return `<div class="key-row"><span class="truncate" title="${action}">${action}</span><button type="button" class="key-capture truncate ${capturing === id ? 'waiting' : ''}" data-capture="${id}" title="${key}">${key}</button><button type="button" class="text-button" data-reset="${id}">${tr('app.key.reset')}</button></div>`;
+    }).join('');
+  }
+  $('#settings-form').oninput = event => {
+    const { name, value } = event.target;
+    if (name === 'language') {
+      ctx.lang = value;
+      localStorage.setItem('echo-lang', ctx.lang);
+      ctx.translatedTerm = undefined;
+      hideTooltip();
+      hideNotice();
+      render();
+      if (ctx.dm) renderDm();
+      desktop?.emit('desktop-lang', ctx.lang);
+      return;
+    }
+    if (name === 'mode') settings.mode = value;
+    if (name === 'threshold') settings.threshold = Number(value);
+    // 拖动即生效:麦克风音量热更新给门控节点,输出音量重算各路收听音量
+    if (name === 'micGain') voice.setMicGain((settings.micGain = Number(value)) / 100);
+    if (name === 'outputVolume') voice.setMasterVolume((settings.outputVolume = Number(value)) / 100);
+    if (name === 'channelSounds') settings.channelSounds = event.target.checked;
+    if (name === 'ducking') voice.setDucking(settings.ducking = event.target.checked);
+    if (name === 'audioOut') {
+      settings.audioOut = value;
+      voice.setOutput(value);
+    }
+    if (name === 'audioIn') settings.audioIn = value;
+    if (Object.hasOwn(settings.noise, name) || name === 'audioIn') {
+      if (name !== 'audioIn') settings.noise[name] = event.target.checked;
+      // 麦克风开着时按新设置重新采集
+      if (voice.mic?.readyState === 'live') {
+        stopTalk();
+        voice.releaseMic();
+        voice.enableMic(settings.noise, settings.audioIn).catch(error => notify(error.message));
+      }
+    }
+    if (name === 'overlay') {
+      settings.overlay = value;
+      renderPip();
+    }
+    saveSettings();
+    renderSettings();
+    renderVoice();
+  };
+  $('#key-list').onclick = event => {
+    const capture = event.target.closest('[data-capture]')?.dataset.capture;
+    const reset = event.target.closest('[data-reset]')?.dataset.reset;
+    if (capture) capturing = capturing === capture ? null : capture;
+    if (reset) assignKey(reset, defaultKeys[reset]);
+    renderSettings();
+  };
+  // 绑定新按键;与其他动作冲突时互换
+  function assignKey(id, code) {
+    const other = actionFor(code);
+    if (other && other !== id) settings.keys[other] = settings.keys[id];
+    settings.keys[id] = code;
+    capturing = null;
+    saveSettings();
+    renderSettings();
+    renderVoice();
+  }
+  window.addEventListener('keydown', event => {
+    if (!capturing) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.code === 'Escape') {
+      capturing = null;
+      return renderSettings();
+    }
+    assignKey(capturing, event.code);
+  }, true);
+  window.addEventListener('mousedown', event => {
+    if (!capturing || event.button < 3) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    assignKey(capturing, `Mouse${event.button}`);
+  }, true);
+  $('#settings-dialog').addEventListener('close', () => { capturing = null; });
+  // 输入 / 输出设备:未授权麦克风时浏览器可能不给设备名,按序号显示;不支持切换输出设备的浏览器隐藏扬声器选项
+  const canPickOutput = 'setSinkId' in HTMLMediaElement.prototype;
+  $('#audio-out-field').hidden = !canPickOutput;
+  async function renderDevices() {
+    const devices = await navigator.mediaDevices?.enumerateDevices() || [];
+    const fill = (select, kind, label, value) => {
+      const list = devices.filter(item => item.kind === kind && item.deviceId && !['default', 'communications'].includes(item.deviceId));
+      select.replaceChildren(new Option(tr('app.voice.defaultDevice'), ''), ...list.map((item, index) => new Option(item.label || tr(label, { n: index + 1 }), item.deviceId)));
+      select.value = list.some(item => item.deviceId === value) ? value : '';
+    };
+    const form = $('#settings-form');
+    fill(form.elements.audioIn, 'audioinput', 'app.voice.micN', settings.audioIn);
+    if (canPickOutput) fill(form.elements.audioOut, 'audiooutput', 'app.voice.speakerN', settings.audioOut);
+  }
+  navigator.mediaDevices?.addEventListener('devicechange', () => { if ($('#settings-dialog').open) renderDevices(); });
+
+
+  return {
+    renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
+      openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings,
+  };
+}

@@ -1,0 +1,162 @@
+// 手机专属界面(≤680px)的交互:底部 Tab、常驻语音条展开成语音控制台、频道行长按、软键盘避让。
+// 版面全在 mobile.css;这里只管状态与事件。桌面端这些节点都不显示,下面的处理也都先判断是不是窄屏。
+import { setHtml } from '../overlay-view.js';
+
+export function initMobile(ctx) {
+  const { $, esc, tr, avatar, nameHtml, fullName, members, rooms, api, notify } = ctx;
+  const narrow = matchMedia('(max-width: 680px)');
+  const isMobile = () => narrow.matches;
+  const app = $('.app');
+  const bar = $('.statusbar');
+  const tabbar = $('#tabbar');
+  const expandButton = $('#voice-expand');
+  const banner = $('#alert-banner');
+  const bannerHome = banner.previousElementSibling; // 桌面端横幅的位置:频道公告条之后
+
+  // ===== 底部 Tab:频道 / 聊天 / 成员(三个面板叠在同一格,只显示当前这个,各自保留滚动位置)=====
+  let tab = 'channels';
+  function setTab(next) {
+    tab = next;
+    app.dataset.tab = next;
+    for (const button of tabbar.querySelectorAll('[data-tab]')) button.toggleAttribute('aria-current', button.dataset.tab === next);
+    setConsole(false);
+    // 切到聊天才算「看到了」:重画一次,让已读同步与「跳到最新」按当前可见状态重算
+    if (next === 'chat') ctx.render();
+  }
+  tabbar.onclick = event => {
+    const next = event.target.closest('[data-tab]')?.dataset.tab;
+    if (next) setTab(next);
+  };
+  // 聊天页顶部的返回按钮等:带 data-tab-go 的元素点了就切 Tab
+  document.addEventListener('click', event => {
+    const go = event.target.closest('[data-tab-go]')?.dataset.tabGo;
+    if (go) setTab(go);
+    // 聊天页顶部的人数按钮:收起 / 展开频道里的头像条
+    if (event.target.closest('[data-stage-toggle]')) {
+      localStorage.setItem('echo-stage', app.classList.toggle('stage-off') ? 'off' : 'on');
+      ctx.render();
+    }
+  });
+  app.classList.toggle('stage-off', localStorage.getItem('echo-stage') === 'off');
+
+  // ===== 语音控制台:常驻语音条(状态栏)展开成底部抽屉 =====
+  function setConsole(open) {
+    open = Boolean(open && isMobile() && ctx.state.member?.room);
+    if (bar.classList.contains('expanded') === open) return;
+    bar.classList.toggle('expanded', open);
+    expandButton.setAttribute('aria-expanded', String(open));
+    expandButton.querySelector('use').setAttribute('href', open ? '#i-down' : '#i-up');
+    renderMobile();
+    ctx.fillMicTime();
+  }
+  expandButton.onclick = () => setConsole(!bar.classList.contains('expanded'));
+  // 点语音条左侧的频道信息也能展开(挂断按钮除外)
+  $('#voice-link').addEventListener('click', event => {
+    if (isMobile() && !bar.classList.contains('expanded') && event.target.closest('.sb-room, .voice-mode, .sb-quality')) setConsole(true);
+  });
+  // 控制台里的麦序操作:作用于我所在的语音频道(公屏舞台上那一份作用于正在看的频道)
+  $('#voice-console').onclick = async event => {
+    const mode = event.target.closest('[data-mode]')?.dataset.mode;
+    if (mode) {
+      ctx.settings.mode = mode;
+      ctx.saveSettings();
+      return ctx.renderVoice();
+    }
+    const action = event.target.closest('[data-queue]')?.dataset.queue;
+    if (!action || (action === 'clear' && !await ctx.confirmBox(tr('app.queue.confirmClear'), { danger: true }))) return;
+    api('/api/queue', { room: ctx.state.member.room, action }).catch(error => notify(error.message));
+  };
+  $('#m-settings').onclick = () => {
+    ctx.renderSettings();
+    $('#settings-dialog').showModal();
+  };
+
+  // ===== 遮罩:资料卡 / 菜单 / 控制台以底部抽屉出现时垫在下面(显示与否由 mobile.css 按抽屉状态决定)=====
+  // 点遮罩只关最上面那一层:菜单与资料卡由主文件原有的「点外面即关」处理,它们都没开时才收起控制台
+  const backdrop = $('#sheet-backdrop');
+  let sheetWasOpen = false;
+  backdrop.addEventListener('pointerdown', () => { sheetWasOpen = !$('#context-menu').hidden || !$('#profile-card').hidden; }, true);
+  backdrop.addEventListener('click', () => { if (!sheetWasOpen) setConsole(false); });
+
+  // ===== 频道行长按:打开频道操作抽屉(安卓长按本身会触发右键菜单事件,iOS 不会,这里补上)=====
+  let pressTimer, pressed, pressX, pressY;
+  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = undefined; };
+  $('#channels').addEventListener('pointerdown', event => {
+    const room = event.pointerType === 'touch' && event.target.closest('[data-room]')?.dataset.room;
+    if (!room || !ctx.state.member) return;
+    const { clientX: x, clientY: y } = event;
+    cancelPress();
+    [pressX, pressY] = [x, y];
+    pressTimer = setTimeout(() => {
+      pressTimer = undefined;
+      pressed = true; // 手指抬起时那一下点击不再当作「选中频道」
+      if ($('#context-menu').hidden) ctx.openRoomMenu(room, x, y);
+    }, 500);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) $('#channels').addEventListener(type, event => {
+    // 与按下位置比距离(iOS 触屏上 movementX / movementY 恒为 0)
+    if (type !== 'pointermove' || Math.hypot(event.clientX - pressX, event.clientY - pressY) > 10) cancelPress();
+  }, { passive: true });
+  $('#channels').addEventListener('click', event => {
+    if (!pressed) return;
+    pressed = false;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+  }, true);
+
+  // ===== 软键盘:可视区域变矮时,把整个界面压到键盘上方,并让出 Tab 栏与语音条的位置给输入框 =====
+  const viewport = window.visualViewport;
+  viewport?.addEventListener('resize', () => {
+    const open = isMobile() && innerHeight - viewport.height > 120;
+    app.classList.toggle('keyboard', open);
+    document.documentElement.style.setProperty('--app-height', open ? `${viewport.height}px` : '');
+    if (open) scrollTo(0, 0);
+  });
+
+  // ===== 宽窄切换:作战通知横幅在手机上挪到顶栏下面(任何 Tab 都看得到),桌面端放回公屏上方 =====
+  function place() {
+    if (isMobile()) $('.titlebar').after(banner);
+    else bannerHome.after(banner);
+    if (!isMobile()) setConsole(false);
+  }
+  narrow.addEventListener('change', place);
+  place();
+  setTab(tab);
+
+  // 说话方式的两段式切换:按住说话(触屏上叫「点击说话」)/ 自由说话
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  const modeSwitch = () => {
+    const ptt = ctx.settings.mode !== 'vad';
+    const pttLabel = coarse ? tr('app.voice.tapTalk') : tr('app.voice.pttChoice', { key: ctx.keyName(ctx.settings.keys.current) });
+    return `<div class="vc-mode" role="group" aria-label="${tr('app.voice.mode')}"><button type="button" data-mode="ptt" aria-pressed="${ptt}">${esc(pttLabel)}</button><button type="button" data-mode="vad" aria-pressed="${!ptt}">${tr('app.voice.vad')}</button></div>`;
+  };
+
+  // 每次重画后同步:Tab 角标、顶栏的「我」、语音控制台里的成员与麦序
+  function renderMobile() {
+    const self = ctx.state.member;
+    const me = $('#m-me');
+    me.hidden = !self;
+    $('#m-settings').hidden = !self;
+    if (self) {
+      me.dataset.member = self.id;
+      setHtml(me, avatar({ ...self, talking: null }));
+    }
+    const { count, mention } = ctx.unreadSummary();
+    const unread = tabbar.querySelector('[data-tab=channels] .tab-badge');
+    unread.hidden = !count;
+    unread.classList.toggle('mention', mention);
+    ctx.setText(unread, `${mention ? '@' : ''}${count > 99 ? '99+' : count}`);
+    const online = tabbar.querySelector('[data-tab=members] .tab-badge');
+    const onlineCount = self ? members().filter(member => member.online).length : 0;
+    online.hidden = !onlineCount;
+    ctx.setText(online, String(onlineCount));
+    const room = self?.room && rooms().find(item => item.id === self.room);
+    if (!room) setConsole(false);
+    // 控制台内容只在展开时画(收起时不占开销)
+    const open = bar.classList.contains('expanded');
+    setHtml($('#voice-console'), room && open ? `<div class="vc-grid">${members().filter(member => member.room === room.id).map(member =>
+      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}` : '');
+  }
+
+  return { isMobile, setTab, renderMobile, get mobileTab() { return tab; } };
+}
