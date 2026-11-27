@@ -227,6 +227,32 @@ fn show_alert(app: &AppHandle, payload: &str) {
     }
 }
 
+/// 任务栏与托盘图标跟随社区(有标志用标志,没有则是社区主色底的默认图形):
+/// 网页把图标画成正方形的 RGBA 像素发来(desktop-icon)。边长或像素数对不上的一律忽略
+#[derive(serde::Deserialize)]
+struct IconPayload {
+    size: u32,
+    rgba: Vec<u8>,
+}
+
+fn parse_icon(payload: &str) -> Option<tauri::image::Image<'static>> {
+    let icon: IconPayload = serde_json::from_str(payload).ok()?;
+    if !(16..=256).contains(&icon.size) || icon.rgba.len() != (icon.size * icon.size * 4) as usize {
+        return None;
+    }
+    Some(tauri::image::Image::new_owned(icon.rgba, icon.size, icon.size))
+}
+
+fn apply_icon(app: &AppHandle, payload: &str) {
+    let Some(image) = parse_icon(payload) else { return };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_icon(image.clone());
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_icon(Some(image));
+    }
+}
+
 fn tray_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
     let items = tray_labels(lang).items.map(|(id, text)| MenuItem::with_id(app, id, text, true, None::<&str>));
     let items = items.into_iter().collect::<tauri::Result<Vec<_>>>()?;
@@ -307,6 +333,13 @@ fn main() {
             });
             let alert_handle = handle.clone();
             app.listen_any("desktop-alert", move |event| show_alert(&alert_handle, event.payload()));
+            // 网页登录后、社区换了标志或主色时发来新图标(窗口与托盘图标只能在主线程改)
+            let icon_handle = handle.clone();
+            app.listen_any("desktop-icon", move |event| {
+                let app = icon_handle.clone();
+                let payload = event.payload().to_string();
+                let _ = icon_handle.run_on_main_thread(move || apply_icon(&app, &payload));
+            });
             // 语音设置里的「调整悬浮窗位置」,与托盘菜单同一操作
             let overlay_handle = handle.clone();
             app.listen_any("desktop-overlay-move", move |_| on_menu(&overlay_handle, "overlay-move"));
@@ -328,7 +361,25 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_alert, parse_lang, server_origin, tray_labels};
+    use super::{parse_alert, parse_icon, parse_lang, server_origin, tray_labels};
+
+    #[test]
+    fn accepts_only_square_rgba_icons_of_sane_size() {
+        let pixels = |count: usize| vec!["0"; count].join(",");
+        let icon = parse_icon(&format!(r#"{{"size":16,"rgba":[{}]}}"#, pixels(16 * 16 * 4))).unwrap();
+        assert_eq!((icon.width(), icon.height(), icon.rgba().len()), (16, 16, 1024));
+        // 像素数对不上、边长过小或过大、缺字段、不是 JSON:都不认
+        for payload in [
+            format!(r#"{{"size":16,"rgba":[{}]}}"#, pixels(16 * 16 * 4 - 1)),
+            format!(r#"{{"size":8,"rgba":[{}]}}"#, pixels(8 * 8 * 4)),
+            r#"{"size":4096,"rgba":[]}"#.to_string(),
+            r#"{"size":16}"#.to_string(),
+            "null".to_string(),
+            "不是 JSON".to_string(),
+        ] {
+            assert!(parse_icon(&payload).is_none(), "{}", &payload[..payload.len().min(40)]);
+        }
+    }
 
     #[test]
     fn parses_only_supported_languages() {
