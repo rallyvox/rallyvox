@@ -14,6 +14,24 @@ export function initAlerts(ctx) {
   const webhookTypes = ['discord', 'telegram', 'slack', 'wecom', 'dingtalk', 'feishu'];
   // 本次打开页面期间手动关掉的横幅
   const hiddenAlerts = new Set();
+  // 第一波:一条通知头一次出现在横幅上(刚收到、打开页面时就有、被催促)时先铺成一大块(.big),
+  // 在眼前停留够 bigMs 后收成一条。只在窗口处于前台时计时——人切去打游戏了,回来看到的仍是大的
+  const bigMs = 10_000;
+  const bigShown = new Set();
+  let bigLeft = 0;
+  let bigTimer;
+  function showBig() {
+    const banner = $('#alert-banner');
+    bigLeft = bigMs;
+    banner.classList.add('big');
+    bigTimer ??= setInterval(() => {
+      if (!document.hidden && document.hasFocus()) bigLeft -= 500;
+      if (bigLeft > 0 && !banner.hidden) return;
+      clearInterval(bigTimer);
+      bigTimer = undefined;
+      banner.classList.remove('big');
+    }, 500);
+  }
   const serverNow = () => Date.now() + ctx.clockOffset;
   const alertActive = alert => !alert.closedAt && serverNow() < (alert.startAt || alert.at) + 2 * 3_600_000;
   const canPublishAlert = () => Boolean(ctx.state.member && (isGlobal(ctx.state.member.role) || ['ca', 'ca2'].includes(ctx.state.member.role)));
@@ -51,6 +69,10 @@ export function initAlerts(ctx) {
     banner.toggleAttribute('hidden', !alert);
     banner.classList.toggle('urgent', alert?.level === 'urgent');
     if (!alert) return setHtml(banner, '');
+    if (!bigShown.has(alert.id)) {
+      bigShown.add(alert.id);
+      showBig();
+    }
     const buttons = alertStatuses.map(status => `<button class="button ${status === 'ack' ? 'primary' : ''}" type="button" data-alert-respond="${status}" data-alert="${alert.id}">${tr(`app.alert.${status}`)}</button>`).join('');
     setHtml(banner, `${icon('siren')}<div class="ab-main"><strong class="truncate" title="${esc(alert.title)}">${esc(alertTag(alert))} · ${esc(alert.title)}</strong>
     <small class="truncate">${esc(tr('app.alert.meta', { room: roomName(alert.room), time: alertTime(alert), when: alertWhen(alert), name: alert.byName }))}</small>${alert.note ? `<small class="truncate" title="${esc(alert.note)}">${esc(alert.note)}</small>` : ''}${more ? `<button class="text-button ab-more" type="button" data-alert-list>${tr('app.alert.more', { count: more })}</button>` : ''}</div>
@@ -86,6 +108,7 @@ export function initAlerts(ctx) {
     badge.toggleAttribute('hidden', !waiting);
     setText(badge, String(waiting));
     renderAlertBanner();
+    syncTitle();
     if (!alertsDialog.open) return;
     $('#alert-new').toggleAttribute('hidden', !canPublishAlert() || !alertForm.hidden);
     const active = list.filter(alertActive).sort(alertPriority);
@@ -110,7 +133,40 @@ export function initAlerts(ctx) {
     if (key) event.target.open ? openDetails.add(key) : openDetails.delete(key);
   }, true);
 
-  // 收到提醒:提示音 + 系统通知(桌面端交给 Rust,浏览器用 Notification)
+  // 横幅整条闪几下(新通知到达、被催促时):去掉类名再加回去,动画才会重播
+  const banner = $('#alert-banner');
+  function flashBanner() {
+    banner.classList.remove('flash');
+    void banner.offsetWidth;
+    banner.classList.add('flash');
+  }
+  banner.addEventListener('animationend', event => { if (event.animationName === 'alert-flash') banner.classList.remove('flash'); });
+
+  // 窗口不在前台(切去打游戏、别的标签页)时,有等我响应的通知就让标签页 / 任务栏标题在「【作战集结】标题」与原标题之间交替,回到前台即恢复
+  let titleTimer;
+  let titleBase = '';
+  let titleFlash = '';
+  function syncTitle() {
+    const alert = visibleAlerts().filter(awaitingMe).sort(alertPriority)[0];
+    titleFlash = alert && (document.hidden || !document.hasFocus()) ? `【${alertTag(alert)}】${alert.title}` : '';
+    if (titleFlash && !titleTimer) {
+      titleBase = document.title;
+      document.title = titleFlash;
+      titleTimer = setInterval(() => {
+        // 期间别处改了标题(换语言、改社区名):以新的为准
+        if (document.title !== titleFlash && document.title !== titleBase) titleBase = document.title;
+        document.title = document.title === titleBase ? titleFlash : titleBase;
+      }, 1000);
+    } else if (!titleFlash && titleTimer) {
+      clearInterval(titleTimer);
+      titleTimer = undefined;
+      document.title = titleBase;
+    }
+  }
+  for (const type of ['focus', 'blur']) window.addEventListener(type, syncTitle);
+  document.addEventListener('visibilitychange', syncTitle);
+
+  // 收到提醒:提示音 + 横幅闪烁 + 系统通知(桌面端交给 Rust,浏览器用 Notification)
   // 10 秒内连续到达的提醒合并:第一条立即响,其余攒到窗口结束再响一次
   const alertBurstMs = 10_000;
   let alertBurst;
@@ -118,7 +174,10 @@ export function initAlerts(ctx) {
     const alert = visibleAlerts().find(item => item.id === id);
     if (!alert) return;
     hiddenAlerts.delete(id);
+    // 新到或被催促:再铺开一次
+    bigShown.delete(id);
     renderAlerts();
+    flashBanner();
     if (alertBurst) return alertBurst.pending.set(id, { alert, kind });
     startAlertBurst();
     ringAlerts([{ alert, kind }]);

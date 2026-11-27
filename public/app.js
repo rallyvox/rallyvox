@@ -1,4 +1,4 @@
-import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canKickGuild, canModerate, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
+import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
 import { termPresets } from './i18n/html.js';
@@ -61,6 +61,9 @@ const saveSettings = () => {
   desktop?.emit('desktop-keys', settings.keys);
   syncGate();
 };
+// 状态栏的两个音量滑块(耳机右侧:听到的音量;麦克风右侧:麦克风音量),与设置弹窗里的两项是同一份设置
+const volumeMax = { outputVolume: 300, micGain: 200 };
+const volumeLabel = { outputVolume: 'ui.outputVolume', micGain: 'ui.micGain' };
 const keyNames = { Space: 'app.key.space', Backquote: 'app.key.backquote', ControlLeft: 'app.key.ctrlLeft', ControlRight: 'app.key.ctrlRight', ShiftLeft: 'app.key.shiftLeft', ShiftRight: 'app.key.shiftRight', AltLeft: 'app.key.altLeft', AltRight: 'app.key.altRight', CapsLock: 'app.key.caps', Mouse3: 'app.key.back', Mouse4: 'app.key.forward' };
 const keyName = code => keyNames[code] ? tr(keyNames[code]) : String(code || tr('app.key.unbound')).replace(/^Key|^Digit/, '').replace(/^Numpad/, tr('app.key.numpad'));
 const actionFor = code => Object.keys(settings.keys).find(key => settings.keys[key] === code);
@@ -128,7 +131,7 @@ function members() { return state.members || demoMembers(); }
 function roomName(id) { return rooms().find(room => room.id === id)?.name || ''; }
 const roomOf = member => rooms().find(room => room.id === member?.room);
 const canMoveMember = member => member.room && canModerate(state.member, member, roomOf(member));
-const moveTarget = (member, room) => member.room !== room.id && manages(state.member, room);
+const moveTarget = (member, room) => member.room !== room.id && canMoveTo(state.member, member, room, state.guild);
 const moveMember = (member, room) => api('/api/moderate', { member, action: 'move', room }).catch(error => notify(error.message));
 const hasRoomNotice = room => room.notice && Number(localStorage.getItem(`echo-notice-${room.id}`)) < room.noticeAt;
 // CA/CA2 在悬停提示里带上管辖频道
@@ -323,9 +326,12 @@ function renderTree() {
 function renderRoster() {
   const list = members();
   const online = list.filter(member => member.online).length;
+  // 人数(在线 / 总数、各分组人数)只给 MA 及以上看;其他人只看名单
+  const showCount = isGlobal(state.member?.role);
   const count = $('#member-count');
-  setText(count, `${online}/${list.length}`);
-  const countTip = tr('app.roster.count', { online, total: list.length });
+  count.hidden = !showCount;
+  setText(count, showCount ? `${online}/${list.length}` : '');
+  const countTip = showCount ? tr('app.roster.count', { online, total: list.length }) : '';
   if (count.dataset.tip !== countTip) count.dataset.tip = countTip;
   const order = Object.keys(roles);
   const sorted = [...list].sort((a, b) => (b.online - a.online) || order.indexOf(a.role) - order.indexOf(b.role));
@@ -336,7 +342,7 @@ function renderRoster() {
     if (group !== lastGroup) {
       const label = tr(member.online ? roles[member.role].name : 'app.status.offline');
       const size = sorted.filter(item => (item.online ? item.role : 'offline') === group).length;
-      rows.push({ key: `group:${group}`, html: `<div class="role-group">${label} — ${size}</div>` });
+      rows.push({ key: `group:${group}`, html: `<div class="role-group">${label}${showCount ? ` — ${size}` : ''}</div>` });
       lastGroup = group;
     }
     const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
@@ -356,9 +362,9 @@ function renderVoice() {
   const joined = self?.room === selectedRoom.id;
   const targets = self ? shoutTargets(self) : [];
   const canSpeak = !self || canSpeakIn(self, selectedRoom);
-  const micAllowed = self && self.role !== 'guest' && !self.muted;
+  // 游客只有在接待频道才能开麦
+  const micAllowed = self && guestCanTalk(self, roomOf(self)) && !self.muted;
   const micReady = voice.mic?.readyState === 'live';
-  const talking = joined && self.talking && !voice.suppressed;
   const listeners = voice.connectedCount();
   const incoming = self ? members().filter(member => canHear(member, self, rooms()) && member.talking !== 'current') : [];
 
@@ -387,22 +393,35 @@ function renderVoice() {
     : speaking ? ['talking', tr('app.voice.speakingTo', { target: self.talking === 'all' ? tr('app.voice.everyone') : targetName(self.talking === 'current' ? self.room : self.talking) })]
       : incoming.length ? ['', tr('app.voice.incoming', { names: incoming.map(speaker => speaker.name).join(tr('app.list.separator')) })]
         : isMutedIn(self, myRoom) ? ['blocked', tr('app.voice.muted')]
+          : !guestCanTalk(self, myRoom) ? ['blocked', tr('app.voice.guestOnly')]
           : blocked && myRoom.mode === 'chair' ? ['blocked', tr('app.voice.moderated')]
             : blocked && myRoom.mode === 'queue' ? ['blocked', tr('app.voice.waitTurn')]
               : blocked ? ['blocked', tr('app.voice.cannotSpeak')]
                 : !micReady ? ['', tr('app.voice.micOff')]
                   : tapTalk ? ['', tr('app.voice.holdTap')] : ptt ? ['', tr('app.voice.holdKey', { key: keyName(settings.keys.current) })] : ['talking', tr('app.voice.vadActive')];
   const micTip = !micReady ? tr('app.voice.enableMic') : ptt ? tr('app.voice.micTip', { key: keyName(settings.keys.current) }) : tr('app.voice.disableMic');
-  const identity = self ? `<button class="sb-avatar" type="button" data-member="${self.id}" title="${esc(self.name)} · ${tr(roles[self.role].name)}">${avatar(self)}</button>
-    <button class="panel-btn ${voice.deafened ? 'off' : ''}" type="button" data-action="deafen" ${self.room ? '' : 'disabled'} title="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}" aria-label="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}">${icon(voice.deafened ? 'head-off' : 'head')}</button>
-    <button class="mic-btn ${micReady ? '' : 'off'} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${self.room && micAllowed ? '' : 'disabled'} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>
-    ${tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${self.room && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
-    : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`}
-    ${canPriority(self, myRoom) ? `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>` : ''}
-    <button class="panel-btn" type="button" data-action="settings" title="${tr('app.voice.settings')}" aria-label="${tr('app.voice.settings')}">${icon('gear')}</button>
-    <span class="sb-sep"></span><span class="sb-status"></span>`
-    : `<span class="avatar visitor">${tr('app.visitor.initial')}</span><span class="sb-status">${tr('app.visitor.preview')}</span>`;
-  setHtml($('#identity'), identity);
+  // 逐项按键值更新,不整块重画:耳机、麦克风右侧的音量滑块在拖动途中不会被重建
+  const part = (key, html) => ({ key, html });
+  const volume = name => part(`vol:${name}`, `<label class="sb-vol"><input class="bar-slider" type="range" min="0" max="${volumeMax[name]}" step="5" data-setting="${name}" aria-label="${tr(volumeLabel[name])}"></label>`);
+  const identity = self ? [
+    part('avatar', `<button class="sb-avatar" type="button" data-member="${self.id}" title="${esc(self.name)} · ${tr(roles[self.role].name)}">${avatar(self)}</button>`),
+    part('deafen', `<button class="panel-btn ${voice.deafened ? 'off' : ''}" type="button" data-action="deafen" ${self.room ? '' : 'disabled'} title="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}" aria-label="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}">${icon(voice.deafened ? 'head-off' : 'head')}</button>`),
+    volume('outputVolume'),
+    // 麦克风按钮里的实时音量条只在手机的语音条上显示(桌面端改成右侧的音量滑块)
+    part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${self.room && micAllowed ? '' : 'disabled'} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
+    volume('micGain'),
+    part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${self.room && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
+      : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
+    ...(canPriority(self, myRoom) ? [part('priority', `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>`)] : []),
+    part('settings', `<button class="panel-btn" type="button" data-action="settings" title="${tr('app.voice.settings')}" aria-label="${tr('app.voice.settings')}">${icon('gear')}</button>`),
+    part('sep', '<span class="sb-sep"></span>'),
+    part('status', '<span class="sb-status"></span>'),
+  ] : [
+    part('visitor', `<span class="avatar visitor">${tr('app.visitor.initial')}</span>`),
+    part('preview', `<span class="sb-status">${tr('app.visitor.preview')}</span>`),
+  ];
+  patchRows($('#identity'), identity);
+  syncVolumeSliders();
   if (self) {
     const status = $('#identity .sb-status');
     status.classList.toggle('blocked', kind === 'blocked');
@@ -421,8 +440,9 @@ function renderVoice() {
 
   // 按住说话栏
   if (self && !targets.includes(target)) target = targets[0] || '';
-  const off = enabled => (!enabled || (self && !joined) ? 'disabled' : '');
-  const active = mode => (held?.mode === mode && talking ? 'active' : '');
+  // 喊话 / 广播只看人在不在语音里,与正在看哪个频道无关(指挥常常一边翻别的频道一边喊话)
+  const off = enabled => (!enabled || (self && !self.room) ? 'disabled' : '');
+  const active = mode => (held?.mode === mode && speaking ? 'active' : '');
   const commandOk = micAllowed !== false;
   // 喊话区:MA 及以上有定向喊话与全员广播;CA 管辖的顶级频道下有二级频道时,只有向这一支喊话
   const broadcast = Boolean(self && canShoutTo(self, 'all', rooms()));
@@ -482,7 +502,10 @@ function render() {
   const guildName = $('#guild-name');
   setText(guildName, state.label);
   setTip(guildName, state.label);
-  setText($('#status'), self ? (connected ? tr('app.guild.online') : tr('app.status.reconnecting')) : tr('app.status.preview'));
+  const statusText = self ? (connected ? tr('app.guild.online') : tr('app.status.reconnecting')) : tr('app.status.preview');
+  setText($('#status'), statusText);
+  // 有头图时状态只显示成一个小圆点(见 styles.css 的 .has-banner),文字放进悬停提示
+  setTip($('#status'), statusText);
   $('#status').classList.toggle('online', Boolean(self && connected));
   // 未登录时显示登录窗口
   $('#auth').toggleAttribute('hidden', Boolean(self));
@@ -511,6 +534,7 @@ function render() {
   renderListenBar(current);
   renderRoomNotice(current);
   renderGuild();
+  syncDesktopIcon();
   const input = $('#chat-form').elements.text;
   const placeholder = tr('app.chat.input', { room: current.name });
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
@@ -981,6 +1005,52 @@ async function loadDm(conversation, before) {
   }
 }
 
+// ===== 私聊窗口可拖动:按住标题栏拖,位置记在本机;双击标题栏回到右下角默认位置。手机上是全屏页,不处理 =====
+let dmPos = JSON.parse(localStorage.getItem('echo-dm-pos') || 'null');
+function placeDm() {
+  if (!dmPos || isMobile() || !dmDialog.open) return dmDialog.style.removeProperty('inset');
+  // 窗口变小后收回可视范围,标题栏始终够得着
+  const x = Math.max(0, Math.min(dmPos.x, innerWidth - dmDialog.offsetWidth));
+  const y = Math.max(0, Math.min(dmPos.y, innerHeight - dmDialog.offsetHeight));
+  dmDialog.style.inset = `${y}px auto auto ${x}px`;
+}
+{
+  const handle = dmDialog.querySelector('.modal-title');
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || isMobile() || event.target.closest('button')) return;
+    const rect = dmDialog.getBoundingClientRect();
+    const [dx, dy] = [event.clientX - rect.left, event.clientY - rect.top];
+    let moved = false;
+    const move = next => {
+      moved = true;
+      dmPos = { x: next.clientX - dx, y: next.clientY - dy };
+      placeDm();
+    };
+    const stop = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', stop);
+      handle.removeEventListener('pointercancel', stop);
+      dmDialog.classList.remove('dragging');
+      if (moved) localStorage.setItem('echo-dm-pos', JSON.stringify(dmPos));
+    };
+    // 捕获指针:拖得快、指针移出标题栏也跟得上
+    try { handle.setPointerCapture(event.pointerId); } catch { /* 指针已失效时退化为只在标题栏范围内跟随 */ }
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', stop);
+    handle.addEventListener('pointercancel', stop);
+    dmDialog.classList.add('dragging');
+    // 拖动时不选中文字
+    event.preventDefault();
+  });
+  handle.addEventListener('dblclick', event => {
+    if (event.target.closest('button')) return;
+    dmPos = null;
+    localStorage.removeItem('echo-dm-pos');
+    placeDm();
+  });
+  window.addEventListener('resize', placeDm);
+}
+
 // 对方已退团时只读查看历史:原昵称取自对方发来的最近一条消息
 function openDm(id) {
   const last = dmLast.get(id);
@@ -996,6 +1066,7 @@ function openDm(id) {
   const form = $('#dm-form');
   form.reset();
   if (!dmDialog.open) dmDialog.show();
+  placeDm();
   form.elements.text.focus();
   markDmRead(dm.peer);
   return loadDm(dm);
@@ -1058,6 +1129,12 @@ function accept(next, incremental = false) {
   }
   const previousMember = state.member?.id;
   const enteredRoom = next.member?.room && (state.member?.room !== next.member.room || previousMember !== next.member.id);
+  // 所在语音频道变了(右键「进入频道」、被管理员调动、权限变更后被移回接待频道、断线重连):界面跟到新的所在频道。
+  // 否则人在 A、界面停在 B,按键说话会被拦下,看起来像功能被锁住。直达链接正等着自动进入时不动(那边自己会选中)
+  if (enteredRoom && previousMember === next.member.id && selected !== next.member.room && !pendingJoin) {
+    if (held?.mode === 'current') stopTalk();
+    selected = next.member.room;
+  }
   if (previousMember !== next.member?.id) {
     pendingReads.clear();
     sentReads.clear();
@@ -1113,7 +1190,8 @@ function accept(next, incremental = false) {
   if ($('#account-dialog').open) renderAccountEve();
   openPendingRoom();
   if (next.now) clockOffset = next.now - Date.now();
-  if (next.member?.role === 'guest' && voice.mic) {
+  // 游客离开接待频道(或被降为游客时不在接待频道):收回麦克风,其他频道只能听
+  if (voice.mic && next.member && !guestCanTalk(next.member, next.rooms?.find(room => room.id === next.member.room))) {
     stopTalk();
     voice.releaseMic();
   }
@@ -1245,8 +1323,10 @@ function speak(mode, trigger, auto = false) {
   // 按键说话优先于自由说话
   if (held?.trigger === 'vad' && trigger !== 'vad') stopTalk('vad');
   if (held || !needMember() || !state.member.room) return;
-  if (!auto && state.member.room !== selected) return notify(tr('app.voice.return'));
-  if (state.member.role === 'guest' || (mode !== 'current' && !canShoutTo(state.member, mode === 'direct' ? target : mode, rooms()))) return;
+  // 只有「在本频道讲话」要求正看着所在频道;喊话 / 广播的对象本来就是别的频道,看着哪个频道都能发
+  if (!auto && mode === 'current' && state.member.room !== selected) return notify(tr('app.voice.return'));
+  // 游客只能在接待频道的本频道讲话
+  if (!guestCanTalk(state.member, mode === 'current' ? roomOf(state.member) : null) || (mode !== 'current' && !canShoutTo(state.member, mode === 'direct' ? target : mode, rooms()))) return;
   const room = roomOf(state.member);
   const allowed = mode !== 'current' ? !state.member.muted : room && canSpeakIn(state.member, room) && !isMutedIn(state.member, room);
   if (voice.mic?.readyState !== 'live') {
@@ -1490,7 +1570,8 @@ $('#channels').onclick = event => {
     return;
   }
   if (room) {
-    if (selected !== room) stopTalk();
+    // 换个频道看:停掉本频道讲话;正按着的喊话 / 广播不受影响
+    if (selected !== room && held?.mode === 'current') stopTalk();
     selected = room;
     render();
     $(`[data-room="${room}"]`)?.focus();
@@ -1511,8 +1592,13 @@ document.addEventListener('dragend', () => {
   draggedMember = undefined;
   $('.room-link.drop-target')?.classList.remove('drop-target');
 });
+// 落点:频道名那一行,或频道下面的成员行(算作拖进这个频道,不必对准频道名)
+const linkAt = node => {
+  const row = node?.closest?.('.room-link, .tree-member');
+  return row?.classList.contains('tree-member') ? row.parentElement.querySelector(':scope > .room-link') : row;
+};
 function dropLink(event) {
-  const link = event.target.closest('.room-link');
+  const link = linkAt(event.target);
   if (!link || !event.dataTransfer.types.includes('application/x-echo-member')) return;
   const member = members().find(item => item.id === draggedMember);
   const room = rooms().find(item => item.id === link.dataset.room);
@@ -1523,11 +1609,13 @@ $('#channels').ondragover = event => {
   if (!link) return;
   event.preventDefault();
   event.dataTransfer.dropEffect = 'move';
+  const shown = $('.room-link.drop-target');
+  if (shown !== link) shown?.classList.remove('drop-target');
   link.classList.add('drop-target');
 };
 $('#channels').ondragleave = event => {
-  const link = event.target.closest('.room-link');
-  if (link && !link.contains(event.relatedTarget)) link.classList.remove('drop-target');
+  const link = linkAt(event.target);
+  if (link && linkAt(event.relatedTarget) !== link) link.classList.remove('drop-target');
 };
 $('#channels').ondrop = event => {
   const link = dropLink(event);
@@ -1599,7 +1687,8 @@ function openMenu(id, x, y) {
   const member = members().find(item => item.id === id);
   const items = member ? menuItems(member) : [];
   if (!items.length) return false;
-  showMenu(id, `<strong>${esc(member.name)}</strong> · ${esc(roleTitle(member))}`, items, x, y);
+  // 菜单最上面一行:调节听到这位成员的音量(只影响本机)
+  showMenu(id, `<strong>${esc(member.name)}</strong> · ${esc(roleTitle(member))}`, [{ html: `<div class="menu-volume">${memberVolume(member)}</div>` }, ...items], x, y);
   return true;
 }
 
@@ -1634,7 +1723,7 @@ function showMenu(id, header, items, x, y) {
   // 图标槽:菜单里只要有一项带图标或勾选,其余项也留出等宽的空位,文字才对得齐;勾选的对勾放在图标槽里
   // items 也可以直接给一段拼好的 HTML(同主域频道列表:每行两个按钮)
   const slot = Array.isArray(items) && items.some(item => item.icon || item.checked !== undefined);
-  menu.innerHTML = `<header>${header}</header>${!Array.isArray(items) ? items : items.map(item => `<button type="button" role="menuitem" data-menu="${item.action}" class="${item.danger ? 'danger' : ''}"${item.disabled ? ' disabled' : ''}${item.checked ? ' aria-current="true"' : ''}>${item.icon ? icon(item.icon) : item.checked ? icon('check') : slot ? '<svg aria-hidden="true"></svg>' : ''}${item.label}</button>`).join('')}`;
+  menu.innerHTML = `<header>${header}</header>${!Array.isArray(items) ? items : items.map(item => item.html ?? `<button type="button" role="menuitem" data-menu="${item.action}" class="${item.danger ? 'danger' : ''}"${item.disabled ? ' disabled' : ''}${item.checked ? ' aria-current="true"' : ''}>${item.icon ? icon(item.icon) : item.checked ? icon('check') : slot ? '<svg aria-hidden="true"></svg>' : ''}${item.label}</button>`).join('')}`;
   menu.hidden = false;
   // 防止菜单超出窗口
   menu.style.left = '8px';
@@ -1801,13 +1890,13 @@ $('#context-menu').onclick = async event => {
     if (action === 'room-enter') return enterRoom(id);
     // 手机「进语音」确认抽屉的两项:切过去(与桌面端双击一样先选中),或只看这个频道的聊天;「取消」不带动作,关掉菜单即可
     if (action === 'room-switch' || action === 'room-chat') {
-      if (selected !== id) stopTalk();
+      if (selected !== id && held?.mode === 'current') stopTalk();
       selected = id;
       render();
       return action === 'room-chat' ? setTab('chat') : enterRoom(id);
     }
     if (action === 'room-share') {
-      if (selected !== id) stopTalk();
+      if (selected !== id && held?.mode === 'current') stopTalk();
       selected = id;
       render();
       return openShare();
@@ -1917,6 +2006,55 @@ const onAction = async event => {
 };
 for (const id of ['#voice-card', '#identity', '#voice-link', '#stage']) $(id).onclick = onAction;
 
+// ===== 状态栏音量滑块:拖动即生效;滚轮每格 5%,双击回到 100% =====
+// 数值、填充比例与悬停时上方的数值气泡都跟着设置走(在设置弹窗里拖,这里也同步)
+function syncVolumeSliders() {
+  for (const input of document.querySelectorAll('#identity [data-setting]')) {
+    const name = input.dataset.setting;
+    const value = settings[name];
+    if (Number(input.value) !== value) input.value = value;
+    // 耳机关着(关闭声音)时输出音量滑块禁用,麦克风没开时麦克风音量滑块禁用;设置弹窗里那两项不受影响
+    input.disabled = name === 'outputVolume' ? Boolean(voice.deafened) : voice.mic?.readyState !== 'live';
+    input.style.setProperty('--fill', `${value / volumeMax[name] * 100}%`);
+    input.parentElement.dataset.value = `${tr(volumeLabel[name])} ${value}%`;
+  }
+}
+function setVolumeSetting(name, value) {
+  settings[name] = Math.max(0, Math.min(volumeMax[name], value));
+  if (name === 'micGain') voice.setMicGain(settings.micGain / 100);
+  else voice.setMasterVolume(settings.outputVolume / 100);
+  saveSettings();
+  syncVolumeSliders();
+  if ($('#settings-dialog').open) renderSettings();
+}
+const volumeInput = event => event.target.closest?.('.sb-vol')?.querySelector('input:enabled');
+$('#identity').addEventListener('input', event => {
+  if (event.target.dataset.setting) setVolumeSetting(event.target.dataset.setting, Number(event.target.value));
+});
+$('#identity').addEventListener('wheel', event => {
+  const input = volumeInput(event);
+  if (!input) return;
+  event.preventDefault();
+  setVolumeSetting(input.dataset.setting, settings[input.dataset.setting] + (event.deltaY < 0 ? 5 : -5));
+}, { passive: false });
+$('#identity').addEventListener('dblclick', event => {
+  const input = volumeInput(event);
+  if (input) setVolumeSetting(input.dataset.setting, 100);
+});
+
+// ===== 按成员调节收听音量(只影响本机):成员右键菜单里的一行滑块;触屏没有右键,资料卡里另放一份 =====
+function memberVolume(member) {
+  const value = Math.round((voice.volumes.get(member.id) ?? 1) * 100);
+  return `<label class="volume" title="${tr('app.voice.localVolume')}">${icon('speaker')}<input class="bar-slider" style="--fill:${value / 3}%" type="range" min="0" max="300" step="5" value="${value}" data-volume="${member.id}" aria-label="${tr('app.voice.memberVolume', { name: esc(member.name) })}"><span>${value}%</span></label>`;
+}
+document.addEventListener('input', event => {
+  const id = event.target.dataset?.volume;
+  if (!id) return;
+  voice.setVolume(id, event.target.value / 100);
+  event.target.style.setProperty('--fill', `${event.target.value / 3}%`);
+  event.target.nextElementSibling.textContent = `${event.target.value}%`;
+});
+
 // 明暗主题切换
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -1969,7 +2107,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && hel
 window.addEventListener('keydown', event => {
   const focused = event.target.closest?.('[data-talk]:enabled');
   const mode = actionFor(event.code) || (['Space', 'Enter'].includes(event.code) ? focused?.dataset.talk : undefined);
-  if (!mode || $('dialog[open]:not(.dm-window)') || event.target.matches?.('input, select, textarea')) return;
+  // 在输入框里打字时不触发;音量滑块不算输入框,否则拖完滑块(焦点还留在上面)按键说话会失灵
+  if (!mode || $('dialog[open]:not(.dm-window)') || event.target.matches?.('input:not([type=range]), select, textarea')) return;
   event.preventDefault();
   if (!event.repeat) speak(mode, event.code);
 });
@@ -2017,6 +2156,45 @@ voice.onMeter = level => {
   vadTick();
 };
 syncGate();
+
+// 桌面端:任务栏与托盘图标跟随社区——上传了标志就用标志,没有就在主色底上画默认的声波图形(与 icon.svg 同形)。
+// 画成 64×64 的 RGBA 像素交给 Rust(desktop-icon);标志或主色没变就不重发
+let desktopIconKey;
+async function syncDesktopIcon() {
+  if (!desktop || !state.guild) return;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--green').trim() || '#0284c7';
+  const key = `${state.guild.logo || ''}|${accent}`;
+  if (key === desktopIconKey) return;
+  desktopIconKey = key;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const pen = canvas.getContext('2d');
+  pen.beginPath();
+  pen.roundRect(0, 0, size, size, 14);
+  pen.clip();
+  try {
+    if (state.guild.logo) {
+      const image = new Image();
+      image.src = `/files/${state.guild.logo}`;
+      await image.decode();
+      pen.drawImage(image, 0, 0, size, size);
+    } else {
+      pen.fillStyle = accent;
+      pen.fillRect(0, 0, size, size);
+      pen.fillStyle = '#fff';
+      for (const [x, y, height] of [[123, 192, 128], [197, 128, 256], [271, 160, 192], [345, 192, 128]]) {
+        pen.beginPath();
+        pen.roundRect(x / 8, y / 8, 5.5, height / 8, 2.75);
+        pen.fill();
+      }
+    }
+    // 等图片解码的工夫里标志又换了:让后来的那次去发
+    if (key === desktopIconKey) desktop.emit('desktop-icon', { size, rgba: Array.from(pen.getImageData(0, 0, size, size).data) });
+  } catch {
+    desktopIconKey = undefined;
+  }
+}
 
 function renderLegend() {
   $('#legend-roles').innerHTML = Object.keys(roles).map(id => `${roleTag(id)}<small>${tr(`app.duty.${id}`)}</small>`).join('');
@@ -2083,7 +2261,7 @@ const ctx = {
   $, esc, tr, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
-    renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary,
+    renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary, memberVolume, coarse,
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,

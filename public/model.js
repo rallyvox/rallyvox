@@ -73,6 +73,9 @@ export function canModerate(actor, subject, subjectRoom) {
   if (!actor || !subject || rank(actor.role) >= rank(subject.role)) return false;
   return isGlobal(actor.role) || manages(actor, subjectRoom);
 }
+// 调频道的目的地(在 canModerate 之外另加的条件):自己管理的频道;或者对方本来就进得去的频道——
+// 子频道管理员可以把自己频道里的人请到大厅、分队频道这类公开频道,但不能塞进对方进不去、自己也不管的频道
+export const canMoveTo = (actor, subject, room, guild) => Boolean(actor && subject && room && (manages(actor, room) || canEnter(subject, room, guild)));
 // 踢出公会仅限 MA 及以上
 export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(actor.role) < rank(subject?.role);
 // 定向喊话、全公会广播
@@ -87,9 +90,12 @@ export function canEnter(member, room, guild) {
 // 子频道的禁言对其二级频道同样生效
 export const isMutedIn = (member, room) => Boolean(member.muted || (room && member.mutedIn?.some(id => id === room.id || id === room.parent)));
 
-// 当前频道能否发言:游客、被禁言者不能;主席模式仅管理者;麦序模式管理者或未控麦时的首位麦序
+// 游客(白马甲)只能在接待频道发言,其他频道只能听;room.guestTalk 由服务端在下发频道时按接待频道标出(core.mjs 的 roomView)
+export const guestCanTalk = (member, room) => member?.role !== 'guest' || Boolean(room?.guestTalk);
+
+// 当前频道能否发言:被禁言者不能;游客只在接待频道能;主席模式仅管理者;麦序模式管理者或未控麦时的首位麦序
 export function canSpeakIn(member, room) {
-  if (!member || !room || member.role === 'guest' || isMutedIn(member, room)) return false;
+  if (!member || !room || !guestCanTalk(member, room) || isMutedIn(member, room)) return false;
   if (manages(member, room)) return true;
   if (room.mode === 'chair') return false;
   if (room.mode === 'queue') return room.queue?.list[0] === member.id && !room.queue.locked;

@@ -56,7 +56,20 @@ export function initDialogs(ctx) {
     const logo = guild.logo ? `<img src="/files/${esc(guild.logo)}" alt="">` : '<i></i><i></i><i></i><i></i>';
     setHtml($('#guild-logo'), logo);
     setHtml($('.auth-brand .logo'), logo);
+    // 侧栏顶部的社区卡片(参照 KOOK):头图、标志、名称、频道号。设了头图才出现;没设时界面保持原样(名称与频道号在顶栏)
+    const card = $('#guild-card');
+    $('.app').classList.toggle('has-banner', Boolean(guild.banner));
+    card.hidden = !guild.banner;
+    setHtml(card, guild.banner ? `<img class="gc-banner" src="/files/${esc(guild.banner)}" alt="">
+      <div class="gc-body"><span class="logo gc-logo" aria-hidden="true">${logo}</span>
+      <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${tr('app.guild.number', { number: guild.number })}</button></div>
+      ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildProfile')}" aria-label="${tr('ui.guildProfile')}">${icon('gear')}</button>` : ''}</div>` : '');
   }
+  // 点频道号复制;点卡片其余位置打开社区资料
+  $('#guild-card').onclick = event => {
+    if (event.target.closest('[data-copy-number]')) copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
+    else $('#guild-open').click();
+  };
 
   $('#guild-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
   $('#guild-dialog-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
@@ -65,6 +78,10 @@ export function initDialogs(ctx) {
     const guild = ctx.state.guild || {};
     const editable = ctx.state.invites !== undefined;
     logoData = null;
+    bannerData = null;
+    bannerRemoved = false;
+    $('#guild-banner-preview').innerHTML = guild.banner ? `<img src="/files/${esc(guild.banner)}" alt="">` : '';
+    $('#guild-banner-remove').hidden = !guild.banner;
     $('#guild-logo-preview').innerHTML = guild.logo ? `<img src="/files/${esc(guild.logo)}" alt="">` : '<span class="logo"><i></i><i></i><i></i><i></i></span>';
     $('#guild-dialog-name').textContent = guild.name;
     $('#guild-dialog-name').dataset.tip = guild.name;
@@ -92,9 +109,44 @@ export function initDialogs(ctx) {
   const timeZones = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney'];
   bindForm('#guild-form', async values => {
     if (logoData) await api('/api/upload', { purpose: 'logo', data: logoData });
-    const { guild } = await api('/api/guild', { ...values, accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on' });
+    if (bannerData) await api('/api/upload', { purpose: 'banner', data: bannerData });
+    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on' });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
+  // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传
+  let bannerData = null;
+  let bannerRemoved = false;
+  async function bannerImage(file) {
+    const bitmap = await createImageBitmap(file);
+    const [width, height] = [960, 540];
+    const scale = Math.max(width / bitmap.width, height / bitmap.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d').drawImage(bitmap, (bitmap.width - width / scale) / 2, (bitmap.height - height / scale) / 2, width / scale, height / scale, 0, 0, width, height);
+    bitmap.close();
+    return canvas.toDataURL('image/webp', 0.85);
+  }
+  $('#guild-banner-file').onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      bannerData = await bannerImage(file);
+      bannerRemoved = false;
+      $('#guild-banner-preview').innerHTML = `<img src="${bannerData}" alt="">`;
+      $('#guild-banner-remove').hidden = false;
+    } catch {
+      notify(tr('app.image.readFailed'));
+    }
+  };
+  $('#guild-banner-remove').onclick = () => {
+    bannerData = null;
+    bannerRemoved = true;
+    $('#guild-banner-preview').innerHTML = '';
+    $('#guild-banner-remove').hidden = true;
+  };
+
   // 频道图片、公会标志:同头像一样裁剪压缩(512×512)
   for (const [input, preview, set] of [['#room-image-file', '#room-image-preview', value => { roomImageData = value; }], ['#guild-logo-file', '#guild-logo-preview', value => { logoData = value; }]]) {
     $(input).onchange = async event => {
@@ -297,7 +349,7 @@ export function initDialogs(ctx) {
     const location = member.room ? tr('app.profile.inRoom', { room: roomName(member.room) }) : tr(member.online ? 'app.status.online' : 'app.status.offline');
     setText(card.querySelector('.pc-meta'), [location, talkLabel(member)].filter(Boolean).join(' · ') + (member.joinedAt ? tr('app.profile.joined', { date: ctx.joinedDate.format(member.joinedAt) }) : ''));
     const listening = member.room && member.room === ctx.state.member?.room && member.id !== ctx.state.member.id;
-    card.querySelector('.volume').toggleAttribute('hidden', !listening);
+    card.querySelector('.volume')?.toggleAttribute('hidden', !listening);
     setHtml(card.querySelector('.quality'), listening && !ctx.state.sfu ? qualityBadge(member.id) : '');
     positionProfile();
   }
@@ -308,7 +360,6 @@ export function initDialogs(ctx) {
     const self = member.id === ctx.state.member?.id;
     const card = $('#profile-card');
     card.dataset.target = id;
-    const vol = Math.round((voice.volumes.get(id) ?? 1) * 100);
     const hours = Math.floor((member.voiceSeconds || 0) / 3600);
     // 名字完整显示:主名(有游戏身份时是「[缩写] 角色名」)可换行,昵称不同时另起一行
     const game = gameName(member);
@@ -321,7 +372,7 @@ export function initDialogs(ctx) {
       <small class="pc-meta"></small>
       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}
       <span class="quality"></span>
-      <label class="volume" title="${tr('app.voice.localVolume')}">${icon('speaker')}<input type="range" min="0" max="300" step="5" value="${vol}" data-volume="${id}" aria-label="${tr('app.voice.memberVolume', { name: esc(member.name) })}"><span>${vol}%</span></label>
+      ${ctx.coarse && !self ? ctx.memberVolume(member) : ''}
       <div class="pc-actions${self ? " self" : ""}">${self ? `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button><button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>
     </div>`;
     profilePoint = point;
@@ -427,13 +478,7 @@ export function initDialogs(ctx) {
   };
 
 
-  // 按成员调节收听音量
-  $('#profile-card').oninput = event => {
-    const id = event.target.dataset.volume;
-    if (!id) return;
-    voice.setVolume(id, event.target.value / 100);
-    event.target.nextElementSibling.textContent = `${event.target.value}%`;
-  };
+  // 按成员调节收听音量:桌面端在成员右键菜单里,触屏(没有右键)留在资料卡里;拖动的处理在主文件(memberVolume)
 
 
   // 语音设置弹窗

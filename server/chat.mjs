@@ -221,7 +221,7 @@ export const routes = {
     }
   },
   '/api/upload': ({ res, input, actor }) => {
-    // 头像、频道图片、公会标志;图片由前端裁剪压缩,服务端限制 512KB
+    // 头像、频道图片、公会标志、公会头图;图片由前端裁剪压缩,服务端限制 512KB
     const bytes = Buffer.from(String(input.data || '').replace(/^data:[^,]*,/, ''), 'base64');
     const mime = imageType(bytes);
     if (!mime) reject(400, 'err.imageType');
@@ -244,10 +244,11 @@ export const routes = {
       if (!room || !manages(actor, room)) reject(403, 'err.manageRoom');
       old = room.image;
       next = { ...data, rooms: data.rooms.map(item => item.id === room.id ? { ...item, image: id } : item) };
-    } else if (input.purpose === 'logo') {
+    } else if (input.purpose === 'logo' || input.purpose === 'banner') {
+      // 社区标志与头图(侧栏顶部的横幅图):MA 及以上可换
       if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams());
-      old = data.settings.logo;
-      next = { ...data, settings: { ...data.settings, logo: id } };
+      old = data.settings[input.purpose];
+      next = { ...data, settings: { ...data.settings, [input.purpose]: id } };
     } else reject(400, 'err.imageUse');
     limitMember(uploadAttempts, actor.id, 3_600_000, 10, 'err.uploadRate');
     persist(next, () => {

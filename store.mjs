@@ -147,7 +147,7 @@ export function openStore(dir) {
     AND id NOT IN (SELECT json_extract(body, '$.image') FROM messages WHERE json_extract(body, '$.image') IS NOT NULL)`);
 
   function dropUnusedFiles(state, ids = fileIds.all().map(row => row.id)) {
-    const used = new Set([state.settings.logo, ...state.members.map(member => member.avatar), ...state.rooms.map(room => room.image)]);
+    const used = new Set([state.settings.logo, state.settings.banner, ...state.members.map(member => member.avatar), ...state.rooms.map(room => room.image)]);
     for (const id of ids) if (id && !used.has(id)) dropFile.run(id);
   }
 

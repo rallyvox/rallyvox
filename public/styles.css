@@ -1,10 +1,12 @@
 /* ===== 主题变量:默认浅色星际青蓝(变量名沿用 --green*,只是主色的代号) ===== */
 :root {
   color-scheme: light;
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 14px;
-  --fs-lg: 16px;
+  /* 字号取中间档:辅助信息 12、按钮与标签 13、消息正文与频道名 15、标题 17。
+     最初是 11 / 12 / 14 / 16(偏小),KOOK 是 12 / 14 / 16(试过,在这套紧凑布局里显得太大) */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
   --green: #0284c7;
   --green-strong: #0369a1;
   --green-soft: #e0f2fe;
@@ -133,6 +135,36 @@ a.button.block { display: flex; }
 /* ===== 左侧:YY 式频道树 ===== */
 .sidebar, .roster { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .sidebar { grid-area: side; border-right: 1px solid var(--line); }
+/* ===== 侧栏顶部的社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号。设了头图才显示,点一下打开社区资料 ===== */
+.guild-card { flex: none; border-bottom: 1px solid var(--line); cursor: pointer; }
+.gc-banner { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
+.gc-body { display: flex; align-items: center; gap: 10px; padding: 8px 8px 10px 12px; }
+/* 标志压在头图下沿上;没上传标志时是主色底的默认声波图形 */
+.gc-logo { flex: none; width: 44px; height: 44px; margin-top: -30px; border: 3px solid var(--panel); border-radius: 13px; background: var(--green); box-sizing: content-box; gap: 3px; }
+.gc-logo i { width: 4px; height: 12px; }
+.gc-logo i:nth-child(2) { height: 24px; } .gc-logo i:nth-child(3) { height: 18px; }
+.gc-text { flex: 1; min-width: 0; display: grid; justify-items: start; gap: 3px; }
+.gc-text strong { max-width: 100%; font-size: var(--fs-md); line-height: 1.3; }
+.gc-chip { padding: 0 8px; border: 0; border-radius: 99px; background: var(--panel-2); color: var(--muted); font: var(--fs-xs)/20px ui-monospace, Consolas, monospace; white-space: nowrap; }
+.gc-chip:hover { background: var(--hover); color: var(--text); }
+.guild-card .ghost-icon { flex: none; }
+/* 卡片里已经有社区的标志、名称与频道号,顶栏不再重复:左侧换成产品标识,在线状态缩成它旁边的小圆点(文字在悬停提示里)。
+   手机上卡片只在频道页出现,顶栏照旧,见 mobile.css */
+.app-brand { display: none; align-items: center; gap: 10px; min-width: 0; padding: 2px; }
+.app.has-banner .app-brand { display: flex; }
+/* 产品口号:名字后面一条细竖线隔开,字淡一些;窗口窄时先让它消失 */
+.app-brand small { min-width: 0; padding-left: 12px; border-left: 1px solid #ffffff59; overflow: hidden; color: #ffffffd9; font-size: var(--fs-sm); letter-spacing: .06em; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 900px) { .app-brand small { display: none; } }
+.app.has-banner .titlebar .guild-open, .app.has-banner .titlebar .guild-no { display: none; }
+.app.has-banner .titlebar .status { gap: 0; font-size: 0; }
+.app.has-banner .titlebar .status::before { width: 9px; height: 9px; }
+/* 社区资料里的头图预览与操作 */
+.banner-edit { display: grid; gap: 6px; }
+.banner-edit small { color: var(--muted); font-size: var(--fs-xs); }
+.banner-preview { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 10px; background: var(--panel-2); }
+.banner-preview:empty { display: none; }
+.banner-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.banner-actions { display: flex; align-items: center; gap: 12px; }
 #sidebar-invite { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 10px 0; border-color: var(--green); color: var(--green-strong); }
 #sidebar-invite:hover { background: var(--green-soft); }
 #sidebar-invite svg { width: 16px; height: 16px; }
@@ -158,7 +190,7 @@ a.button.block { display: flex; }
 .tree-member { display: flex; align-items: center; gap: 7px; min-height: 26px; padding: 0 8px 0 calc(40px + var(--depth, 0) * 16px); color: var(--muted); font-size: var(--fs-sm); }
 .tree-member .name { flex: 1; }
 .tree-member.self .name { color: var(--text); font-weight: 600; }
-.tree-member .avatar { --size: 16px; font-size: var(--fs-xs); }
+.tree-member .avatar { --size: 18px; font-size: var(--fs-xs); }
 /* 说话的人:名字变绿加粗 + 声波图标;跨频道喊话 / 广播改用橙色。昵称自带颜色或彩虹时不受影响 */
 .tree-member.speaking .name { color: var(--speak); font-weight: 600; }
 .tree-member.speaking.shouting .name { color: var(--shout); }
@@ -245,7 +277,7 @@ a.button.block { display: flex; }
 /* 公屏 */
 .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .messages { flex: 1; overflow: auto; padding: 12px 16px 4px; }
-.message { --avatar-width: 36px; position: relative; display: flex; gap: 10px; padding: 0 36px 0 8px; border-radius: 8px; font-size: var(--fs-sm); }
+.message { --avatar-width: 36px; position: relative; display: flex; gap: 10px; padding: 0 36px 0 8px; border-radius: 8px; font-size: var(--fs-md); line-height: 22px; }
 .message + .message { margin-top: 16px; }
 .message:hover { background: var(--hover); }
 .message.mention { background: var(--green-soft); border-left: 3px solid var(--green); }
@@ -288,14 +320,14 @@ kbd { flex: none; padding: 0 5px; border: 1px solid var(--line); border-bottom-w
 
 /* ===== 右侧成员列表(按马甲分组) ===== */
 .members { flex: 1; overflow: auto; padding: 4px 6px 12px; }
-.role-group { margin: 12px 8px 4px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; }
+.role-group { margin: 12px 8px 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .04em; }
 .member-row { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
 button.member-row:hover { background: var(--hover); }
 .member-row.offline .member-name { color: var(--muted); }
-.member-row .avatar { --size: 30px; }
+.member-row .avatar { --size: 32px; }
 .member-name { flex: 1; min-width: 0; }
 .member-name strong, .member-name small { display: block; }
-.member-name strong { font-size: var(--fs-sm); font-weight: 600; }
+.member-name strong { font-size: calc(var(--fs-sm) + 1px); font-weight: 600; }
 .member-name small { font-size: var(--fs-xs); }
 .legend { flex: none; margin: 0 8px 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: var(--fs-sm); }
 .legend summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; color: var(--muted); font-weight: 600; }
@@ -312,7 +344,9 @@ dialog:modal { max-height: calc(100dvh - 64px); margin: auto; overflow: auto; ov
 dialog::backdrop { background: #0b1a1166; backdrop-filter: blur(2px); }
 .dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 36px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 36px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }
-.dm-window .modal-title { gap: 8px; }
+.dm-window .modal-title { gap: 8px; cursor: move; user-select: none; touch-action: none; }
+.dm-window .modal-title button { cursor: pointer; }
+.dm-window.dragging { box-shadow: 0 24px 70px #00000066; }
 .dm-window .modal-title > :not(h2) { flex: none; }
 .dm-window .modal-title h2 { flex: 1; }
 .modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-wrap: anywhere; }
@@ -358,6 +392,10 @@ audio { display: none; }
 .context-menu button.danger { color: var(--danger); }
 .context-menu button.danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .context-menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+/* 成员菜单最上面一行:调节听到这位成员的音量 */
+.menu-volume { padding: 2px 8px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.menu-volume svg { flex: none; width: 14px; height: 14px; }
+.menu-volume input.bar-slider { min-width: 110px; }
 .roster-tip { flex: none; margin: 0 14px 6px; color: var(--muted); font-size: var(--fs-xs); }
 
 /* ===== 频道层级、模式、麦序 ===== */
@@ -612,7 +650,7 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .sb-avatar { flex: none; padding: 2px; border: 0; border-radius: 50%; background: transparent; }
 .sb-avatar .avatar { --size: 24px; }
 .statusbar .panel-btn { flex: none; }
-.statusbar .mic-btn { flex: none; width: 88px; justify-content: flex-start; }
+.statusbar .mic-btn { flex: none; }
 .sb-status { flex: 1; width: 0; overflow: hidden; display: flex; align-items: center; gap: 4px; margin-left: 4px; color: var(--muted); font-size: var(--fs-sm); }
 .sb-status svg { width: 14px; height: 14px; flex: none; }
 .sb-status.talking { color: var(--green-strong); }
@@ -648,7 +686,28 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .tool:hover:not(:disabled), .statusbar .panel-btn:hover:not(:disabled), .statusbar .mic-btn:hover:not(:disabled), .sb-shout .talk-button:hover:not(:disabled), .room-head .ghost-icon:hover { background: var(--hover); color: var(--text); }
 .tool:active:not(:disabled), .statusbar .panel-btn:active:not(:disabled), .statusbar .mic-btn:active:not(:disabled), .sb-shout .talk-button:active:not(:disabled), .room-head .ghost-icon:active {
   background: color-mix(in srgb, var(--text) 13%, transparent); transform: translateY(1px); }
-.statusbar .mic-btn { color: var(--green); }
+.statusbar .mic-btn { width: 26px; padding: 0; color: var(--green); }
+/* 麦克风按钮里的实时音量条只在手机的语音条上显示(mobile.css);桌面端改用右侧的音量滑块 */
+.statusbar .mic-meter { display: none; }
+/* 音量滑块:耳机右侧调听到的音量,麦克风右侧调麦克风音量;悬停或拖动时上方气泡显示数值 */
+.sb-vol { position: relative; flex: none; display: flex; align-items: center; width: 68px; height: 26px; margin-right: 6px; }
+/* 滑块本体(状态栏与成员右键菜单共用):细轨道 + 矩形手柄,已填充部分用主色(--fill 由脚本按当前值设置) */
+input.bar-slider { flex: 1; min-width: 0; width: 100%; height: 16px; margin: 0; padding: 0; border: 0; background: transparent; appearance: none; -webkit-appearance: none; cursor: pointer; }
+input.bar-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--green) var(--fill, 0%), var(--line) var(--fill, 0%)); }
+input.bar-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 14px; margin-top: -5px; border: 0; border-radius: 2px; background: var(--green); box-shadow: 0 0 0 1.5px var(--panel); }
+input.bar-slider::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+input.bar-slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--green); }
+input.bar-slider::-moz-range-thumb { width: 6px; height: 14px; border: 0; border-radius: 2px; background: var(--green); box-shadow: 0 0 0 1.5px var(--panel); }
+input.bar-slider:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 4px; }
+/* 禁用(耳机关着 / 麦克风没开):整条变灰,不可拖 */
+input.bar-slider:disabled { cursor: default; }
+input.bar-slider:disabled::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--muted) var(--fill, 0%), var(--line) var(--fill, 0%)); }
+/* 两种内核的伪元素必须各写一条:写在同一条规则里,浏览器遇到不认识的那个会把整条作废 */
+input.bar-slider:disabled::-webkit-slider-thumb { background: var(--muted); }
+input.bar-slider:disabled::-moz-range-thumb { background: var(--muted); }
+input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
+.sb-vol::after { content: attr(data-value); position: absolute; left: 50%; bottom: calc(100% + 4px); z-index: 5; transform: translateX(-50%); padding: 3px 8px; border-radius: 6px; background: var(--text); color: var(--panel); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .1s; }
+.sb-vol:hover::after, .sb-vol:active::after, .sb-vol:has(input:focus-visible)::after { opacity: 1; }
 .statusbar .mic-btn.off, .statusbar .panel-btn.off, .statusbar .panel-btn.hang { color: var(--danger); }
 /* 优先发言开关:开着时用喊话橙;文字标签只在手机的语音控制台里显示 */
 .statusbar .panel-btn.priority[aria-pressed='true'], .statusbar .panel-btn.priority[aria-pressed='true']:hover { color: var(--shout); }
@@ -669,11 +728,11 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 /* 主按钮保持实心,更矮、圆角更小 */
 .composer .button.primary, .stage .button.primary { min-height: 30px; height: 30px; padding: 0 14px; border-radius: 4px; font-size: var(--fs-sm); }
 .composer input { min-height: 30px; border-radius: 4px; font-size: var(--fs-sm); }
-/* 列表更紧凑:12px 字号 */
-.room-link { min-height: 26px; gap: 6px; font-size: var(--fs-sm); }
-.tree-member { min-height: 26px; font-size: var(--fs-sm); }
+/* 列表:频道名与消息正文同一档(15px);频道下的成员、右侧成员名小一号(14px) */
+.room-link { min-height: 32px; gap: 6px; font-size: var(--fs-md); }
+.tree-member { min-height: 28px; font-size: calc(var(--fs-sm) + 1px); }
 .member-row { padding: 3px 8px; }
-.member-name strong { font-size: var(--fs-sm); }
+.member-name strong { font-size: calc(var(--fs-sm) + 1px); }
 
 /* 任务 19:频道未读、新消息分隔线、跳到最新、正在输入 */
 .room-link.unread .name { color: var(--text); font-weight: 700; }
@@ -691,15 +750,34 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 
 /* 任务 20:作战通知 */
 .tb-button .count-badge { position: absolute; top: 1px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--danger); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; text-align: center; }
-.alert-banner { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--green-line); background: var(--green-soft); }
-.alert-banner > svg { flex: none; width: 20px; height: 20px; color: var(--green); }
-.alert-banner.urgent { border-bottom-color: color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 12%, var(--main)); }
-.alert-banner.urgent > svg { color: var(--danger); animation: alert-pulse 1s ease-in-out infinite; }
+/* 横幅要一眼看得到:实色底(普通用主色,紧急用红)、白字、大标题,图标一直闪;新通知到达或被催促时整条再闪几下(.flash,见 alerts.js) */
+.alert-banner { --ab: var(--green); position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 14px; padding: 16px 18px; background: var(--ab); color: #fff; box-shadow: 0 2px 12px color-mix(in srgb, var(--ab) 45%, transparent); }
+.alert-banner.urgent { --ab: var(--danger); }
+.alert-banner > svg { flex: none; width: 32px; height: 32px; color: #fff; animation: alert-pulse 1s ease-in-out infinite; }
+.alert-banner.flash { animation: alert-flash .45s ease-in-out 5; }
 @keyframes alert-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .alert-banner.urgent > svg { animation: none; } }
+@keyframes alert-flash { 50% { filter: brightness(1.4); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ab) 55%, transparent), 0 2px 20px var(--ab); } }
+@media (prefers-reduced-motion: reduce) { .alert-banner > svg, .alert-banner.flash { animation: none; } }
+.alert-banner .button { border-color: #ffffff73; background: #ffffff26; color: #fff; }
+.alert-banner .button:hover { border-color: #fff; background: #ffffff40; color: #fff; }
+.alert-banner .button.primary, .alert-banner .button.primary:hover { border-color: #fff; background: #fff; color: var(--ab); font-weight: 700; }
+.alert-banner .ab-close, .alert-banner .ab-close:hover { color: #fff; }
+.alert-banner .ab-close:hover { background: #ffffff33; }
+/* 第一波(.big):通知刚到或被催促时先铺成一大块——居中、特大标题、备注完整显示、按钮加大;在眼前停留够时间后由 alerts.js 摘掉类名,收成上面那一条 */
+.alert-banner.big { flex-direction: column; justify-content: center; gap: 10px; min-height: min(220px, 34vh); padding: 22px 44px; text-align: center; }
+.alert-banner.big > svg { width: 42px; height: 42px; }
+.alert-banner.big .ab-main { flex: none; justify-items: center; gap: 4px; max-width: 100%; }
+.alert-banner.big .ab-main .ab-more { justify-self: center; }
+.alert-banner.big .truncate { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.alert-banner.big .ab-main strong { font-size: 24px; line-height: 1.3; }
+.alert-banner.big .ab-main small { font-size: var(--fs-md); }
+.alert-banner.big .ab-actions { gap: 10px; flex-wrap: wrap; justify-content: center; }
+.alert-banner.big .ab-actions .button { height: 36px; min-height: 36px; padding: 0 18px; border-radius: 9px; font-size: var(--fs-md); }
+.alert-banner.big .ab-close { position: absolute; top: 10px; right: 10px; margin: 0; }
 .ab-main { flex: 1; min-width: 0; display: grid; }
-.ab-main strong { font-size: var(--fs-md); }
-.ab-main small { color: var(--muted); font-size: var(--fs-xs); }
+.ab-main strong { font-size: 20px; line-height: 1.35; }
+.ab-main small { color: #ffffffe0; font-size: var(--fs-sm); }
+.ab-actions .button { height: 32px; min-height: 32px; padding: 0 14px; }
 .ab-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .ab-actions .button { min-height: 28px; height: 28px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
 .ab-close { flex: none; margin-left: -4px; }
@@ -753,8 +831,7 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .auth-note { padding: 8px 10px; border-radius: 8px; background: var(--green-soft); color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
 .auth-note .text-button { display: inline; padding: 0; color: var(--green); font-size: var(--fs-sm); font-weight: 600; }
 /* 多条作战通知:横幅「还有 N 条」、列表分组 */
-.ab-main .ab-more { justify-self: start; padding: 0; color: var(--green); font-size: var(--fs-xs); font-weight: 600; }
-.alert-banner.urgent .ab-more { color: var(--danger); }
+.ab-main .ab-more { justify-self: start; padding: 0; color: #fff; font-size: var(--fs-xs); font-weight: 600; text-decoration: underline; }
 .alert-group { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
 .alert-ended { display: grid; gap: 8px; }
 .alert-ended > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
@@ -809,7 +886,7 @@ dialog.image-dialog { width: fit-content; max-width: 92vw; max-height: calc(100d
 dialog.image-dialog img { display: block; width: auto; height: auto; max-width: 92vw; max-height: calc(100dvh - 80px); border-radius: 8px; cursor: zoom-out; }
 dialog.image-dialog .close { position: absolute; top: -36px; right: 0; background: rgb(0 0 0 / 45%); color: #fff; }
 .draft-bar[hidden], .mention-picker[hidden], .react-picker[hidden] { display: none; }
-.composer textarea[name=text] { flex: 1; min-width: 0; height: 30px; max-height: 120px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: inherit; font: inherit; font-size: var(--fs-sm); line-height: 16px; resize: none; }
+.composer textarea[name=text] { flex: 1; min-width: 0; height: 36px; max-height: 120px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: inherit; font: inherit; font-size: var(--fs-md); line-height: 22px; resize: none; }
 .composer textarea[name=text]:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .composer textarea[name=text]:disabled { opacity: .6; }
 .composer .attach, .composer [type=submit] { align-self: flex-end; }

@@ -1,4 +1,4 @@
-import { canHear, canShout, canSpeakIn, isPrioritySpeaker } from './model.js';
+import { canHear, canShout, canSpeakIn, guestCanTalk, isPrioritySpeaker } from './model.js';
 import { currentLanguage, t } from './i18n.js';
 
 // 槽位粘滞时长:自由说话因安静停麦后,这段时间内保留收发通路(与服务端 SLOT_HOLD_MS 的默认值一致)
@@ -206,25 +206,29 @@ export class Voice {
     tone.stop(start + 0.17);
   }
 
-  // 作战通知提示音:普通为两声上扬,紧急为三组急促的高低警报
+  // 作战通知提示音:要盖得过游戏声,比进出频道的提示音长、也响得多。
+  // 普通为三声上扬、停一拍再来一遍(约 1 秒);紧急为五组急促的高低警报(约 1.4 秒)。音符为 0 表示停顿
   playAlertSound(urgent) {
     const context = this.audioContext;
     if (!context || context.state !== 'running') return;
     const start = context.currentTime;
-    const notes = urgent ? [988, 740, 988, 740, 988, 740] : [660, 988];
-    const step = urgent ? 0.14 : 0.16;
+    const notes = urgent ? [988, 740, 988, 740, 988, 740, 988, 740, 988, 740] : [784, 988, 1175, 0, 784, 988, 1175];
+    const step = urgent ? 0.14 : 0.15;
+    const peak = urgent ? 0.1 : 0.22;
     const tone = context.createOscillator();
     const volume = context.createGain();
-    tone.type = urgent ? 'square' : 'sine';
-    notes.forEach((frequency, index) => tone.frequency.setValueAtTime(frequency, start + index * step));
-    const end = start + notes.length * step;
+    tone.type = urgent ? 'square' : 'triangle';
     volume.gain.setValueAtTime(0, start);
-    volume.gain.linearRampToValueAtTime(urgent ? 0.06 : 0.12, start + 0.01);
-    volume.gain.setValueAtTime(urgent ? 0.06 : 0.12, end - 0.03);
-    volume.gain.linearRampToValueAtTime(0, end);
+    notes.forEach((frequency, index) => {
+      const at = start + index * step;
+      if (frequency) tone.frequency.setValueAtTime(frequency, at);
+      volume.gain.setTargetAtTime(frequency ? peak : 0, at, 0.004);
+    });
+    const end = start + notes.length * step;
+    volume.gain.setTargetAtTime(0, end - 0.03, 0.008);
     tone.connect(volume).connect(context.destination);
     tone.start(start);
-    tone.stop(end);
+    tone.stop(end + 0.05);
   }
 
   // 供界面读取:成员的连接质量(转发模式下为本机到服务器)、已连通的语音连接数
@@ -637,12 +641,13 @@ export class Voice {
   }
 
   routeSfu(self) {
-    const track = self?.role !== 'guest' && this.mic?.readyState === 'live' ? this.mic : null;
+    const room = self?.room && this.state.rooms.find(item => item.id === self.room);
+    // 游客只有在接待频道才挂上麦克风轨道(其他频道只能听)
+    const track = guestCanTalk(self, room) && this.mic?.readyState === 'live' ? this.mic : null;
     if (this.sfu && track !== this.sfu.requestedTrack) {
       this.sfu.requestedTrack = track;
       this.sfu.sender.replaceTrack(track).catch(error => console.warn('语音发送异常', error));
     }
-    const room = self?.room && this.state.rooms.find(item => item.id === self.room);
     this.slotAudios.forEach((audio, index) => {
       const id = this.slots[index];
       const other = id && this.state.members.find(item => item.id === id);

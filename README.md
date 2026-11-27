@@ -52,7 +52,7 @@ Open `http://localhost:7419`; the terminal prints the owner recovery code.
 
 | Action | Default key | Who |
 | --- | --- | --- |
-| Talk in the current channel | F7 | Everyone except guests, subject to the channel mode |
+| Talk in the current channel | F7 | Everyone, subject to the channel mode; guests only in the reception channel |
 | Shout to a channel / wing | F8 | Server admins (MA) and up; channel admins can broadcast to their own wing |
 | Broadcast to everyone | F9 | Server admins (MA) and up |
 

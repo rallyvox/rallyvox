@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { termFor } from '../public/i18n.js';
 import { canUseNameColor, nameColors } from '../public/model.js';
-import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
+import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
 import { banned, clearTalk, data, evictUnwelcome, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, withLog } from './core.mjs';
 import { routeVoice, sfuOffer, sfuSend, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 
@@ -39,7 +39,8 @@ export const routes = {
     if (!current) reject(409, 'err.joinVoice');
     const room = data.rooms.find(item => item.id === current.room);
     if (input.target !== null) {
-      if (actor.role === 'guest') reject(403, 'err.guestListen');
+      // 游客只能在接待频道的本频道讲话;其他频道、喊话都不行
+      if (!guestCanTalk(actor, input.target === 'current' && room ? roomView(room) : null)) reject(403, 'err.guestListen');
       // 分层喊话(branch:<顶级频道>):CA 向自己管辖的频道喊话时,在该频道被禁言也不行
       const branch = typeof input.target === 'string' && input.target.startsWith('branch:') && data.rooms.find(item => item.id === input.target.slice(7));
       if (isMutedIn(actor, input.target === 'current' ? room : branch && !isGlobal(actor.role) ? branch : null)) reject(403, 'err.muted');
@@ -193,8 +194,11 @@ export const routes = {
       if (timeZone !== guildZone()) changes.push({ code: 'log.changeTimeZone', params: { value: timeZone } });
       settings.timeZone = timeZone;
     }
+    // 移除头图(上传走 /api/upload,purpose 为 banner):文件随同一事务删掉
+    const droppedBanner = input.banner === null ? settings.banner : undefined;
+    if (droppedBanner) delete settings.banner;
     const guestsClosed = settings.guestsReceptionOnly && !data.settings.guestsReceptionOnly;
-    persist(withLog({ ...data, settings }, actor, 'log.guild', null, changes, termParams(settings)));
+    persist(withLog({ ...data, settings }, actor, 'log.guild', null, changes, termParams(settings)), droppedBanner && (next => store.dropUnusedFiles(next, [droppedBanner])));
     if (guestsClosed) evictUnwelcome(data.members.filter(item => item.role === 'guest').map(item => item.id));
   },
   '/api/room-settings': ({ input, actor }) => {
@@ -258,7 +262,7 @@ export const routes = {
     const { action } = input;
     if (action === 'grab') {
       if (!inRoom(actor.id)) reject(409, 'err.joinChannel');
-      if (actor.role === 'guest' || isMutedIn(actor, room)) reject(403, 'err.takeMic');
+      if (!guestCanTalk(actor, roomView(room)) || isMutedIn(actor, room)) reject(403, 'err.takeMic');
       if (queue.noGrab && !admin) reject(403, 'err.queueClosed');
       if (!queue.list.includes(actor.id)) queue.list.push(actor.id);
     } else if (action === 'leave') {
@@ -320,11 +324,16 @@ export const routes = {
     } else if (input.action === 'move') {
       const room = data.rooms.find(item => item.id === input.room);
       if (!room) reject(404, 'err.roomMissing');
-      if (!manages(actor, room)) reject(403, 'err.moderate');
+      if (!canMoveTo(actor, subject, room, guildView())) reject(403, 'err.moderate');
       if (!active) reject(409, 'err.notInVoice');
       if (active.room === room.id) reject(400, 'err.sameRoom');
+      // 刚被移出目标频道、还在冷却期:只有该频道的管理者调人才解除;否则不能借「请到公开频道」绕过别人的移出
+      const ban = roomBans.get(subject.id);
+      if (ban?.room === room.id && ban.until > Date.now()) {
+        if (!manages(actor, room)) reject(403, 'err.roomCooldown', { room: room.name, minutes: Math.ceil((ban.until - Date.now()) / 60_000) });
+        roomBans.delete(subject.id);
+      }
       persist(withLog(data, actor, 'log.move', subject, `${subjectRoom.name} → ${room.name}`));
-      if (roomBans.get(subject.id)?.room === room.id) roomBans.delete(subject.id);
       leaveRoom(subject.id, true);
       presence.set(subject.id, { room: room.id, talking: null });
       tell(subject.id, 'notice', notice('notice.moved', { name: actor.name, room: room.name }));

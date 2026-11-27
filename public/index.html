@@ -76,6 +76,8 @@
   <div class="app">
     <header class="titlebar">
       <div class="brand">
+        <!-- 产品标识:社区设了头图时才显示(社区的标志与名称这时在侧栏卡片里,顶栏不再重复) -->
+        <span class="app-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong data-i18n="product.name"></strong><small data-i18n="product.tagline"></small></span>
         <button class="guild-open" id="guild-open" type="button" data-i18n-title="ui.guildProfile"><span class="logo" id="guild-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong id="guild-name"></strong></button>
         <button class="tb-button" id="hub-open" type="button" aria-haspopup="menu" data-i18n-aria-label="ui.hubSwitch" data-i18n-title="ui.hubSwitch" hidden><svg aria-hidden="true"><use href="#i-down"/></svg></button>
         <button class="guild-no" id="guild-number" type="button" data-i18n-title="ui.copyNumber"></button>
@@ -94,6 +96,8 @@
     </header>
 
     <aside class="sidebar" data-i18n-aria-label="ui.guildChannels">
+      <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;设了头图才显示(dialogs.js 的 renderGuild) -->
+      <div class="guild-card" id="guild-card" hidden></div>
       <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
       <button id="sidebar-invite" class="button" type="button" hidden><svg aria-hidden="true"><use href="#i-user-plus"/></svg><span data-i18n="ui.inviteMembers"></span></button>
       <nav id="channels" class="channels" data-i18n-aria-label="ui.voiceChannels"></nav>
@@ -205,6 +209,11 @@
           <p class="guild-intro" id="guild-intro-view"></p>
           <div class="dialog-column edit-fields">
             <label class="button"><span class="truncate" data-i18n="ui.guildLogo" data-i18n-title="ui.guildLogo"></span><input type="file" id="guild-logo-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>
+            <div class="banner-edit">
+              <div class="banner-preview" id="guild-banner-preview"></div>
+              <div class="banner-actions"><label class="button"><span class="truncate" data-i18n="ui.guildBanner" data-i18n-title="ui.guildBanner"></span><input type="file" id="guild-banner-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label><button class="text-button" type="button" id="guild-banner-remove" data-i18n="ui.guildBannerRemove" hidden></button></div>
+              <small data-i18n="ui.guildBannerHint"></small>
+            </div>
             <label><span class="truncate" data-i18n="ui.guildName" data-i18n-title="ui.guildName"></span><input name="name" maxlength="28" required></label>
             <label><span class="truncate" data-i18n="ui.guildIntro" data-i18n-title="ui.guildIntro"></span><textarea name="intro" maxlength="500" rows="4" data-i18n-placeholder="ui.guildIntroHint"></textarea></label>
           </div>

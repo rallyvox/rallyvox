@@ -67,7 +67,7 @@ data.settings = data.settings.number ? data.settings : { ...data.settings, numbe
 store.save(loaded, data, store.dropUnusedFiles);
 export const receptionRoom = () => data.rooms.find(room => room.id === data.settings.reception) || data.rooms[0];
 // 公会资料:未登录也可见(登录窗口用)
-export const guildView = () => ({ name: data.settings.name || defaultName, term: termFor('zh-CN', data.settings), termEn: termFor('en', data.settings), number: data.settings.number, intro: data.settings.intro || '', accent: data.settings.accent || '', logo: data.settings.logo || null, reception: receptionRoom().id, guestsReceptionOnly: Boolean(data.settings.guestsReceptionOnly), lang: guildLang(), timeZone: guildZone(), eveLogin: Boolean(eveConfig().enabled && eveConfig().clientId) });
+export const guildView = () => ({ name: data.settings.name || defaultName, term: termFor('zh-CN', data.settings), termEn: termFor('en', data.settings), number: data.settings.number, intro: data.settings.intro || '', accent: data.settings.accent || '', logo: data.settings.logo || null, banner: data.settings.banner || null, reception: receptionRoom().id, guestsReceptionOnly: Boolean(data.settings.guestsReceptionOnly), lang: guildLang(), timeZone: guildZone(), eveLogin: Boolean(eveConfig().enabled && eveConfig().clientId) });
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
 const eveDefaults = { enabled: false, clientId: '', clientSecret: '', authority: 'builtin', scopeMode: 'corp', primary: null, allowSameAlliance: false, sameAllianceRole: 'vip',
   primaryAllianceId: null, primaryAllianceName: '', rules: [], unmatched: 'deny', onLeave: 'guest', syncNickname: true, protectAdmins: true };
@@ -202,7 +202,8 @@ if (backupStatus.enabled) setInterval(guarded('在线备份', () => {
 export const roomView = room => {
   const queue = queues.get(room.id);
   // 频道级监听只在转发模式下生效:没开转发服务时不下发(配置留在库里),免得直连模式下经已有的连接悄悄听到、界面上又没有标识
-  return { ...room, queue: queue ? { list: queue.list, locked: queue.locked, noGrab: queue.noGrab, endsAt: queue.endsAt, remaining: queue.remaining } : { list: [] }, ...(!sfuBin && { listenFrom: undefined }) };
+  // guestTalk:游客只能在接待频道发言,这里按当前的接待频道标出来(model.js 的 guestCanTalk / canSpeakIn 据此判断,前后端同一套)
+  return { ...room, queue: queue ? { list: queue.list, locked: queue.locked, noGrab: queue.noGrab, endsAt: queue.endsAt, remaining: queue.remaining } : { list: [] }, ...(!sfuBin && { listenFrom: undefined }), ...(room.id === receptionRoom().id && { guestTalk: true }) };
 };
 export const cookieName = 'echo_session';
 export const digest = value => createHash('sha256').update(value).digest('hex');
