@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { body, clearTalk, data, deviceOf, digest, event, fingerprint, guildView, host, hubFor, leaveRoom, listSources, notice, notify, origin, overlayState, overlays, ownerCode, persist, personalFields, personalLists, port, presence, receptionRoom, reject, reply, roomBans, sent, sessionKey, sfuBin, sharedFields, sharedLists, snapshot, store, streams, termParams, voiceHooks, who } from './server/core.mjs';
+import { body, clearTalk, data, sent, deviceOf, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import * as rooms from './server/rooms.mjs';
@@ -20,6 +20,10 @@ if (sfuBin) startSfu();
 const early = new Map(Object.entries({ ...chat.early, ...integrations.early }));
 const open = new Map(Object.entries(auth.open));
 const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
+// 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)与社区管理(建、加入、退出、解散、切换浏览)
+const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view']);
+// 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
+const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
 
 // 网状直连约 12 人到顶;配置转发服务后默认 300,可用 MAX_ONLINE 调整
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 300 : 12);
@@ -75,6 +79,16 @@ function assetFile(asset) {
   return entry;
 }
 
+function canSeeChatFile(user, id) {
+  const room = store.imageRoom(id);
+  if (!room) return store.fileOwner(id) === user.id;
+  if (room.startsWith('dm:')) return room.split(':').slice(1).includes(user.id);
+  const owner = data.rooms.find(item => item.id === room);
+  const g = owner && guildData(owner.guildId);
+  const self = g && memberIn(g.id, user.id);
+  return Boolean(self && canEnter(self, owner, guildView(g)));
+}
+
 async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -85,7 +99,7 @@ async function handle(req, res) {
   const device = path === '/api/auth/eve/callback' ? '' : deviceOf(req, res);
   // 记录成员用过的设备(最多 8 个),拉黑时一并封禁
   if (member && device && !(member.devices || []).includes(device)) {
-    persist({ ...data, members: data.members.map(item => item.id === member.id ? { ...item, devices: [...(item.devices || []).slice(-7), device] } : item) });
+    persistUser(member.id, { devices: [...(member.devices || []).slice(-7), device] });
   }
   if (req.method === 'GET' && Object.hasOwn(assets, path)) {
     const [asset, type] = assets[path];
@@ -101,12 +115,25 @@ async function handle(req, res) {
     return;
   }
   // hubDomain 只在这里下发(可选字段,没配 HUB_DOMAIN 或 Host 对不上时不带):它只取决于访问的域名,不随推送变化
-  if (req.method === 'GET' && path === '/api/state') return reply(res, 200, { ...snapshot(member?.id), hubDomain: hubFor(req.headers.host) });
-  if (early.has(`${req.method} ${path}`)) return early.get(`${req.method} ${path}`)({ req, res, member, searchParams, device });
+  if (req.method === 'GET' && path === '/api/state') {
+    // 浏览哪个社区:指定的(?guild= / X-Guild-Id,或 ?invite= 邀请码所属社区)→ 本人默认;
+    // 指定了还没加入的社区时只给它的公开资料(登录 / 注册 / 加入页展示目标社区用)
+    const code = searchParams.get('invite');
+    const wanted = requestGuild(req, searchParams) || (code && data.invites.find(item => item.code === code)?.guildId) || '';
+    const guildId = guildData(wanted) ? wanted : pickGuild(member);
+    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host) });
+  }
+  if (early.has(`${req.method} ${path}`)) {
+    // 请求体解析前分发的接口:g 为指定或默认的社区,self 为本人在其中的成员视图(不是成员为 undefined),member 为全局账号
+    const g = guildData(requestGuild(req, searchParams)) || guildData(pickGuild(member));
+    return early.get(`${req.method} ${path}`)({ req, res, member, self: member && memberIn(g.id, member.id), g, searchParams, device });
+  }
   if (req.method === 'GET' && path.startsWith('/files/')) {
     // 聊天图片(chat- 开头)可能来自受限频道或私聊,须登录;头像、频道图、标志保持公开
     const chat = path.startsWith('/files/chat-');
     if (chat && !member) reject(401, 'err.join', termParams());
+    // 聊天图片:只给所在频道的社区成员(且进得去该频道)或私聊双方;还没发出去的只给上传者
+    if (chat && !canSeeChatFile(member, path.slice(7))) reject(404, 'err.fileMissing');
     const file = store.getFile(path.slice(7));
     if (!file) reject(404, 'err.fileMissing');
     // 文件 ID 随机且内容不变,可长期缓存;禁止被当作页面执行
@@ -116,7 +143,7 @@ async function handle(req, res) {
   }
   if (req.method === 'GET' && path === '/overlay-events') {
     const key = new URL(req.url, 'http://localhost').searchParams.get('key') || '';
-    const owner = key && data.members.find(item => item.overlayKey === digest(key));
+    const owner = key && data.users.find(item => item.overlayKey === digest(key));
     if (!owner) reject(401, 'err.overlayKey');
     const connections = overlays.get(owner.id) || new Set();
     if (connections.size >= 4) reject(409, 'err.overlayLimit');
@@ -134,6 +161,11 @@ async function handle(req, res) {
   }
   if (req.method === 'GET' && path === '/events') {
     if (!member) reject(401, 'err.join', termParams());
+    // 每条连接各自记着正在浏览的社区(多标签页可看不同社区,互不覆盖);指定的社区须已加入
+    const wanted = requestGuild(req, searchParams);
+    if (wanted && !isMemberOf(wanted, member.id)) reject(403, 'err.notGuildMember');
+    const viewId = wanted || pickGuild(member);
+    if (!isMemberOf(viewId, member.id)) reject(403, 'err.notGuildMember');
     if (!streams.has(member.id) && streams.size >= maxOnline) reject(409, 'err.onlineLimit');
     const connections = streams.get(member.id) || new Set();
     res.session = member.sessions.find(session => session.hash === key);
@@ -150,14 +182,13 @@ async function handle(req, res) {
       connections.delete(old);
       old.end();
     }
-    const reception = receptionRoom();
+    // 不在任何语音里时照旧自动进入所浏览社区的接待频道;已在别的社区语音里则不动(跨社区浏览不断语音)
+    const g = guildData(viewId);
+    const reception = receptionRoom(g);
     const ban = roomBans.get(member.id);
-    if (!presence.has(member.id) && canEnter(member, reception, guildView()) && !(ban?.room === reception.id && ban.until > Date.now())) {
-      presence.set(member.id, { room: reception.id, talking: null });
-    }
-    const state = snapshot(member.id);
-    event(res, 'state', state);
-    sent.set(res, { ...fingerprint(state, [...sharedFields, ...personalFields], [...sharedLists, ...personalLists]), sources: listSources(state.member) });
+    if (!presence.has(member.id) && reception && canEnter(memberIn(g.id, member.id), reception, guildView(g)) && !(ban?.room === reception.id && ban.until > Date.now())) placeIn(member.id, reception);
+    if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
+    openView(res, member.id, viewId);
     notify();
     const heartbeat = setInterval(() => {
       if (res.session.expiresAt <= Date.now()) res.end();
@@ -179,15 +210,27 @@ async function handle(req, res) {
   if (req.method !== 'POST' || !path.startsWith('/api/')) reject(404, 'err.notFound');
   if (req.headers.origin !== (origin || `http://${req.headers.host}`)) reject(403, 'err.origin');
   const input = await body(req, path === '/api/upload' ? 800_000 : 32_768);
-  if (open.has(path)) return open.get(path)({ req, res, input, device });
-  const actor = who(key);
-  if (!actor) reject(401, 'err.join', termParams());
+  if (open.has(path)) return open.get(path)({ req, res, input, device, searchParams });
+  const user = who(key);
+  if (!user) reject(401, 'err.join', termParams());
   const route = routes.get(path);
   if (!route) reject(404, 'err.action');
-  await route({ req, res, input, actor, key, current: presence.get(actor.id), device });
+  // 本次请求作用于哪个社区:语音类接口跟着本人当前的语音(可能不是正在浏览的社区);其余按指定的社区,没指定则本人默认。
+  // 需要成员身份的接口,不是该社区成员一律 403(全局接口与社区管理接口除外,由各自的处理函数校验)
+  const current = presence.get(user.id);
+  const browsing = requestGuild(req, searchParams, input) || pickGuild(user);
+  const wanted = voiceRoutes.has(path) && current ? current.guildId : browsing;
+  const g = guildData(wanted);
+  const self = g && memberIn(g.id, user.id);
+  if (!self && !globalRoutes.has(path)) reject(g ? 403 : 404, g ? 'err.notGuildMember' : 'err.guildMissing');
+  // 回传快照默认按正在浏览的社区:语音类接口作用于语音所在社区,但不能把正在看别的社区的前端切回去
+  const view = { guildId: guildData(browsing) ? browsing : g?.id };
+  await route({ req, res, input, actor: self || user, user, g, key, current, device, view });
   if (res.headersSent) return;
   notify();
-  reply(res, 200, snapshot(actor.id));
+  // 回本人快照:默认是正在浏览的社区;处理函数可改 view.guildId(建 / 加入社区后切过去);已不是成员(退出、被删)则换本人默认社区
+  const back = view.guildId && isMemberOf(view.guildId, user.id) ? view.guildId : pickGuild(userById(user.id));
+  reply(res, 200, snapshot(user.id, guildData(back)));
 }
 
 const server = createServer((req, res) => {

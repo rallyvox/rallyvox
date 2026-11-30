@@ -205,6 +205,22 @@ export const zh = {
   'log.description': '简介:{value}',
   'log.roleChange': '{from} → {to}',
   'log.scopedRole': '{role}({room})',
+  // 单服多社区(任务 39a)
+  'err.notGuildMember': '你还不是这个社区的成员。',
+  'err.guildMissing': '社区不存在或已解散。',
+  'err.dmStranger': '只能给同在一个社区的人发私聊。',
+  'err.resetPasswordCross': '对方还加入了其他社区(或是站长),只有站长能重置其密码。',
+  'err.botCrossGuild': '该成员还加入了其他社区(或是站长),外部接口不能为其签发登录链接。',
+  'err.createGuildDenied': '你没有创建社区的权限。',
+  'err.guildLimit': '你创建的社区已达上限({max} 个)。',
+  'err.guildJoinDenied': '邀请无效,或该社区不允许凭频道号加入。',
+  'err.ownerCannotLeave': '频道所有者不能直接退出社区,请先转让或解散。',
+  'err.lastGuild': '不能解散服务器上的最后一个社区。',
+  'err.deleteGuild': '只有该社区的频道所有者或站长能解散社区。',
+  'notice.noGuild': '你已不在任何社区中。',
+  'notice.removedFromGuild': '你已被 {name} 移出「{guild}」。',
+  'notice.guildDeleted': '「{guild}」已被解散。',
+  'log.createGuild': '创建社区',
 };
 
 export const en = {
@@ -414,4 +430,20 @@ export const en = {
   'log.description': 'Description: {value}',
   'log.roleChange': '{from} → {to}',
   'log.scopedRole': '{role} ({room})',
+  // Multiple communities per server (task 39a)
+  'err.notGuildMember': 'You are not a member of this community.',
+  'err.guildMissing': 'This community does not exist or has been deleted.',
+  'err.dmStranger': 'You can only message people who share a community with you.',
+  'err.resetPasswordCross': 'This member also belongs to other communities (or is the site admin). Only the site admin can reset their password.',
+  'err.botCrossGuild': 'This member also belongs to other communities (or is the site admin). The API cannot issue a sign-in link for them.',
+  'err.createGuildDenied': 'You are not allowed to create communities.',
+  'err.guildLimit': 'You have reached the limit of {max} communities.',
+  'err.guildJoinDenied': 'The invite is invalid, or this community does not allow joining by number.',
+  'err.ownerCannotLeave': 'The owner cannot leave the community. Transfer ownership or delete it instead.',
+  'err.lastGuild': 'The last community on the server cannot be deleted.',
+  'err.deleteGuild': 'Only the owner of this community or the site admin can delete it.',
+  'notice.noGuild': 'You are no longer in any community.',
+  'notice.removedFromGuild': '{name} removed you from {guild}.',
+  'notice.guildDeleted': '{guild} has been deleted.',
+  'log.createGuild': 'created the community',
 };

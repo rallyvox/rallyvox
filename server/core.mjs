@@ -1,7 +1,7 @@
 // 核心:配置与存储、在线态与推送、HTTP / 安全通用工具(各领域模块只依赖本文件、sfu.mjs 与 public/model.js)
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { openStore } from '../store.mjs';
+import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
@@ -47,39 +47,173 @@ const defaultName = (process.env.GUILD_NAME || t('zh-CN', 'guild.defaultName')).
 export const store = openStore(dataDir);
 if (store.migrateJson(legacyFile)) console.log('已将 guild.json 迁移到 SQLite(原文件改名为 guild.json.migrated)');
 store.migrateTerms();
+if (store.migrateGuilds()) console.log('已迁移为单服多社区结构(原社区成为默认社区 default)');
 const loaded = store.load();
-export let data = { ...loaded, rooms: loaded.rooms.length ? loaded.rooms : initialRooms };
+export let data = { ...loaded };
 const legacyRoles = { admin: 'ma', commander: 'ma' };
 export const sessionDay = 86_400_000;
 const migratedAt = Date.now();
-data.members = data.members.map(item => ({
-  ...item, role: legacyRoles[item.role] || (Object.hasOwn(roles, item.role) ? item.role : 'member'),
-  sessions: (item.sessions || []).map(session => session.expiresAt != null ? session : {
+data.users = data.users.map(item => ({
+  ...item, sessions: (item.sessions || []).map(session => session.expiresAt != null ? session : {
     hash: typeof session === 'string' ? session : session.hash, createdAt: migratedAt, expiresAt: migratedAt + 30 * sessionDay,
   }),
 }));
-data.invites ??= [];
-data.logs ??= [];
+data.memberships = data.memberships.map(item => ({ ...item, role: legacyRoles[item.role] || (Object.hasOwn(roles, item.role) ? item.role : 'member') }));
+// 全服设置:ALLOW_USER_CREATE_GUILD=1 把「普通用户可创建社区」的默认值设为开
+data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, ...data.system };
+// 全新空库:建默认社区与初始频道
+if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
+if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
 data.rooms = data.rooms.map(({ group, ...room }) => ({ mode: 'free', ...room, minRole: Object.hasOwn(roles, room.minRole) ? room.minRole : legacyRoles[room.minRole] }));
-let nextNum = Math.max(1000, ...data.rooms.map(room => room.num || 0));
-data.rooms = data.rooms.map(room => (room.num ? room : { ...room, num: ++nextNum }));
-data.settings = data.settings.number ? data.settings : { ...data.settings, number: 10_000_000 + randomInt(90_000_000) };
+// 频道数字号按社区各自编号
+{
+  const nextNum = new Map();
+  for (const room of data.rooms) nextNum.set(room.guildId, Math.max(nextNum.get(room.guildId) || 1000, room.num || 0));
+  data.rooms = data.rooms.map(room => {
+    if (room.num) return room;
+    nextNum.set(room.guildId, nextNum.get(room.guildId) + 1);
+    return { ...room, num: nextNum.get(room.guildId) };
+  });
+}
+export const uniqueGuildNumber = () => {
+  let number;
+  do number = 10_000_000 + randomInt(90_000_000); while (data.guilds.some(guild => guild.number === number));
+  return number;
+};
+data.guilds = data.guilds.map(guild => (guild.number ? guild : { ...guild, number: uniqueGuildNumber() }));
 store.save(loaded, data, store.dropUnusedFiles);
-export const receptionRoom = () => data.rooms.find(room => room.id === data.settings.reception) || data.rooms[0];
-// 公会资料:未登录也可见(登录窗口用)
-export const guildView = () => ({ name: data.settings.name || defaultName, term: termFor('zh-CN', data.settings), termEn: termFor('en', data.settings), number: data.settings.number, intro: data.settings.intro || '', accent: data.settings.accent || '', logo: data.settings.logo || null, banner: data.settings.banner || null, reception: receptionRoom().id, guestsReceptionOnly: Boolean(data.settings.guestsReceptionOnly), lang: guildLang(), timeZone: guildZone(), eveLogin: Boolean(eveConfig().enabled && eveConfig().clientId) });
+// 以下按社区取值的函数都接收「社区视图」g(见下方 guildData()),g.settings 即该社区文档
+export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
+// 社区资料:未登录也可见(登录窗口用)
+export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId) });
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
 const eveDefaults = { enabled: false, clientId: '', clientSecret: '', authority: 'builtin', scopeMode: 'corp', primary: null, allowSameAlliance: false, sameAllianceRole: 'vip',
   primaryAllianceId: null, primaryAllianceName: '', rules: [], unmatched: 'deny', onLeave: 'guest', syncNickname: true, protectAdmins: true };
-export const eveConfig = () => ({ ...eveDefaults, ...data.settings.plugins?.eve });
+export const eveConfig = g => ({ ...eveDefaults, ...g.settings.plugins?.eve });
 // 社区默认语言与时区:用于作战通知外推与测试消息
-export const guildLang = () => data.settings.lang || 'zh-CN';
-export const guildZone = () => data.settings.timeZone || process.env.TZ || 'Asia/Shanghai';
-export const termParams = (settings = data.settings) => ({ term: { 'zh-CN': termFor('zh-CN', settings), en: termFor('en', settings) } });
+export const guildLang = g => g.settings.lang || 'zh-CN';
+export const guildZone = g => g.settings.timeZone || process.env.TZ || 'Asia/Shanghai';
+export const termParams = (settings = guildData(defaultGuildId()).settings) => ({ term: { 'zh-CN': termFor('zh-CN', settings), en: termFor('en', settings) } });
 
 export function persist(next, write) {
   store.save(data, next, write);
   data = next;
+}
+
+// ===== 社区视图:把全局数据按社区切片 =====
+// 成员 = 全局账号 + 本社区的成员关系,id 仍是账号 id;reads 合并了本社区的频道已读与本人的私聊已读。
+// 切片按数据源引用缓存:数据没变,同一个社区拿到的列表与成员对象引用不变(存储层按引用比较、推送按引用缓存序列化)
+export const defaultGuildId = () => (data.guilds.some(guild => guild.id === data.system.defaultGuildId) ? data.system.defaultGuildId : data.guilds[0]?.id);
+export const allowUserCreateGuild = () => process.env.ALLOW_USER_CREATE_GUILD === '1' || data.system.allowUserCreateGuild === true;
+const mergedMembers = new WeakMap();
+function mergeMember(user, membership) {
+  const hit = mergedMembers.get(membership);
+  if (hit?.user === user) return hit.member;
+  const { id, userId, read, ...rest } = membership;
+  const { dmRead, ...account } = user;
+  const member = { ...account, ...rest, reads: { ...dmRead, ...read } };
+  mergedMembers.set(membership, { user, member });
+  return member;
+}
+// 写回时按字段归属拆开:成员关系字段与频道已读归 membership,其余归全局账号,私聊已读(dm: 开头)归账号的 dmRead
+function splitMember(member, guildId) {
+  const user = {};
+  const membership = { id: `${guildId}:${member.id}`, guildId, userId: member.id };
+  for (const [key, value] of Object.entries(member)) {
+    if (key === 'reads' || key === 'guildId' || value === undefined) continue;
+    if (membershipKeys.includes(key)) membership[key] = value;
+    else user[key] = value;
+  }
+  const reads = Object.entries(member.reads || {});
+  const read = Object.fromEntries(reads.filter(([key]) => !key.startsWith('dm:')));
+  const dmRead = Object.fromEntries(reads.filter(([key]) => key.startsWith('dm:')));
+  if (Object.keys(read).length) membership.read = read;
+  if (Object.keys(dmRead).length) user.dmRead = dmRead;
+  return { user, membership };
+}
+// 内容没变就沿用旧引用,免得没改的账号 / 成员关系也写库、也让别的社区的切片失效
+const same = (before, after) => before && JSON.stringify(before) === JSON.stringify(after) ? before : after;
+
+const views = new Map();
+const scopedLists = ['rooms', 'bans', 'invites', 'logs', 'alerts'];
+export function guildData(guildId) {
+  const guild = data.guilds.find(item => item.id === guildId);
+  if (!guild) return null;
+  let cache = views.get(guildId);
+  if (!cache) views.set(guildId, cache = {});
+  if (cache.data === data) return cache.view;
+  // deps 里任一引用变了才重算
+  const pick = (key, deps, make) => {
+    if (!cache[key] || deps.some((dep, index) => dep !== cache[key].deps[index])) cache[key] = { deps, value: make() };
+    return cache[key].value;
+  };
+  const view = { id: guildId, guild, settings: guild };
+  for (const key of scopedLists) view[key] = pick(key, [data[key]], () => data[key].filter(item => item.guildId === guildId));
+  view.members = pick('members', [data.users, data.memberships], () => {
+    const users = new Map(data.users.map(user => [user.id, user]));
+    return data.memberships.filter(item => item.guildId === guildId && users.has(item.userId)).map(item => mergeMember(users.get(item.userId), item));
+  });
+  view.messages = pick('messages', [data.messages, view.rooms], () => {
+    const ids = new Set(view.rooms.map(room => room.id));
+    return data.messages.filter(item => ids.has(item.room));
+  });
+  cache.data = data;
+  cache.view = view;
+  return view;
+}
+
+// 把对社区视图的修改写回全局数据(modules 照旧 { ...g, members: … } 拼出下一份,再交给这里);新条目补 guildId
+export function persistGuild(view, next, write) {
+  const id = view.id;
+  const stamp = item => (item.guildId === id ? item : { ...item, guildId: id });
+  const merged = { ...data };
+  // 只合并 next 里带着的部分(缺了的键视为没改,防止误把整份社区数据清空)
+  for (const key of scopedLists) if (next[key] && next[key] !== view[key]) merged[key] = [...data[key].filter(item => item.guildId !== id), ...next[key].map(stamp)];
+  if (next.messages && next.messages !== view.messages) {
+    const ids = new Set([...view.rooms, ...(next.rooms || [])].map(room => room.id));
+    merged.messages = [...data.messages.filter(item => !ids.has(item.room)), ...next.messages].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+  if (next.settings && next.settings !== view.settings) merged.guilds = data.guilds.map(item => (item.id === id ? { ...next.settings, id } : item));
+  if (next.members && next.members !== view.members) {
+    const before = new Map(view.members.map(member => [member.id, member]));
+    const users = new Map(data.users.map(user => [user.id, user]));
+    const memberships = new Map(data.memberships.map(item => [item.id, item]));
+    for (const member of next.members) {
+      const old = before.get(member.id);
+      before.delete(member.id);
+      if (old === member) continue;
+      const split = splitMember(member, id);
+      users.set(split.user.id, same(users.get(split.user.id), split.user));
+      memberships.set(split.membership.id, same(memberships.get(split.membership.id), split.membership));
+    }
+    // 从本社区移除的人只删成员关系,全局账号保留
+    for (const userId of before.keys()) memberships.delete(`${id}:${userId}`);
+    merged.users = [...users.values()];
+    merged.memberships = [...memberships.values()];
+  }
+  persist(merged, write);
+}
+// 只改全局账号字段(昵称、头像、会话…)
+export function persistUser(id, change, write) {
+  persist({ ...data, users: data.users.map(user => (user.id === id ? { ...user, ...change } : user)) }, write);
+}
+export const userById = id => data.users.find(user => user.id === id);
+// 本人加入的社区 id(按加入先后)
+export const guildIdsOf = userId => data.memberships.filter(item => item.userId === userId).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)).map(item => item.guildId);
+export const isMemberOf = (guildId, userId) => data.memberships.some(item => item.guildId === guildId && item.userId === userId);
+// 本人在某社区的成员视图(不是成员时为 undefined)
+export const memberIn = (guildId, userId) => guildData(guildId)?.members.find(item => item.id === userId);
+// 请求指定的社区:请求头 X-Guild-Id、查询参数 ?guild=、请求体 guild(社区管理接口);没指定为空串
+export function requestGuild(req, searchParams, input) {
+  const id = req.headers['x-guild-id'] || searchParams?.get('guild') || (typeof input?.guild === 'string' ? input.guild : '');
+  return typeof id === 'string' ? id.slice(0, 64) : '';
+}
+// 没指定社区时默认浏览哪个:最近浏览的 → 默认社区(若已加入)→ 最早加入的 → 默认社区(访客)
+export function pickGuild(user) {
+  const mine = user ? guildIdsOf(user.id) : [];
+  if (mine.includes(user?.lastGuildId)) return user.lastGuildId;
+  if (mine.includes(defaultGuildId())) return defaultGuildId();
+  return mine[0] || defaultGuildId();
 }
 
 // 最近的运行错误:只在内存里留 30 条,给诊断接口;报错里的文件路径一律抹掉
@@ -157,6 +291,8 @@ function dequeue(memberId) {
 }
 
 // 离开语音:清除在线位置与麦序,断开转发连接(切换频道 staying=true 时保留连接)
+// 进入某频道的语音(在线位置记下频道所属社区)
+export const placeIn = (id, room) => presence.set(id, { guildId: room.guildId, room: room.id, talking: null });
 export function leaveRoom(memberId, staying = false) {
   presence.delete(memberId);
   dequeue(memberId);
@@ -203,7 +339,7 @@ export const roomView = room => {
   const queue = queues.get(room.id);
   // 频道级监听只在转发模式下生效:没开转发服务时不下发(配置留在库里),免得直连模式下经已有的连接悄悄听到、界面上又没有标识
   // guestTalk:游客只能在接待频道发言,这里按当前的接待频道标出来(model.js 的 guestCanTalk / canSpeakIn 据此判断,前后端同一套)
-  return { ...room, queue: queue ? { list: queue.list, locked: queue.locked, noGrab: queue.noGrab, endsAt: queue.endsAt, remaining: queue.remaining } : { list: [] }, ...(!sfuBin && { listenFrom: undefined }), ...(room.id === receptionRoom().id && { guestTalk: true }) };
+  return { ...room, queue: queue ? { list: queue.list, locked: queue.locked, noGrab: queue.noGrab, endsAt: queue.endsAt, remaining: queue.remaining } : { list: [] }, ...(!sfuBin && { listenFrom: undefined }), ...(room.id === receptionRoom(guildData(room.guildId))?.id && { guestTalk: true }) };
 };
 export const cookieName = 'echo_session';
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -220,24 +356,26 @@ export function deviceOf(req, res) {
   }
   return digest(raw);
 }
-// 昵称或任一设备命中黑名单即拒绝
-// 空设备(EVE 回调未带设备 Cookie)不参与设备匹配
-export const banned = (name, device) => data.bans.some(ban => ban.name.toLowerCase() === name.toLowerCase() || (device && ban.devices.includes(device)));
+// 账号、昵称或任一设备命中该社区的黑名单即拒绝(黑名单按社区隔离,只挡进入 / 重新加入该社区)
+// 账号是全局的:同一账号改了昵称、换了设备也挡得住;devices 是该账号用过的全部设备。空设备(EVE 回调未带设备 Cookie)不参与设备匹配
+export const banned = (g, name, device, userId, devices) => g.bans.some(ban => (userId && ban.userId === userId) || (name && ban.name.toLowerCase() === name.toLowerCase())
+  || (device && ban.devices.includes(device)) || Boolean(devices?.some(item => ban.devices.includes(item))));
 
 export function sessionKey(req) {
   const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`));
   return cookie && digest(cookie.slice(cookieName.length + 1));
 }
 
+// 按会话找全局账号(不含任何社区的身份)
 export function who(key) {
   if (!key) return;
-  const account = data.members.find(item => item.sessions.some(session => session.hash === key));
+  const account = data.users.find(item => item.sessions?.some(session => session.hash === key));
   if (!account) return;
   const now = Date.now();
   const sessions = account.sessions.filter(session => session.expiresAt > now);
   if (sessions.length === account.sessions.length) return account;
   const next = { ...account, sessions };
-  persist({ ...data, members: data.members.map(item => item === account ? next : item) });
+  persist({ ...data, users: data.users.map(item => item === account ? next : item) });
   closeRevokedStreams(next);
   return sessions.some(session => session.hash === key) ? next : undefined;
 }
@@ -262,65 +400,102 @@ export function closeRevokedStreams(account, payload) {
 export function publicMember(member) {
   // 只公开主角色的展示字段(平台、角色名、军团缩写),不含小号与各类 ID
   const main = (member.identities || []).find(item => item.main);
+  // 语音位置只出现在所在社区的成员视图里;人在别的社区语音中时,这里按不在语音显示
+  const spot = presence.get(member.id);
+  const here = spot && spot.guildId === member.guildId ? spot : null;
   return {
     gameIdentity: main ? { provider: main.provider, name: main.name, ticker: main.corpTicker || '' } : null,
     id: member.id, name: member.name, role: member.role, scope: member.scope ?? null, muted: Boolean(member.muted), online: streams.has(member.id),
     mutedIn: member.mutedIn || [],
-    room: presence.get(member.id)?.room ?? null, talking: presence.get(member.id)?.talking ?? null, priority: Boolean(presence.get(member.id)?.priority),
+    room: here?.room ?? null, talking: here?.talking ?? null, priority: Boolean(here?.priority),
     // 正在旁听的频道:公开给所有人(被旁听的频道里看得到是谁在听)
-    listening: presence.get(member.id)?.listening || [],
+    listening: here?.listening || [],
     avatar: member.avatar ?? null, bio: member.bio || '', tags: member.tags || [], nameColor: member.nameColor || '',
     voiceSeconds: Math.floor((member.voiceSeconds || 0) / 3600) * 3600, level: levelOf(member.voiceSeconds), active: weekSeconds(member) >= activeSeconds, joinedAt: member.joinedAt ?? null,
   };
 }
 
-function sharedView() {
-  const guild = guildView();
-  return { label: guild.name, guild, rooms: data.rooms.map(roomView), members: data.members.map(publicMember), iceRelayOnly, sfu: sfuBin ? sfuSlots : 0 };
+function sharedView(g) {
+  const guild = guildView(g);
+  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly, sfu: sfuBin ? sfuSlots : 0 };
 }
-// 推送用:共享视图 + 按 id 查表(不下发),一次推送内所有连接共用
-function sharedLookup() {
-  const shared = sharedView();
-  return { shared, publicById: new Map(shared.members.map(item => [item.id, item])), ownById: new Map(data.members.map(item => [item.id, item])) };
+// 推送用:某社区的共享视图 + 按 id 查表(不下发),一次推送内浏览同一社区的连接共用
+export function sharedLookup(g) {
+  const shared = sharedView(g);
+  return { g, shared, publicById: new Map(shared.members.map(item => [item.id, item])), ownById: new Map(g.members.map(item => [item.id, item])) };
 }
 
 const banViews = new WeakMap();
 function banView(ban) {
   if (!banViews.has(ban)) {
-    const { devices, ...view } = ban;
+    const { devices, userId, ...view } = ban;
     banViews.set(ban, view);
   }
   return banViews.get(ban);
 }
 
-// skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
-export function snapshot(id, { shared, publicById, ownById } = sharedLookup(), skip = {}) {
-  if (!id) return { label: shared.label, guild: shared.guild, member: null };
+// 已加入社区的摘要(侧栏社区图标用):未读只按内存窗口里每频道最近 50 条估算
+export function guildSummaries(userId) {
+  const spot = presence.get(userId);
+  return guildIdsOf(userId).map(guildId => {
+    const g = guildData(guildId);
+    const self = g.members.find(item => item.id === userId);
+    const guild = guildView(g);
+    const visible = new Set(g.rooms.filter(room => canEnter(self, room, guild)).map(room => room.id));
+    let unread = 0;
+    let mention = false;
+    for (const item of g.messages) {
+      if (!visible.has(item.room) || item.author === userId || item.at <= (self.reads?.[item.room] || 0)) continue;
+      unread++;
+      if (item.everyone || item.mentions?.includes(userId)) mention = true;
+    }
+    return { id: guildId, number: guild.number, name: guild.name, accent: guild.accent, logo: guild.logo, role: self.role, unread, mention, inVoice: spot?.guildId === guildId };
+  });
+}
+// 本人当前语音所在(可能不是正在浏览的社区)
+export function voiceOf(userId) {
+  const spot = presence.get(userId);
+  const g = spot && guildData(spot.guildId);
+  const room = g?.rooms.find(item => item.id === spot.room);
+  // 说话 / 优先发言 / 旁听态一并给出:跨社区浏览时成员列表里没有本人的语音位置,底部语音条靠这里显示
+  return room ? { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [] } : null;
+}
+// 全局账号的本人视图:未登录为 null;外部身份(含小号)只给本人
+const accountView = user => user && { id: user.id, username: user.username || null, name: user.name, avatar: user.avatar ?? null, bio: user.bio || '', tags: user.tags || [], nameColor: user.nameColor || '',
+  superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [] };
+export const canCreateGuild = user => Boolean(user && (user.superAdmin || allowUserCreateGuild()));
+
+// 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
+export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
+  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null };
+  const user = userById(id);
   const self = publicById.get(id);
+  const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
+  // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
+  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly, sfu: shared.sfu, ...personal };
   const visibleRooms = skip.messages || new Set(shared.rooms.filter(room => canEnter(self, room, shared.guild)).map(room => room.id));
-  const messages = skip.messages ? undefined : data.messages.filter(item => visibleRooms.has(item.room));
-  // 黑名单只给 MA 及以上看,不下发设备指纹
-  const bans = isGlobal(self?.role) && !skip.bans ? data.bans.map(banView) : undefined;
+  const messages = skip.messages ? undefined : g.messages.filter(item => visibleRooms.has(item.room));
+  // 黑名单只给 MA 及以上看,不下发设备指纹与账号 id
+  const bans = isGlobal(self?.role) && !skip.bans ? g.bans.map(banView) : undefined;
   const own = ownById.get(id);
-  // 外部身份(含小号)只给本人;插件配置只给 MA+,密钥只告知是否已设置
-  const account = own && { username: own.username || null, hasPassword: Boolean(own.passwordHash), identities: own.identities || [] };
-  const plugins = isGlobal(self?.role) ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig()) } : undefined;
-  const invites = isGlobal(self?.role) && !skip.invites ? data.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())) : undefined;
-  const logs = isGlobal(self?.role) && !skip.logs ? data.logs.slice(-100) : undefined;
+  // 插件配置只给 MA+,密钥只告知是否已设置
+  const plugins = isGlobal(self?.role) ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig(g)) } : undefined;
+  const invites = isGlobal(self?.role) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())) : undefined;
+  const logs = isGlobal(self?.role) && !skip.logs ? g.logs.slice(-100) : undefined;
   // 已读位置只发给本人
   const reads = own?.reads || {};
   // 作战通知:目标、发布者与 MA+ 可见最近 24 小时的;外部推送地址只给 MA+
-  const alerts = skip.alerts ? undefined : data.alerts.filter(alert => alertVisible(alert, self) && Date.now() - alert.at < 86_400_000).map(alert => alertView(alert, self));
-  const webhooks = isGlobal(self?.role) ? (data.settings.webhooks || []).map(webhookView) : undefined;
+  const alerts = skip.alerts ? undefined : g.alerts.filter(alert => alertVisible(alert, self) && Date.now() - alert.at < 86_400_000).map(alert => alertView(alert, self));
+  const webhooks = isGlobal(self?.role) ? (g.settings.webhooks || []).map(webhookView) : undefined;
   // 外部接口令牌只给 MA+,不下发哈希
-  const botTokens = isGlobal(self?.role) ? (data.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
-  return { ...shared, member: self, account, reads, webhooks, plugins, botTokens, messages, alerts, invites, bans, logs, iceServers: iceFor(id), now: Date.now() };
+  const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
+  return { ...shared, member: self, reads, webhooks, plugins, botTokens, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
 }
 
 export const sharedLists = ['members', 'rooms'];
-export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs'];
+export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
 export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu'];
-export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens'];
+export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();
 function cachedJson(item) {
@@ -350,27 +525,30 @@ export function tell(id, name, payload) {
 
 function enforceTalking() {
   for (const [id, spot] of presence) {
+    // 按本人语音所在社区的身份校验
+    const g = guildData(spot.guildId);
+    const member = g?.members.find(item => item.id === id);
     // 个人旁听随权限一起收回:频道被删,或不再满足 canPersonalListen(被降级、换了管辖频道);换频道、离开语音、掉线时在线位置整个重建,自然清零
     if (spot.listening?.length) {
-      const listener = data.members.find(item => item.id === id);
-      const kept = spot.listening.filter(target => canPersonalListen(listener && { ...listener, room: spot.room }, data.rooms.find(item => item.id === target), guildView()));
+      const kept = spot.listening.filter(target => canPersonalListen(member && { ...member, room: spot.room }, g?.rooms.find(item => item.id === target), g && guildView(g)));
       if (kept.length !== spot.listening.length) spot.listening = kept;
     }
     if (spot.talking !== 'current' && !spot.priority) continue;
-    const member = data.members.find(item => item.id === id);
-    const room = data.rooms.find(item => item.id === spot.room);
+    const room = g?.rooms.find(item => item.id === spot.room);
     // 优先发言随管理权一起收回(被降级、换了管辖频道);换频道、离开语音、掉线时在线位置整个重建,自然清零
     if (spot.priority && !canPriority(member, room)) spot.priority = false;
     if (spot.talking === 'current' && (!member || !room || !canSpeakIn(member, roomView(room)))) spot.talking = null;
   }
 }
 
-// OBS 叠加页:只读,按叠加密钥推送该成员所在频道的人员
+// OBS 叠加页:只读,按叠加密钥推送该成员当前语音所在频道(按其语音所在社区)的人员
 export const overlays = new Map();
 export function overlayState(id) {
-  const room = data.rooms.find(item => item.id === presence.get(id)?.room);
+  const spot = presence.get(id);
+  const g = spot && guildData(spot.guildId);
+  const room = g?.rooms.find(item => item.id === spot.room);
   if (!room) return { room: null, members: [] };
-  const members = data.members.filter(item => presence.get(item.id)?.room === room.id)
+  const members = g.members.filter(item => presence.get(item.id)?.room === room.id)
     .map(item => ({ name: item.name, role: item.role, muted: Boolean(item.muted), talking: presence.get(item.id).talking, priority: Boolean(presence.get(item.id).priority), gameIdentity: publicMember(item).gameIdentity }));
   return { room: room.name, members };
 }
@@ -396,7 +574,8 @@ function countVoiceTime() {
   let visible = false;
   persist({
     ...data,
-    members: data.members.map(item => {
+    // 在线时长记在全局账号上(等级、活跃跨社区通用)
+    users: data.users.map(item => {
       if (!presence.get(item.id)?.room) return item;
       const days = Object.fromEntries(Object.entries(item.voiceDays || {}).filter(([day]) => keep.has(day)));
       days[today] = (days[today] || 0) + 60;
@@ -452,28 +631,59 @@ export function flushNotify() {
 
 // 各个人列表依赖的数据源:引用(及本人身份、整点)都没变,就复用上次的指纹,跳过过滤、建表与比对。
 // 存储层是不可变更新,数据没变则引用不变;作战通知与邀请按时间过期,所以带上整点
-export function listSources(self) {
-  const who = `${self.role}|${self.scope ?? ''}`;
+export function listSources(self, g, userId) {
+  const who = `${self?.role}|${self?.scope ?? ''}`;
   const hour = Math.floor(Date.now() / 3_600_000);
-  return { messages: [data.messages, data.rooms, data.settings, who], alerts: [data.alerts, who, hour], invites: [data.invites, who, hour], bans: [data.bans, who], logs: [data.logs, who] };
+  return { messages: [g.messages, g.rooms, g.settings, who], alerts: [g.alerts, who, hour], invites: [g.invites, who, hour], bans: [g.bans, who], logs: [g.logs, who],
+    // 社区摘要:任一社区的消息、成员关系(已读、身份)、社区资料、频道,或本人语音所在社区变了才重算
+    guilds: [data.messages, data.memberships, data.guilds, data.rooms, presence.get(userId)?.guildId ?? ''] };
 }
 const sameSource = (before, after) => Boolean(before) && before.every((item, index) => item === after[index]);
+
+// 连接改看另一个社区:发整份快照并重置已发送指纹(建连、POST /api/guilds/view、被移出当前社区时用)
+export function openView(stream, id, guildId) {
+  const g = guildData(guildId);
+  stream.guildId = guildId;
+  const state = snapshot(id, g);
+  event(stream, 'state', state);
+  sent.set(stream, { ...fingerprint(state, [...sharedFields, ...personalFields], [...sharedLists, ...personalLists]), sources: listSources(state.member, g, id) });
+}
+// 连接正在看的社区已不是本人的了(被踢、退出、社区被删):改看另一个已加入的社区;一个都不剩就按被踢出处理并断开
+function rehome(stream, id, connections) {
+  const user = userById(id);
+  if (user && guildIdsOf(id).length) return openView(stream, id, pickGuild(user));
+  event(stream, 'kicked', notice('notice.noGuild'));
+  connections.delete(stream);
+  stream.end();
+}
 
 function notifyNow() {
   for (const [id, connections] of overlays) {
     const state = overlayState(id);
     for (const stream of connections) event(stream, 'overlay', state);
   }
-  const lookup = sharedLookup();
-  const common = fingerprint(lookup.shared, sharedFields, sharedLists);
-  // 共享列表(成员、频道):上次推送后各连接手里是同一份指纹,差异按「上次的指纹」只算一次
-  const sharedDiffs = new Map(sharedLists.map(key => [key, new Map()]));
+  // 按社区分组:浏览同一社区的连接共用共享视图与「上次的指纹 → 差异」缓存;只推本连接正在看的社区,别的社区的变化只体现在 guilds 摘要里
+  const groups = new Map();
+  const groupOf = guildId => {
+    if (!groups.has(guildId)) {
+      const g = guildData(guildId);
+      const lookup = g && sharedLookup(g);
+      groups.set(guildId, g && { g, lookup, common: fingerprint(lookup.shared, sharedFields, sharedLists), sharedDiffs: new Map(sharedLists.map(key => [key, new Map()])) });
+    }
+    return groups.get(guildId);
+  };
   for (const [id, connections] of streams) {
-    const sources = listSources(lookup.publicById.get(id));
-    for (const stream of connections) {
+    for (const stream of [...connections]) {
+      const group = groupOf(stream.guildId);
+      if (!group?.lookup.publicById.has(id)) {
+        rehome(stream, id, connections);
+        continue;
+      }
+      const { g, lookup, common, sharedDiffs } = group;
+      const sources = listSources(lookup.publicById.get(id), g, id);
       const previous = sent.get(stream);
       const skip = Object.fromEntries(personalLists.map(key => [key, sameSource(previous.sources?.[key], sources[key])]));
-      const state = snapshot(id, lookup, skip);
+      const state = snapshot(id, g, lookup, skip);
       const current = { ...common, ...fingerprint(state, personalFields, personalLists.filter(key => !skip[key])), sources };
       for (const key of personalLists) if (skip[key]) current[key] = previous[key];
       const set = {};
@@ -555,44 +765,53 @@ export function alertView(alert, self) {
 // 下发给 MA+ 的外推地址:只给主机名与末 4 位,完整地址含密钥不出服务器
 export const webhookView = ({ id, type, url, lastAt, lastError }) => ({ id, type, host: new URL(url).host, tail: url.slice(-4), lastAt, lastError });
 
-// 权限变更后的定向检查:这些成员若已无权留在当前频道,移回接待频道(进不去则移出语音)。
+// 权限变更后的定向检查:这些成员(仅限此刻语音在社区 g 里的)若已无权留在当前频道,移回接待频道(进不去则移出语音)。
 // 只查本次变更涉及的人,不全量扫描,以免踢掉管理员特意调进受限频道的成员
-export function evictUnwelcome(ids) {
-  const guild = guildView();
-  const reception = receptionRoom();
+export function evictUnwelcome(view, ids) {
+  // 按写库之后的最新数据判断(调用方手里的 g 可能是改之前的视图)
+  const g = guildData(view.id);
+  const guild = guildView(g);
+  const reception = receptionRoom(g);
   for (const id of ids) {
     const spot = presence.get(id);
-    const member = spot && data.members.find(item => item.id === id);
-    const room = member && data.rooms.find(item => item.id === spot.room);
+    if (spot?.guildId !== g.id) continue;
+    const member = g.members.find(item => item.id === id);
+    const room = member && g.rooms.find(item => item.id === spot.room);
     if (!room || canEnter(member, room, guild)) continue;
     const back = room.id !== reception.id && canEnter(member, reception, guild);
     leaveRoom(id, back);
-    if (back) presence.set(id, { room: reception.id, talking: null });
+    if (back) placeIn(id, reception);
     tell(id, 'notice', notice('notice.accessRevoked', { room: room.name }));
   }
 }
 
-// 降为游客:清说话态;接待频道限制开启时移回接待频道
-export function demoteGuest(id) {
+// 降为游客:清说话态;接待频道限制开启时移回接待频道(只管语音在社区 g 里的情况)
+export function demoteGuest(view, id) {
+  const g = guildData(view.id);
   const active = presence.get(id);
-  if (!active) return;
+  if (active?.guildId !== g.id) return;
   active.talking = null;
-  const reception = receptionRoom();
-  if (data.settings.guestsReceptionOnly && active.room !== reception.id) {
+  const reception = receptionRoom(g);
+  if (g.settings.guestsReceptionOnly && active.room !== reception.id) {
     leaveRoom(id, true);
-    presence.set(id, { room: reception.id, talking: null });
+    placeIn(id, reception);
   }
 }
 
-export function kickMember(member, actor, code = 'log.eveKick') {
-  persist(withLog({ ...data, members: data.members.filter(item => item.id !== member.id) }, actor, code, member, '', termParams()), next => store.dropUnusedFiles(next, [member.avatar]));
-  finishKick(member, actor);
+// 移出社区:只删本社区的成员关系,全局账号保留(在别的社区照常使用)
+export function kickMember(g, member, actor, code = 'log.eveKick') {
+  persistGuild(g, withLog({ ...g, members: g.members.filter(item => item.id !== member.id) }, actor, code, member, '', termParams(g.settings)));
+  finishKick(g, member, actor);
 }
-// 已从成员列表移除后的善后:下线、清禁入记录、通知并断开连接
-export function finishKick(member, actor) {
-  leaveRoom(member.id);
-  roomBans.delete(member.id);
-  const payload = notice('notice.kickedGuild', { name: actor.name, ...termParams() });
+// 已从社区 g 移除后的善后:离开该社区的语音、清该社区的禁入记录;
+// 还有别的社区就只提示(正在看 g 的连接随后的推送里改看别的社区),一个都不剩则按原来的「被踢出」断开
+export function finishKick(g, member, actor, payload = notice('notice.kickedGuild', { name: actor.name, ...termParams(g.settings) })) {
+  if (presence.get(member.id)?.guildId === g.id) leaveRoom(member.id);
+  if (g.rooms.some(room => room.id === roomBans.get(member.id)?.room)) roomBans.delete(member.id);
+  if (guildIdsOf(member.id).length) {
+    tell(member.id, 'notice', notice('notice.removedFromGuild', { name: actor.name, guild: guildView(g).name }));
+    return;
+  }
   tell(member.id, 'notice', payload);
   tell(member.id, 'kicked', payload);
   for (const stream of [...(streams.get(member.id) || []), ...(overlays.get(member.id) || [])]) stream.end();

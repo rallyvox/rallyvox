@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canEnter, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { data, event, guildView, imageType, limitMember, notify, persist, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { data, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -15,7 +15,7 @@ const typingAttempts = registerLimiter(new Map(), 10_000);
 
 // 聊天消息的图片与回复;回复只能引用同一频道 / 同一私聊的消息,并保存发送时的快照
 const reactions = ['👍', '❤️', '😂', '😮', '😢', '🔥', '✅', '❌'];
-function messageExtras(actor, input, room) {
+function messageExtras(actor, input, room, g) {
   const extras = {};
   if (input.image) {
     const image = text(input.image, 64);
@@ -23,19 +23,19 @@ function messageExtras(actor, input, room) {
     extras.image = image;
   }
   if (input.replyTo) {
-    const target = data.messages.find(item => item.id === input.replyTo) || store.getMessage(text(input.replyTo, 64));
+    const target = g?.messages.find(item => item.id === input.replyTo) || store.getMessage(text(input.replyTo, 64));
     if (!target || target.room !== room) reject(400, 'err.replyMissing');
-    const authorName = data.members.find(item => item.id === target.author)?.name || target.authorName;
+    const authorName = data.users.find(item => item.id === target.author)?.name || target.authorName;
     extras.reply = { id: target.id, author: target.author, ...(authorName && { authorName }), text: [...target.text].slice(0, 80).join(''), ...(target.image && { image: true }) };
   }
   return extras;
 }
 
 // 手打 @昵称 也算:按昵称从长到短扫描,已被长昵称命中的位置不再算给前缀相同的短昵称(如「阿强哥」与「阿强」)
-function scanMentions(content, actor) {
+function scanMentions(content, actor, g) {
   const taken = new Set();
   const found = new Set();
-  for (const member of [...data.members].sort((a, b) => b.name.length - a.name.length)) {
+  for (const member of [...g.members].sort((a, b) => b.name.length - a.name.length)) {
     const tag = `@${member.name}`;
     for (let at = content.indexOf(tag); at !== -1; at = content.indexOf(tag, at + 1)) {
       if (taken.has(at)) continue;
@@ -48,26 +48,67 @@ function scanMentions(content, actor) {
 }
 
 // 会话键:可进入的频道 id,或本人参与且对方存在的私聊键
-function conversation(actor, value) {
+function conversation(actor, value, g) {
   const room = text(value, 160);
-  const channel = data.rooms.find(item => item.id === room);
+  const channel = g.rooms.find(item => item.id === room);
   if (channel) {
-    if (!canEnter(actor, channel, guildView())) reject(403, 'err.channelMessages');
+    if (!canEnter(actor, channel, guildView(g))) reject(403, 'err.channelMessages');
     return room;
   }
   const [prefix, a, b] = room.split(':');
   const peer = a === actor.id ? b : b === actor.id ? a : null;
-  if (prefix !== 'dm' || !peer || peer === actor.id || dmKey(actor.id, peer) !== room || !data.members.some(item => item.id === peer)) reject(400, 'err.conversation');
+  if (prefix !== 'dm' || !peer || peer === actor.id || dmKey(actor.id, peer) !== room || !data.users.some(item => item.id === peer)) reject(400, 'err.conversation');
   return room;
+}
+
+// 私聊双方须至少同在一个社区;发送方在任一共同社区被全社区禁言即不能发(单个频道禁言不影响)。发私聊与「正在输入」共用
+function dmAllowed(actor, peer) {
+  const shared = guildIdsOf(actor.id).filter(id => isMemberOf(id, peer));
+  if (!shared.length) reject(403, 'err.dmStranger');
+  if (shared.some(id => memberIn(id, actor.id).muted)) reject(403, 'err.muted');
+}
+// 频道定向事件只推给正在看该社区的连接(看别的社区的连接找不到这个频道);私聊事件仍推给双方的全部连接
+function tellIn(id, guildId, name, payload) {
+  for (const stream of streams.get(id) || []) if (stream.guildId === guildId) event(stream, name, payload);
+}
+// 已读只影响本人:按各连接正在看的社区补推已读位置与社区摘要(侧栏未读),并同步已发送的指纹,不触发全员推送。
+// before / after 是写库前后的社区摘要数据源:连接此前已是最新才推进到 after,否则留给下次推送去比对
+function pushReads(userId, before, after) {
+  const guilds = guildSummaries(userId);
+  const guildsJson = new Map(guilds.map(item => [item.id, JSON.stringify(item)]));
+  for (const stream of streams.get(userId) || []) {
+    const previous = sent.get(stream);
+    if (!previous) continue;
+    const set = {};
+    const lists = {};
+    const reads = memberIn(stream.guildId, userId)?.reads || {};
+    const json = JSON.stringify(reads);
+    if (json !== previous.reads) {
+      set.reads = reads;
+      previous.reads = json;
+    }
+    if (previous.guilds) {
+      const upsert = guilds.filter(item => guildsJson.get(item.id) !== previous.guilds.get(item.id));
+      const remove = [...previous.guilds.keys()].filter(id => !guildsJson.has(id));
+      if (upsert.length || remove.length) lists.guilds = { upsert, remove };
+      previous.guilds = guildsJson;
+    }
+    if (previous.sources?.guilds?.every((item, index) => item === before[index])) previous.sources.guilds = after;
+    if (Object.keys(set).length || Object.keys(lists).length) event(stream, 'patch', { now: Date.now(), set, lists });
+  }
 }
 
 // 取数据的 GET 接口(键为「方法 路径」),由 server.mjs 在解析请求体之前分发
 export const early = {
   'GET /api/history': ({ res, member, searchParams }) => {
     if (!member) reject(401, 'err.join', termParams());
+    // 按频道所属社区校验:须是该社区成员且进得去该频道
     const room = data.rooms.find(item => item.id === searchParams.get('room'));
     if (!room || room.id.startsWith('dm:')) reject(404, 'err.roomMissing');
-    if (!canEnter(member, room, guildView())) reject(403, 'err.channelMessages');
+    const owner = guildData(room.guildId);
+    const self = memberIn(owner.id, member.id);
+    if (!self) reject(403, 'err.notGuildMember');
+    if (!canEnter(self, room, guildView(owner))) reject(403, 'err.channelMessages');
     const before = searchParams.get('before');
     const cursor = store.messageCursor(before);
     if (cursor?.room !== room.id) reject(400, 'err.params');
@@ -80,7 +121,7 @@ export const early = {
     // 对方已退团 / 被踢也能查看历史(有过私聊即可);从未存在的对象仍 400
     const peer = text(searchParams.get('peer'), 64);
     const key = peer && peer !== member.id ? dmKey(member.id, peer) : '';
-    if (!key || (!data.members.some(item => item.id === peer) && !store.latestDm(key, 1).length)) reject(400, 'err.dmPeer');
+    if (!key || (!data.users.some(item => item.id === peer) && !store.latestDm(key, 1).length)) reject(400, 'err.dmPeer');
     const before = searchParams.get('before');
     const limit = roomMessageLimit + 1;
     let messages;
@@ -100,33 +141,34 @@ export const early = {
 };
 
 export const routes = {
-  '/api/message': ({ input, actor }) => {
-    const room = data.rooms.find(item => item.id === input.room);
-    if (room && !canEnter(actor, room, guildView())) reject(403, 'err.channelMessages');
+  '/api/message': ({ input, actor, g }) => {
+    const room = g.rooms.find(item => item.id === input.room);
+    if (room && !canEnter(actor, room, guildView(g))) reject(403, 'err.channelMessages');
     if (isMutedIn(actor, room)) reject(403, 'err.muted');
     if (!room) reject(400, 'err.messageRoom');
     const content = text(input.text, 500);
-    const extras = messageExtras(actor, input, room.id, content);
+    const extras = messageExtras(actor, input, room.id, g);
     if (!content && !extras.image) reject(400, 'err.messageRoom');
     // @某人:以正文扫描为准(前端补全传入的 mentions 只要确实写在正文里,必然也会被扫描命中);@全体:MA+,CA/CA2 限管辖频道
-    const mentions = scanMentions(content, actor);
+    const mentions = scanMentions(content, actor, g);
     const everyone = Boolean(input.everyone) && /@(全体成员|everyone)/.test(content) && manages(actor, room);
     limitMember(messageAttempts, actor.id, 10_000, 5, 'err.messageRate');
     const message = { id: randomUUID(), author: actor.id, authorName: actor.name, room: room.id, text: content, at: Date.now(), ...extras,
       ...(mentions.length && { mentions }), ...(everyone && { everyone }) };
-    const messages = [...data.messages, message].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const messages = [...g.messages, message].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     if (messages.filter(item => item.room === room.id).length > roomMessageLimit) {
       messages.splice(messages.findIndex(item => item.room === room.id), 1);
     }
-    persist({ ...data, messages }, () => store.addMessage(message));
+    persistGuild(g, { ...g, messages }, () => store.addMessage(message));
   },
-  '/api/dm': ({ res, input, actor }) => {
+  '/api/dm': ({ res, input, actor, g }) => {
     // 全服禁言不能发私聊(单个频道禁言不影响)
-    if (actor.muted) reject(403, 'err.muted');
     const to = text(input.to, 64);
-    if (to === actor.id || !data.members.some(item => item.id === to)) reject(400, 'err.dmPeer');
+    if (to === actor.id || !data.users.some(item => item.id === to)) reject(400, 'err.dmPeer');
+    // 私聊是全局的,但两人须至少同在一个社区
+    dmAllowed(actor, to);
     const content = text(input.text, 500);
-    const extras = messageExtras(actor, input, dmKey(actor.id, to), content);
+    const extras = messageExtras(actor, input, dmKey(actor.id, to), g);
     if (!content && !extras.image) reject(400, 'err.messageEmpty');
     limitMember(messageAttempts, actor.id, 10_000, 5, 'err.messageRate');
     const message = { id: randomUUID(), author: actor.id, authorName: actor.name, room: dmKey(actor.id, to), to, text: content, at: Date.now(), ...extras };
@@ -135,41 +177,41 @@ export const routes = {
     tell(to, 'dm', message);
     return reply(res, 200, { message });
   },
-  '/api/read': ({ res, input, actor }) => {
+  '/api/read': ({ res, input, actor, g }) => {
     // 已读位置:只前进不后退,多端同步
-    const room = conversation(actor, input.room);
+    const room = conversation(actor, input.room, g);
     limitMember(readAttempts, actor.id, 10_000, 30, 'err.readRate');
     const at = Math.min(Number(input.at) || 0, Date.now());
     if (at <= (actor.reads?.[room] || 0)) return reply(res, 200, { ok: true });
     const reads = { ...actor.reads, [room]: at };
-    persist({ ...data, members: data.members.map(item => item.id === actor.id ? { ...item, reads } : item) });
-    // 已读位置只有本人需要:只推给本人的连接并同步已发送指纹,不触发全员推送
-    for (const stream of streams.get(actor.id) || []) {
-      event(stream, 'patch', { now: Date.now(), set: { reads }, lists: {} });
-      if (sent.has(stream)) sent.get(stream).reads = JSON.stringify(reads);
-    }
+    const before = listSources(null, g, actor.id).guilds;
+    persistGuild(g, { ...g, members: g.members.map(item => item.id === actor.id ? { ...item, reads } : item) });
+    // 已读位置与社区未读只有本人需要:只推给本人的连接,不触发全员推送
+    pushReads(actor.id, before, listSources(null, g, actor.id).guilds);
     return reply(res, 200, { ok: true });
   },
-  '/api/typing': ({ res, input, actor }) => {
+  '/api/typing': ({ res, input, actor, g }) => {
     // 正在输入:只推给能看到该会话的其他在线成员,不存库
-    const room = conversation(actor, input.room);
-    const channel = data.rooms.find(item => item.id === room);
+    const room = conversation(actor, input.room, g);
+    const channel = g.rooms.find(item => item.id === room);
     if (channel && isMutedIn(actor, channel)) reject(403, 'err.muted');
-    if (!channel && actor.muted) reject(403, 'err.muted');
+    if (!channel) dmAllowed(actor, room.split(':').find(id => id !== 'dm' && id !== actor.id));
     limitMember(typingAttempts, actor.id, 10_000, 10, 'err.typingRate');
     const payload = { room, member: actor.id, at: Date.now() };
-    const guild = guildView();
+    const guild = guildView(g);
     for (const id of streams.keys()) {
       if (id === actor.id) continue;
-      const member = data.members.find(item => item.id === id);
-      if (channel ? member && canEnter(member, channel, guild) : room === dmKey(actor.id, id)) tell(id, 'typing', payload);
+      const member = g.members.find(item => item.id === id);
+      if (channel) {
+        if (member && canEnter(member, channel, guild)) tellIn(id, g.id, 'typing', payload);
+      } else if (room === dmKey(actor.id, id)) tell(id, 'typing', payload);
     }
     return reply(res, 200, { ok: true });
   },
-  '/api/react': ({ res, input, actor }) => {
-    const found = data.messages.find(item => item.id === input.message) || store.getMessage(text(input.message, 64));
+  '/api/react': ({ res, input, actor, g }) => {
+    const found = g.messages.find(item => item.id === input.message) || store.getMessage(text(input.message, 64));
     if (!found) reject(404, 'err.messageMissing');
-    conversation(actor, found.room);
+    conversation(actor, found.room, g);
     if (!reactions.includes(input.emoji)) reject(400, 'err.params');
     limitMember(reactAttempts, actor.id, 10_000, 20, 'err.reactRate');
     const who = found.reactions?.[input.emoji] || [];
@@ -180,47 +222,51 @@ export const routes = {
     const message = Object.keys(all).length ? { ...rest, reactions: all } : rest;
     store.updateMessage(message);
     // 近 50 条在内存窗口里的频道消息随增量推送更新;其余(翻出的历史、私聊)靠 message-update 事件
-    if (data.messages.some(item => item.id === message.id)) {
-      persist({ ...data, messages: data.messages.map(item => item.id === message.id ? message : item) });
+    if (g.messages.some(item => item.id === message.id)) {
+      persistGuild(g, { ...g, messages: g.messages.map(item => item.id === message.id ? message : item) });
       notify();
     }
-    const channel = data.rooms.find(item => item.id === message.room);
-    const guild = guildView();
+    const channel = g.rooms.find(item => item.id === message.room);
+    const guild = guildView(g);
     for (const id of streams.keys()) {
-      const member = data.members.find(item => item.id === id);
-      if (channel ? member && canEnter(member, channel, guild) : message.room === dmKey(message.author, message.to) && [message.author, message.to].includes(id)) tell(id, 'message-update', { message });
+      const member = g.members.find(item => item.id === id);
+      if (channel) {
+        if (member && canEnter(member, channel, guild)) tellIn(id, g.id, 'message-update', { message });
+      } else if (message.room === dmKey(message.author, message.to) && [message.author, message.to].includes(id)) tell(id, 'message-update', { message });
     }
     return reply(res, 200, { ok: true });
   },
-  '/api/message-delete': ({ input, actor }) => {
+  '/api/message-delete': ({ input, actor, g }) => {
     // 撤回 / 删除消息:库里与内存窗口一并删除,附带的聊天图立即删除
     const id = text(input.message, 64);
-    const found = data.messages.find(item => item.id === id) || store.getMessage(id);
+    const found = g.messages.find(item => item.id === id) || store.getMessage(id);
     if (!found) reject(404, 'err.messageMissing');
-    const channel = data.rooms.find(item => item.id === found.room);
+    const channel = g.rooms.find(item => item.id === found.room);
     // 公屏需可进频道;私聊只有双方可见(对方已退团时本人仍可撤回)
-    if (channel) conversation(actor, found.room);
+    if (channel) conversation(actor, found.room, g);
     else if (found.room !== dmKey(found.author, found.to) || ![found.author, found.to].includes(actor.id)) reject(403, 'err.deleteMessage');
-    const author = data.members.find(item => item.id === found.author);
+    const author = g.members.find(item => item.id === found.author);
     if (!canDeleteMessage(actor, found, channel, author)) reject(403, 'err.deleteMessage');
     // 回复过它的消息:引用快照只留 id 与已删除标记,不留正文和图片标记(内存窗口与库里同步抹除)
-    const messages = data.messages.filter(item => item.id !== id)
+    const messages = g.messages.filter(item => item.id !== id)
       .map(item => (item.room === found.room && item.reply?.id === id ? { ...item, reply: { id, deleted: true } } : item));
-    const next = { ...data, messages };
+    const next = { ...g, messages };
     const write = () => {
       store.deleteMessage(id);
       store.clearReplyTarget(found.room, id);
       if (found.image) store.dropFile(found.image);
     };
     // 管理员删他人消息记日志:只记频道与原作者,不记正文
-    persist(found.author === actor.id ? next : withLog(next, actor, 'log.deleteMessage', { name: author?.name || found.authorName || '' }, channel.name), write);
-    const guild = guildView();
+    persistGuild(g, found.author === actor.id ? next : withLog(next, actor, 'log.deleteMessage', { name: author?.name || found.authorName || '' }, channel.name), write);
+    const guild = guildView(g);
     for (const streamId of streams.keys()) {
-      const member = data.members.find(item => item.id === streamId);
-      if (channel ? member && canEnter(member, channel, guild) : [found.author, found.to].includes(streamId)) tell(streamId, 'message-delete', { id, room: found.room });
+      const member = g.members.find(item => item.id === streamId);
+      if (channel) {
+        if (member && canEnter(member, channel, guild)) tellIn(streamId, g.id, 'message-delete', { id, room: found.room });
+      } else if ([found.author, found.to].includes(streamId)) tell(streamId, 'message-delete', { id, room: found.room });
     }
   },
-  '/api/upload': ({ res, input, actor }) => {
+  '/api/upload': ({ res, input, actor, g }) => {
     // 头像、频道图片、公会标志、公会头图;图片由前端裁剪压缩,服务端限制 512KB
     const bytes = Buffer.from(String(input.data || '').replace(/^data:[^,]*,/, ''), 'base64');
     const mime = imageType(bytes);
@@ -236,24 +282,29 @@ export const routes = {
     const id = randomBytes(12).toString('base64url');
     let next;
     let old;
+    // 频道图、标志、头图属于社区:须是该社区成员(本接口不要求成员身份,头像与聊天图是账号自己的)
+    if (!['avatar', 'chat'].includes(input.purpose) && !actor.role) reject(403, 'err.notGuildMember');
     if (input.purpose === 'avatar') {
       old = actor.avatar;
-      next = { ...data, members: data.members.map(item => item.id === actor.id ? { ...item, avatar: id } : item) };
+      next = { ...data, users: data.users.map(item => item.id === actor.id ? { ...item, avatar: id } : item) };
     } else if (input.purpose === 'room') {
-      const room = data.rooms.find(item => item.id === input.room);
+      const room = g.rooms.find(item => item.id === input.room);
       if (!room || !manages(actor, room)) reject(403, 'err.manageRoom');
       old = room.image;
-      next = { ...data, rooms: data.rooms.map(item => item.id === room.id ? { ...item, image: id } : item) };
+      next = { ...g, rooms: g.rooms.map(item => item.id === room.id ? { ...item, image: id } : item) };
     } else if (input.purpose === 'logo' || input.purpose === 'banner') {
       // 社区标志与头图(侧栏顶部的横幅图):MA 及以上可换
-      if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams());
-      old = data.settings[input.purpose];
-      next = { ...data, settings: { ...data.settings, [input.purpose]: id } };
+      if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+      old = g.settings[input.purpose];
+      next = { ...g, settings: { ...g.settings, [input.purpose]: id } };
     } else reject(400, 'err.imageUse');
     limitMember(uploadAttempts, actor.id, 3_600_000, 10, 'err.uploadRate');
-    persist(next, () => {
+    // 写库回调拿到的是写入后的全局数据:按全部社区 / 账号 / 频道判断旧图是否还有人用
+    const write = state => {
       store.putFile(id, mime, bytes, actor.id);
-      if (old) store.dropUnusedFiles(next, [old]);
-    });
+      if (old) store.dropUnusedFiles(state, [old]);
+    };
+    if (input.purpose === 'avatar') persist(next, write);
+    else persistGuild(g, next, write);
   },
 };

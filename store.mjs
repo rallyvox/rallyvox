@@ -4,8 +4,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-// 集合名 → 文档类型
-const collections = { members: 'member', rooms: 'room', bans: 'ban', invites: 'invite', logs: 'log', alerts: 'alert' };
+// 集合名 → 文档类型(单服多社区:社区、全局账号、成员关系;频道 / 黑名单 / 邀请 / 日志 / 作战通知带 guildId)
+const collections = { guilds: 'guild', users: 'user', memberships: 'membership', rooms: 'room', bans: 'ban', invites: 'invite', logs: 'log', alerts: 'alert' };
+// 旧版成员记录里属于「成员关系」的字段;其余都归全局账号
+export const membershipKeys = ['role', 'scope', 'muted', 'mutedIn', 'joinedAt'];
+// 社区作用域的集合:迁移时补 guildId
+const scopedKinds = ['room', 'ban', 'invite', 'log', 'alert'];
 
 // 在线备份:VACUUM INTO 把运行中的数据库导出为单文件一致快照,不阻塞读写。
 // 先写同目录临时文件再改名,失败时不留残余
@@ -67,7 +71,7 @@ export function openStore(dir) {
     const data = {};
     for (const [name, kind] of Object.entries(collections)) data[name] = list.all(kind).map(row => JSON.parse(row.body));
     data.messages = recentMessages(50);
-    data.settings = JSON.parse(list.get('settings')?.body || '{}');
+    data.system = JSON.parse(db.prepare("SELECT body FROM docs WHERE kind = 'settings' AND id = 'system'").get()?.body || '{}');
     return data;
   }
 
@@ -103,7 +107,7 @@ export function openStore(dir) {
         });
         for (const id of old.keys()) remove.run(kind, id);
       }
-      if (prev.settings !== next.settings) upsert.run('settings', 'guild', 0, JSON.stringify(next.settings || {}));
+      if (prev.system !== next.system) upsert.run('settings', 'system', 0, JSON.stringify(next.system || {}));
     });
   }
 
@@ -111,7 +115,9 @@ export function openStore(dir) {
   function migrateJson(file) {
     if (!existsSync(file) || db.prepare('SELECT COUNT(*) AS n FROM docs').get().n) return false;
     const old = JSON.parse(readFileSync(file, 'utf8'));
-    save({}, { members: old.members || [], rooms: old.rooms || [], bans: old.bans || [], invites: [], logs: [], settings: {} }, () => {
+    // 按旧版(单社区)文档写入,随后由 migrateTerms / migrateGuilds 依次升级
+    transaction(() => {
+      for (const [name, kind] of [['members', 'member'], ['rooms', 'room'], ['bans', 'ban']]) (old[name] || []).forEach((item, index) => upsert.run(kind, item.id, index, JSON.stringify(item)));
       for (const item of old.messages || []) writeMessage(importMessage, item);
     });
     renameSync(file, `${file}.migrated`);
@@ -130,6 +136,50 @@ export function openStore(dir) {
     });
   }
 
+  // 单社区 → 单服多社区(user_version 2),单事务一次完成:原社区成为默认社区 'default',
+  // 成员拆成全局账号(沿用原 id)+ 成员关系,频道 / 黑名单 / 邀请 / 日志 / 作战通知补 guildId。全新空库只记版本号,由 core 初始化默认社区
+  function migrateGuilds() {
+    if (db.prepare('PRAGMA user_version').get().user_version >= 2) return false;
+    const legacy = db.prepare("SELECT 1 FROM docs WHERE (kind = 'settings' AND id = 'guild') OR kind IN ('member', 'room') LIMIT 1").get();
+    transaction(() => {
+      if (legacy) {
+        const settings = JSON.parse(db.prepare("SELECT body FROM docs WHERE kind = 'settings' AND id = 'guild'").get()?.body || '{}');
+        const members = list.all('member').map(row => JSON.parse(row.body));
+        const now = Date.now();
+        const owner = members.find(item => item.role === 'owner');
+        upsert.run('guild', 'default', 0, JSON.stringify({ ...settings, id: 'default', createdAt: settings.createdAt || now, ownerId: owner?.id || null }));
+        members.forEach((member, index) => {
+          const user = {};
+          const membership = { id: `default:${member.id}`, guildId: 'default', userId: member.id };
+          for (const [key, value] of Object.entries(member)) {
+            if (key === 'reads') continue;
+            if (membershipKeys.includes(key)) membership[key] = value;
+            else user[key] = value;
+          }
+          // 已读位置:频道归成员关系,私聊(dm: 开头)归全局账号
+          const reads = Object.entries(member.reads || {});
+          const read = Object.fromEntries(reads.filter(([key]) => !key.startsWith('dm:')));
+          const dmRead = Object.fromEntries(reads.filter(([key]) => key.startsWith('dm:')));
+          if (Object.keys(read).length) membership.read = read;
+          if (Object.keys(dmRead).length) user.dmRead = dmRead;
+          user.createdAt ??= member.joinedAt || now;
+          if (member.role === 'owner') user.superAdmin = true;
+          upsert.run('user', member.id, index, JSON.stringify(user));
+          upsert.run('membership', membership.id, index, JSON.stringify(membership));
+        });
+        for (const kind of scopedKinds) {
+          for (const row of db.prepare('SELECT id, pos, body FROM docs WHERE kind = ?').all(kind)) {
+            upsert.run(kind, row.id, row.pos, JSON.stringify({ ...JSON.parse(row.body), guildId: 'default' }));
+          }
+        }
+        db.exec("DELETE FROM docs WHERE kind = 'member' OR (kind = 'settings' AND id = 'guild')");
+      }
+      upsert.run('settings', 'system', 0, JSON.stringify({ defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3 }));
+      db.exec('PRAGMA user_version = 2');
+    });
+    return Boolean(legacy);
+  }
+
   const putFile = db.prepare('INSERT INTO files (id, mime, size, owner, at, data) VALUES (?, ?, ?, ?, ?, ?)');
   const getFile = db.prepare('SELECT mime, data FROM files WHERE id = ?');
   // 聊天图片(chat- 开头)由消息引用,不参与头像 / 频道图 / 标志的清理
@@ -146,10 +196,14 @@ export function openStore(dir) {
   const dropOrphanChat = db.prepare(`DELETE FROM files WHERE id LIKE 'chat-%' AND at < ?
     AND id NOT IN (SELECT json_extract(body, '$.image') FROM messages WHERE json_extract(body, '$.image') IS NOT NULL)`);
 
+  // 所有社区的标志与头图、所有账号的头像、所有频道的图片都算在用
   function dropUnusedFiles(state, ids = fileIds.all().map(row => row.id)) {
-    const used = new Set([state.settings.logo, state.settings.banner, ...state.members.map(member => member.avatar), ...state.rooms.map(room => room.image)]);
+    const used = new Set([...state.guilds.flatMap(guild => [guild.logo, guild.banner]), ...state.users.map(user => user.avatar), ...state.rooms.map(room => room.image)]);
     for (const id of ids) if (id && !used.has(id)) dropFile.run(id);
   }
+  // 聊天图片所在的会话(频道 id 或私聊键):给 /files/chat-* 的访问校验用;没被任何消息引用时为 undefined
+  const imageRoom = db.prepare("SELECT room FROM messages WHERE json_extract(body, '$.image') = ? LIMIT 1");
+  const roomImages = db.prepare("SELECT json_extract(body, '$.image') AS image FROM messages WHERE room = ? AND json_extract(body, '$.image') IS NOT NULL");
 
   return {
     load,
@@ -171,7 +225,15 @@ export function openStore(dir) {
       const [, a, b] = room.split(':');
       return { peer: memberId === a ? b : a, last: JSON.parse(body) };
     }),
-    dropRoomMessages: roomIds => { for (const id of roomIds) dropRoom.run(id); },
+    // 删频道 / 删社区:连同这些频道消息里的聊天图一起删
+    dropRoomMessages: roomIds => {
+      for (const id of roomIds) {
+        for (const { image } of roomImages.all(id)) dropFile.run(image);
+        dropRoom.run(id);
+      }
+    },
+    imageRoom: id => imageRoom.get(id)?.room,
+    migrateGuilds,
     putFile: (id, mime, bytes, owner) => putFile.run(id, mime, bytes.length, owner ?? null, Date.now(), bytes),
     getFile: id => getFile.get(id),
     dropUnusedFiles,
