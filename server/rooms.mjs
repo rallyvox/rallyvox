@@ -198,7 +198,19 @@ export const routes = {
     const droppedBanner = input.banner === null ? settings.banner : undefined;
     if (droppedBanner) delete settings.banner;
     const guestsClosed = settings.guestsReceptionOnly && !data.settings.guestsReceptionOnly;
+    const oldReception = receptionRoom().id;
     persist(withLog({ ...data, settings }, actor, 'log.guild', null, changes, termParams(settings)), droppedBanner && (next => store.dropUnusedFiles(next, [droppedBanner])));
+    if (receptionRoom().id !== oldReception) {
+      // 游客只在接待频道能发言:换了接待频道,原接待频道里正在说话或排在麦序里的游客当场收回(随后的 notify() 重算转发路由),不靠客户端自觉
+      const isGuest = id => data.members.find(item => item.id === id)?.role === 'guest';
+      for (const [id, spot] of presence) if (spot.room === oldReception && isGuest(id)) clearTalk(spot);
+      const queue = queues.get(oldReception);
+      if (queue?.list.some(isGuest)) {
+        const wasHead = queue.list[0];
+        queue.list = queue.list.filter(id => !isGuest(id));
+        if (queue.list[0] !== wasHead) startHead(oldReception);
+      }
+    }
     if (guestsClosed) evictUnwelcome(data.members.filter(item => item.role === 'guest').map(item => item.id));
   },
   '/api/room-settings': ({ input, actor }) => {

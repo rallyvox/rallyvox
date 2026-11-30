@@ -1006,7 +1006,11 @@ async function loadDm(conversation, before) {
 }
 
 // ===== 私聊窗口可拖动:按住标题栏拖,位置记在本机;双击标题栏回到右下角默认位置。手机上是全屏页,不处理 =====
-let dmPos = JSON.parse(localStorage.getItem('echo-dm-pos') || 'null');
+let dmPos = null;
+try {
+  const saved = JSON.parse(localStorage.getItem('echo-dm-pos') || 'null');
+  if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) dmPos = { x: saved.x, y: saved.y };
+} catch { /* 存的位置坏了:回到右下角默认位置 */ }
 function placeDm() {
   if (!dmPos || isMobile() || !dmDialog.open) return dmDialog.style.removeProperty('inset');
   // 窗口变小后收回可视范围,标题栏始终够得着

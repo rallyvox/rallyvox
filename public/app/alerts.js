@@ -146,20 +146,27 @@ export function initAlerts(ctx) {
   let titleTimer;
   let titleBase = '';
   let titleFlash = '';
+  // 上一次写进 document.title 的闪烁文字:闪烁期间换了提醒(更高优先级的通知、换语言)时据此认出旧文字,不把它误存成原标题
+  let lastFlash = '';
   function syncTitle() {
     const alert = visibleAlerts().filter(awaitingMe).sort(alertPriority)[0];
     titleFlash = alert && (document.hidden || !document.hasFocus()) ? tr('app.alert.titleFlash', { tag: alertTag(alert), title: alert.title }) : '';
     if (titleFlash && !titleTimer) {
       titleBase = document.title;
-      document.title = titleFlash;
+      document.title = lastFlash = titleFlash;
       titleTimer = setInterval(() => {
-        // 期间别处改了标题(换语言、改社区名):以新的为准
-        if (document.title !== titleFlash && document.title !== titleBase) titleBase = document.title;
-        document.title = document.title === titleBase ? titleFlash : titleBase;
+        // 期间别处改了标题(换语言、改社区名):以新的为准;停在旧闪烁文字上的不算
+        if (document.title !== lastFlash && document.title !== titleBase) titleBase = document.title;
+        if (document.title === titleBase) document.title = lastFlash = titleFlash;
+        else document.title = titleBase;
       }, 1000);
+    } else if (titleFlash && titleFlash !== lastFlash) {
+      // 闪烁中换了提醒文字:标题正停在旧闪烁文字上就立即换成新的,原标题不动
+      if (document.title === lastFlash) document.title = lastFlash = titleFlash;
     } else if (!titleFlash && titleTimer) {
       clearInterval(titleTimer);
       titleTimer = undefined;
+      lastFlash = '';
       document.title = titleBase;
     }
   }
