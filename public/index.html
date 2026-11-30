@@ -95,6 +95,12 @@
       </div>
     </header>
 
+    <!-- 左侧社区栏(单服多社区):登录后常驻;已加入的社区一个一枚图标,底部「+」加入或新建 -->
+    <nav id="guild-rail" class="guild-rail" data-i18n-aria-label="ui.guildRail" hidden>
+      <div id="guild-list" class="guild-list"></div>
+      <button id="guild-add-open" class="guild-add" type="button" data-i18n-aria-label="ui.guildAdd"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+    </nav>
+
     <aside class="sidebar" data-i18n-aria-label="ui.guildChannels">
       <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;没上传头图时显示默认头图(dialogs.js 的 renderGuild) -->
       <div class="guild-card" id="guild-card" hidden></div>
@@ -139,6 +145,19 @@
       <button id="voice-expand" class="m-only" type="button" aria-expanded="false" aria-controls="voice-console" data-i18n-aria-label="ui.voiceConsole"><svg><use href="#i-up"/></svg></button>
       <div id="voice-console" class="m-only"></div>
     </footer>
+
+    <!-- 零社区引导页:账号还在,但一个社区都没加入(被移出最后一个社区、社区被解散)时盖住工作区 -->
+    <section id="empty-guild" class="empty-guild" data-i18n-aria-label="ui.emptyGuildTitle" hidden>
+      <div class="eg-card">
+        <span class="logo eg-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <h2 data-i18n="ui.emptyGuildTitle"></h2>
+        <p class="eg-who"><span data-i18n="ui.emptyGuildSigned"></span><strong id="empty-guild-name" class="truncate"></strong></p>
+        <p class="eg-hint" data-i18n="ui.emptyGuildHint"></p>
+        <form id="empty-join-form" class="eg-join"><input name="code" required maxlength="300" autocomplete="off" data-i18n-placeholder="ui.guildJoinPlaceholder" data-i18n-aria-label="ui.guildJoinCode"><button class="button primary" type="submit" data-i18n="ui.guildJoin"></button></form>
+        <button class="button block" type="button" id="empty-create" data-i18n="ui.guildCreateNew" hidden></button>
+        <button class="text-button" type="button" id="empty-logout" data-i18n="ui.logout"></button>
+      </div>
+    </section>
 
     <!-- 手机底部导航(≤680px 才显示):频道 / 聊天 / 成员 -->
     <nav id="tabbar" class="tabbar m-only" data-i18n-aria-label="ui.mobileTabs">
@@ -229,12 +248,18 @@
           <fieldset class="swatches"><legend class="truncate" data-i18n="ui.guildAccent" data-i18n-title="ui.guildAccent"></legend><div class="accent-row" id="guild-accent-row"></div></fieldset>
           <label><span data-i18n="ui.receptionChannel"></span><select name="reception"></select></label>
           <label class="inline"><input type="checkbox" name="guestsReceptionOnly"><span data-i18n="ui.receptionOnly"></span></label>
+          <label class="inline"><input type="checkbox" name="publicJoin"><span data-i18n="ui.publicJoin"></span></label>
           <button class="button" type="button" id="eve-open" data-i18n="ui.eveOpen"></button>
           <button class="button" type="button" id="bot-tokens-open" data-i18n="ui.botTokens"></button>
           <label><span class="truncate" data-i18n="ui.guildLang" data-i18n-title="ui.guildLang"></span><select name="lang"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
           <label><span class="truncate" data-i18n="ui.guildTimeZone" data-i18n-title="ui.guildTimeZone"></span><select name="timeZone"></select></label>
         </div>
         <button class="button primary block edit-fields" type="submit" data-i18n="ui.save"></button>
+      </div>
+      <!-- 危险操作:与「保存」分开放;非频道所有者可退出,频道所有者或站长可解散 -->
+      <div class="guild-danger" id="guild-danger">
+        <button class="button danger" type="button" id="guild-leave" data-i18n="ui.guildLeave" hidden></button>
+        <button class="button danger" type="button" id="guild-delete" data-i18n="ui.guildDelete" hidden></button>
       </div>
     </form>
   </dialog>
@@ -491,6 +516,27 @@
       <label id="scope-field" hidden><span data-i18n="ui.scope"></span><select name="scope"></select></label>
       <button class="button primary block" type="submit" data-i18n="ui.confirmRole"></button>
     </form>
+  </dialog>
+  <dialog id="guild-add-dialog">
+    <div class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.guildAddTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div class="auth-tabs guild-add-tabs" role="tablist" id="guild-add-tabs">
+        <button type="button" role="tab" data-guild-tab="join" aria-selected="true" data-i18n="ui.guildJoin"></button>
+        <button type="button" role="tab" data-guild-tab="create" aria-selected="false" data-i18n="ui.guildCreate"></button>
+      </div>
+      <form id="guild-join-form" class="guild-add-form" data-guild-panel="join">
+        <label><span data-i18n="ui.guildJoinCode"></span><input name="code" required maxlength="300" autocomplete="off" data-i18n-placeholder="ui.guildJoinPlaceholder"></label>
+        <small data-i18n="ui.guildJoinHint"></small>
+        <button class="button primary block" type="submit" data-i18n="ui.guildJoin"></button>
+      </form>
+      <form id="guild-create-form" class="guild-add-form" data-guild-panel="create" hidden>
+        <label><span data-i18n="ui.newGuildName"></span><input name="name" maxlength="28" required></label>
+        <label><span data-i18n="ui.newGuildIntro"></span><textarea name="intro" maxlength="500" rows="3"></textarea></label>
+        <label><span data-i18n="ui.newGuildLang"></span><select name="lang"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
+        <fieldset class="swatches"><legend data-i18n="ui.newGuildAccent"></legend><div class="accent-row" id="guild-create-accent"></div></fieldset>
+        <button class="button primary block" type="submit" data-i18n="ui.guildCreate"></button>
+      </form>
+    </div>
   </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-text">
     <form class="modal" method="dialog">

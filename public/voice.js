@@ -54,6 +54,12 @@ export class Voice {
     setInterval(() => { if (this.sfu || this.peers.size) this.measure().then(() => this.update()); }, 2000);
   }
 
+  // 跨社区浏览:人在 A 社区的语音里,界面在看 B 社区(state.member / members / rooms 都是 B 的)。
+  // 这时语音只认 state.voice(服务端按 A 社区算好的语音位置、说话态、能否发言、优先发言者)
+  get away() {
+    return Boolean(this.state?.voice && this.state.voice.guildId !== this.state.guild?.id);
+  }
+
   async measure() {
     const list = this.sfu ? [this.sfu] : this.peers.values();
     for (const peer of list) {
@@ -125,11 +131,12 @@ export class Voice {
   // 每次重算路由时更新压音态:进入立即生效,退出延迟 duckReleaseMs(期间又有优先发言就取消恢复)
   updateDuck(self) {
     const rooms = this.state?.rooms;
-    const speakers = this.ducking && self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room))) : [];
+    const speakers = !this.ducking ? [] : this.away ? this.state.voice.prioritySpeakers || []
+      : self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room))).map(other => other.id) : [];
     if (speakers.length) {
       clearTimeout(this.duckTimer);
       this.duckTimer = null;
-      this.priorityIds = new Set(speakers.map(speaker => speaker.id));
+      this.priorityIds = new Set(speakers);
       if (!this.ducked) voiceDebug?.('duck on');
       this.ducked = true;
     } else if (this.ducked && !this.duckTimer) {
@@ -248,6 +255,9 @@ export class Voice {
       this.route();
       return;
     }
+    // 直连跨社区浏览:A 社区的对端原样保留(回到 A 或在别处进语音时再按成员表同步);记下最后一份 A 的状态,发送端按它判断谁听得到
+    if (this.away) return this.route();
+    this.home = state;
     const self = state.member;
     const wanted = new Set();
     if (self?.room) {
@@ -317,6 +327,7 @@ export class Voice {
   }
 
   receive({ from, signal }) {
+    if (!this.peers.has(from) && this.away && signal.description?.type === 'offer') this.createPeer(from);
     const peer = this.peers.get(from);
     if (!peer) return;
     peer.incoming = peer.incoming.then(async () => {
@@ -386,9 +397,11 @@ export class Voice {
 
   route() {
     const self = this.state?.member;
-    if (this.mic) this.mic.enabled = Boolean((self?.talking || this.pressing) && !this.suppressed);
+    const talking = this.away ? this.state.voice.talking : self?.talking;
+    if (this.mic) this.mic.enabled = Boolean((talking || this.pressing) && !this.suppressed);
     if (this.state) this.updateDuck(self);
     if (this.state?.sfu) return this.routeSfu(self);
+    if (this.away) return this.routeAway();
     const now = Date.now();
     const room = self?.room && this.state.rooms.find(item => item.id === self.room);
     // 发送端粘滞:自由说话因安静停麦后的一小段时间里(见 holdSend),对同频道的人不摘轨道(麦克风已关,只发静音),再开口时不用等换轨道
@@ -414,6 +427,23 @@ export class Voice {
         this.applyVolume(peer.audio, id, muted);
         if (voiceDebug) this.debugListen(peer, 'peer', id, id, sticky, muted);
       }
+    }
+  }
+
+  // 直连跨社区浏览:发送端按最后一份 A 社区的成员表判断谁听得到(只有本频道讲话,喊话在跨社区时不可用);
+  // 收听端不按 B 的成员表静音——对端只在要我听时才挂上轨道,这里除闭听外一律出声
+  routeAway() {
+    const home = this.home;
+    const voiceState = this.state.voice;
+    const me = home?.member && { ...home.member, room: voiceState.roomId, talking: voiceState.talking, listening: voiceState.listening };
+    for (const [id, peer] of this.peers) {
+      const other = home?.members.find(item => item.id === id);
+      const track = this.mic?.enabled && me && canHear(me, other, home.rooms) ? this.mic : null;
+      if (peer.sender && track !== peer.requestedTrack) {
+        peer.requestedTrack = track;
+        peer.sender.replaceTrack(track).catch(error => this.report(peer, error));
+      }
+      if (peer.audio) this.applyVolume(peer.audio, id, this.deafened);
     }
   }
 
@@ -562,7 +592,7 @@ export class Voice {
   // ===== 转发模式(自研音频转发服务)=====
   // 进入语音频道即连接,离开或实时连接断开即断开;谁能听到谁由服务端按槽位决定
   syncSfu() {
-    const want = Boolean(this.state?.member?.room);
+    const want = Boolean(this.state?.voice?.roomId || this.state?.member?.room);
     if (want && !this.sfu && !this.retryTimer) {
       this.joinSfu().catch(error => {
         console.warn('语音服务器连接失败', error);
@@ -641,15 +671,22 @@ export class Voice {
   }
 
   routeSfu(self) {
-    const room = self?.room && this.state.rooms.find(item => item.id === self.room);
-    // 游客只有在接待频道才挂上麦克风轨道(其他频道只能听)
-    const track = guestCanTalk(self, room) && this.mic?.readyState === 'live' ? this.mic : null;
+    const away = this.away;
+    const room = !away && self?.room && this.state.rooms.find(item => item.id === self.room);
+    // 游客只有在接待频道才挂上麦克风轨道(其他频道只能听);跨社区浏览时按语音所在社区算好的 canTalk
+    const track = (away ? this.state.voice.canTalk : guestCanTalk(self, room)) && this.mic?.readyState === 'live' ? this.mic : null;
     if (this.sfu && track !== this.sfu.requestedTrack) {
       this.sfu.requestedTrack = track;
       this.sfu.sender.replaceTrack(track).catch(error => console.warn('语音发送异常', error));
     }
     this.slotAudios.forEach((audio, index) => {
       const id = this.slots[index];
+      // 跨社区浏览:B 的成员表里找不到 A 的人;槽位由服务端按 A 社区严格分好,非空即该听
+      if (away) {
+        this.applyVolume(audio, id, this.deafened || !id);
+        if (voiceDebug) this.debugListen(audio, 'slot', index, id, false, this.deafened || !id);
+        return;
+      }
       const other = id && this.state.members.find(item => item.id === id);
       // 粘滞槽位:对方刚因安静停麦(说话态已清空),服务端还给他留着槽位。同频道且仍有发言权就不静音,对方再开口时首包直接出声;
       // 离开频道、被禁言、频道模式收回发言权或槽位被清空,立即静音

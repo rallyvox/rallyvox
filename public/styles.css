@@ -75,13 +75,16 @@ small { color: var(--muted); font-size: var(--fs-sm); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* ===== 整体布局:标题栏 + 三栏 ===== */
+/* 最左一列是社区栏(登录后才有,.has-rail;未登录时这一列宽 0) */
 .app {
+  --rail-w: 0px;
   height: 100dvh;
   display: grid;
-  grid-template: 48px minmax(0, 1fr) / 248px minmax(0, 1fr) 232px;
-  grid-template-areas: 'bar bar bar' 'side main roster';
+  grid-template: 48px minmax(0, 1fr) / var(--rail-w) 248px minmax(0, 1fr) 232px;
+  grid-template-areas: 'bar bar bar bar' 'rail side main roster';
 }
-.app.no-roster { grid-template-columns: 248px minmax(0, 1fr) 0; }
+.app.has-rail { --rail-w: 56px; }
+.app.no-roster { grid-template-columns: var(--rail-w) 248px minmax(0, 1fr) 0; }
 .app.no-roster .roster { display: none; }
 
 /* ===== 标题栏 ===== */
@@ -131,6 +134,48 @@ a.button.block { display: flex; }
 .ghost-icon { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: var(--fs-lg); }
 .ghost-icon:hover { background: var(--hover); color: var(--text); }
 .ghost-icon svg { width: 16px; height: 16px; }
+
+/* ===== 最左侧社区栏(单服多社区):已加入的社区一个一枚图标,底部「+」加入或新建 =====
+   选中:左侧一条高的主色指示条 + 图标圆角收小;有未读:左侧一小段低调的点;被 @:右下角红底数字;在语音里:右上角绿色小喇叭 */
+.guild-rail { grid-area: rail; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; background: var(--panel-2); border-right: 1px solid var(--line); }
+.guild-list { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0; overflow-y: auto; }
+.guild-icon { position: relative; flex: none; width: 40px; height: 40px; padding: 0; border: 0; background: transparent; color: #fff; }
+.gi-face { width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; border-radius: 14px; background: var(--gc, #0284c7); font-size: var(--fs-md); font-weight: 700; transition: border-radius .12s; }
+.gi-face img { width: 100%; height: 100%; object-fit: cover; }
+.guild-icon:hover .gi-face, .guild-icon.current .gi-face { border-radius: 10px; }
+.gi-pill { position: absolute; top: 50%; left: -8px; width: 3px; height: 0; border-radius: 0 3px 3px 0; background: var(--muted); transform: translateY(-50%); transition: height .12s; }
+.guild-icon.unread .gi-pill { height: 8px; }
+.guild-icon.current .gi-pill { height: 28px; background: var(--green); }
+.gi-voice { position: absolute; top: -4px; right: -4px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--speak); color: #fff; box-shadow: 0 0 0 2px var(--panel-2); }
+.gi-voice svg { width: 10px; height: 10px; }
+.gi-badge { position: absolute; right: -5px; bottom: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 99px; background: var(--danger); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--panel-2); }
+.guild-add { position: relative; flex: none; width: 40px; height: 40px; margin: 11px 0 10px; display: grid; place-items: center; padding: 0; border: 1px dashed var(--line); border-radius: 14px; background: transparent; color: var(--muted); }
+.guild-add::before { content: ''; position: absolute; top: -11px; left: 4px; right: 4px; border-top: 1px solid var(--line); }
+.guild-add:hover { border-color: var(--green); color: var(--green-strong); background: var(--hover); }
+/* 零社区引导页:盖住社区栏右侧的整个工作区(含状态栏) */
+.empty-guild { grid-row: 2 / -1; grid-column: 2 / -1; z-index: 5; min-width: 0; min-height: 0; display: grid; place-items: center; padding: 16px; overflow: auto; background: var(--bg); }
+.eg-card { width: min(400px, 100%); display: grid; justify-items: center; gap: 12px; padding: 28px 24px; border-radius: 16px; background: var(--panel); box-shadow: var(--shadow); text-align: center; }
+.eg-logo { width: 48px; height: 48px; border-radius: 14px; background: var(--green); }
+.eg-card h2 { font-size: var(--fs-lg); }
+.eg-who { max-width: 100%; display: flex; gap: 6px; color: var(--muted); font-size: var(--fs-sm); }
+.eg-hint { color: var(--muted); font-size: var(--fs-sm); }
+.eg-join { width: 100%; display: flex; gap: 8px; }
+.eg-join .button { flex: none; min-height: 38px; }
+/* 零社区时没有语音:状态栏不显示,社区栏一直铺到底;顶栏的连接状态点也不显示(没连实时推送,不是「连接中」) */
+.app.no-guild .statusbar, .app.no-guild .titlebar .status { display: none; }
+.app.no-guild .guild-rail { grid-row: 2 / -1; }
+/* 加入或新建社区弹窗 */
+.guild-add-form { display: grid; gap: 12px; }
+.guild-add-form small { font-size: var(--fs-xs); }
+/* 社区资料底部的危险操作:与「保存」分开,一个都没有时整块不占位 */
+.guild-danger { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.guild-danger:not(:has(> :not([hidden]))) { display: none; }
+/* 提示条里的快捷按钮(别的社区来了作战通知时「去看看」) */
+.notice-action { margin-left: 12px; padding: 0; border: 0; background: transparent; color: inherit; font-weight: 700; text-decoration: underline; }
+/* 状态栏:跨社区浏览时「社区名 · 频道名」,点一下回到语音所在的社区 */
+.sb-home { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
+.sb-room.sb-home { max-width: 220px; }
+.sb-home:hover .truncate { text-decoration: underline; }
 
 /* ===== 左侧:YY 式频道树 ===== */
 .sidebar, .roster { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
@@ -299,8 +344,8 @@ a.button.block { display: flex; }
 .invite-card { display: grid; justify-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .invite-card h3 { color: var(--text); font-size: var(--fs-md); }
 .composer { flex: none; display: flex; gap: 8px; padding: 8px 16px 12px; }
-.composer input, .modal input, .modal select { width: 100%; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.composer input:focus, .modal input:focus, .modal select:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
+.composer input, .modal input, .modal select, .eg-join input { width: 100%; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.composer input:focus, .modal input:focus, .modal select:focus, .eg-join input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 
 /* 底部按住说话栏 */
 /* 用网格固定比例 + 容器查询,按钮文字不换行、不被挤变形 */
@@ -378,7 +423,7 @@ audio { display: none; }
 
 /* ===== 响应式 ===== */
 @media (max-width: 1080px) {
-  .app, .app.no-roster { grid-template-columns: 220px minmax(0, 1fr) 0; }
+  .app, .app.no-roster { grid-template-columns: var(--rail-w) 220px minmax(0, 1fr) 0; }
   .roster { display: none; }
   .app.show-roster .roster { display: flex; position: fixed; z-index: 4; top: 48px; right: 0; bottom: var(--statusbar-height); width: 260px; box-shadow: -8px 0 24px #0003; }
 }
@@ -646,7 +691,7 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .shout-bar .talk-group select { width: 110px; }
 
 /* ===== 底部状态栏(参照 YY) ===== */
-.app { grid-template-rows: 48px minmax(0, 1fr) 36px; grid-template-areas: 'bar bar bar' 'side main roster' 'foot foot foot'; }
+.app { grid-template-rows: 48px minmax(0, 1fr) 36px; grid-template-areas: 'bar bar bar bar' 'rail side main roster' 'foot foot foot foot'; }
 .statusbar { grid-area: foot; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); }
 .sb-main { flex: 1 0 auto; min-width: 0; display: flex; align-items: center; gap: 2px; }
 .sb-avatar { flex: none; padding: 2px; border: 0; border-radius: 50%; background: transparent; }

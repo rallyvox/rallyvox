@@ -5,7 +5,7 @@ import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
-import { canEnter, canPersonalListen, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, roles } from '../public/model.js';
+import { canEnter, canHear, canPersonalListen, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles } from '../public/model.js';
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
@@ -452,13 +452,29 @@ export function guildSummaries(userId) {
     return { id: guildId, number: guild.number, name: guild.name, accent: guild.accent, logo: guild.logo, role: self.role, unread, mention, inVoice: spot?.guildId === guildId };
   });
 }
-// 本人当前语音所在(可能不是正在浏览的社区)
-export function voiceOf(userId) {
+// 本人当前语音所在(可能不是正在浏览的社区)。viewGuildId:正在浏览的社区
+export function voiceOf(userId, viewGuildId) {
   const spot = presence.get(userId);
   const g = spot && guildData(spot.guildId);
   const room = g?.rooms.find(item => item.id === spot.room);
-  // 说话 / 优先发言 / 旁听态一并给出:跨社区浏览时成员列表里没有本人的语音位置,底部语音条靠这里显示
-  return room ? { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [] } : null;
+  if (!room) return null;
+  // 说话 / 优先发言 / 旁听态一并给出:跨社区浏览时成员列表里没有本人的语音位置,底部语音条靠这里显示。
+  // canTalk:按语音所在社区的身份与频道,此刻能不能在本频道讲话(跨社区浏览时前端拿不到那边的成员与频道,不用猜)
+  const self = g.members.find(item => item.id === userId);
+  const view = { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room)) };
+  // 跨社区浏览时另给 prioritySpeakers:语音所在社区里此刻我听得到的优先发言者(喊话 / 广播 / 开着优先发言的频道管理者),前端据此压低其余人的音量。
+  // 只在跨社区时算(同社区时前端按成员表自己算),免得每次推送都给每个在线的人扫一遍在线表
+  if (viewGuildId !== undefined && viewGuildId !== g.id) {
+    const listener = { id: userId, room: spot.room, listening: spot.listening || [] };
+    view.prioritySpeakers = [];
+    for (const [id, other] of presence) {
+      if (!other.talking || other.guildId !== g.id || id === userId) continue;
+      const member = g.members.find(item => item.id === id);
+      const speaker = member && { ...member, room: other.room, talking: other.talking, priority: other.priority };
+      if (speaker && canHear(speaker, listener, g.rooms) && isPrioritySpeaker(speaker, g.rooms.find(item => item.id === other.room))) view.prioritySpeakers.push(id);
+    }
+  }
+  return view;
 }
 // 全局账号的本人视图:未登录为 null;外部身份(含小号)只给本人
 const accountView = user => user && { id: user.id, username: user.username || null, name: user.name, avatar: user.avatar ?? null, bio: user.bio || '', tags: user.tags || [], nameColor: user.nameColor || '',
@@ -470,7 +486,7 @@ export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g
   if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null };
   const user = userById(id);
   const self = publicById.get(id);
-  const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
+  const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
   // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
   if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly, sfu: shared.sfu, ...personal };
   const visibleRooms = skip.messages || new Set(shared.rooms.filter(room => canEnter(self, room, shared.guild)).map(room => room.id));

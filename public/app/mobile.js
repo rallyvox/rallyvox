@@ -42,7 +42,8 @@ export function initMobile(ctx) {
 
   // ===== 语音控制台:常驻语音条(状态栏)展开成底部抽屉 =====
   function setConsole(open) {
-    open = Boolean(open && isMobile() && ctx.state.member?.room);
+    // 跨社区浏览时 member.room 为空,语音在 state.voice 里,控制台照样能展开(挂断、设置、说话方式)
+    open = Boolean(open && isMobile() && (ctx.state.member?.room || ctx.state.voice?.roomId));
     if (bar.classList.contains('expanded') === open) return;
     bar.classList.toggle('expanded', open);
     expandButton.setAttribute('aria-expanded', String(open));
@@ -51,9 +52,9 @@ export function initMobile(ctx) {
     ctx.fillMicTime();
   }
   expandButton.onclick = () => setConsole(!bar.classList.contains('expanded'));
-  // 点语音条左侧的频道信息也能展开(挂断按钮除外)
+  // 点语音条左侧的频道信息也能展开(挂断按钮除外;跨社区时的「社区名 · 频道名」是回原社区,不展开)
   $('#voice-link').addEventListener('click', event => {
-    if (isMobile() && !bar.classList.contains('expanded') && event.target.closest('.sb-room, .voice-mode, .sb-quality')) setConsole(true);
+    if (isMobile() && !bar.classList.contains('expanded') && event.target.closest('.sb-room:not(.sb-home), .voice-mode, .sb-quality')) setConsole(true);
   });
   // 控制台里的麦序操作:作用于我所在的语音频道(公屏舞台上那一份作用于正在看的频道)
   $('#voice-console').onclick = async event => {
@@ -79,31 +80,35 @@ export function initMobile(ctx) {
   backdrop.addEventListener('pointerdown', () => { sheetWasOpen = !$('#context-menu').hidden || !$('#profile-card').hidden; }, true);
   backdrop.addEventListener('click', () => { if (!sheetWasOpen) setConsole(false); });
 
-  // ===== 频道行长按:打开频道操作抽屉(安卓长按本身会触发右键菜单事件,iOS 不会,这里补上)=====
-  let pressTimer, pressed, pressX, pressY;
-  const cancelPress = () => { clearTimeout(pressTimer); pressTimer = undefined; };
-  $('#channels').addEventListener('pointerdown', event => {
-    const room = event.pointerType === 'touch' && event.target.closest('[data-room]')?.dataset.room;
-    if (!room || !ctx.state.member) return;
-    const { clientX: x, clientY: y } = event;
-    cancelPress();
-    [pressX, pressY] = [x, y];
-    pressTimer = setTimeout(() => {
-      pressTimer = undefined;
-      pressed = true; // 手指抬起时那一下点击不再当作「选中频道」
-      if ($('#context-menu').hidden) ctx.openRoomMenu(room, x, y);
-    }, 500);
-  });
-  for (const type of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) $('#channels').addEventListener(type, event => {
-    // 与按下位置比距离(iOS 触屏上 movementX / movementY 恒为 0)
-    if (type !== 'pointermove' || Math.hypot(event.clientX - pressX, event.clientY - pressY) > 10) cancelPress();
-  }, { passive: true });
-  $('#channels').addEventListener('click', event => {
-    if (!pressed) return;
-    pressed = false;
-    event.stopImmediatePropagation();
-    event.preventDefault();
-  }, true);
+  // ===== 长按:频道行打开频道操作抽屉,社区栏图标打开社区操作抽屉(安卓长按本身会触发右键菜单事件,iOS 不会,这里补上)=====
+  function longPress(container, attribute, open) {
+    let pressTimer, pressed, pressX, pressY;
+    const cancelPress = () => { clearTimeout(pressTimer); pressTimer = undefined; };
+    container.addEventListener('pointerdown', event => {
+      const id = event.pointerType === 'touch' && event.target.closest(`[${attribute}]`)?.getAttribute(attribute);
+      if (!id || !ctx.state.account) return;
+      const { clientX: x, clientY: y } = event;
+      cancelPress();
+      [pressX, pressY] = [x, y];
+      pressTimer = setTimeout(() => {
+        pressTimer = undefined;
+        pressed = true; // 手指抬起时那一下点击不再当作「选中」
+        if ($('#context-menu').hidden) open(id, x, y);
+      }, 500);
+    });
+    for (const type of ['pointerup', 'pointercancel', 'pointermove', 'scroll']) container.addEventListener(type, event => {
+      // 与按下位置比距离(iOS 触屏上 movementX / movementY 恒为 0)
+      if (type !== 'pointermove' || Math.hypot(event.clientX - pressX, event.clientY - pressY) > 10) cancelPress();
+    }, { passive: true });
+    container.addEventListener('click', event => {
+      if (!pressed) return;
+      pressed = false;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+    }, true);
+  }
+  longPress($('#channels'), 'data-room', (room, x, y) => ctx.state.member && ctx.openRoomMenu(room, x, y));
+  longPress($('#guild-rail'), 'data-guild-id', (id, x, y) => ctx.openGuildMenu(id, x, y));
 
   // ===== 软键盘:可视区域变矮时,把整个界面压到键盘上方,并让出 Tab 栏与语音条的位置给输入框 =====
   const viewport = window.visualViewport;
@@ -142,7 +147,11 @@ export function initMobile(ctx) {
       me.dataset.member = self.id;
       setHtml(me, avatar({ ...self, talking: null }));
     }
-    const { count, mention } = ctx.unreadSummary();
+    // 「频道」角标连别的社区的未读与 @ 一起算:切到聊天页时也能察觉别的社区来了新消息
+    const others = (ctx.state.guilds || []).filter(item => !(self && item.id === ctx.state.guild?.id));
+    const here = ctx.unreadSummary();
+    const count = here.count + others.reduce((sum, item) => sum + item.unread, 0);
+    const mention = here.mention || others.some(item => item.mention);
     const unread = tabbar.querySelector('[data-tab=channels] .tab-badge');
     unread.hidden = !count;
     unread.classList.toggle('mention', mention);
@@ -153,11 +162,13 @@ export function initMobile(ctx) {
     online.hidden = !onlineCount;
     ctx.setText(online, String(onlineCount));
     const room = self?.room && rooms().find(item => item.id === self.room);
-    if (!room) setConsole(false);
+    // 跨社区浏览:语音在别的社区,这里没有那边的成员与麦序,控制台只放说话方式切换(挂断、设置在语音条上)
+    const inVoice = Boolean(room || ctx.state.voice?.roomId);
+    if (!inVoice) setConsole(false);
     // 控制台内容只在展开时画(收起时不占开销)
     const open = bar.classList.contains('expanded');
-    setHtml($('#voice-console'), room && open ? `<div class="vc-grid">${members().filter(member => member.room === room.id).map(member =>
-      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}` : '');
+    setHtml($('#voice-console'), !inVoice || !open ? '' : !room ? modeSwitch() : `<div class="vc-grid">${members().filter(member => member.room === room.id).map(member =>
+      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}`);
   }
 
   return { isMobile, setTab, renderMobile, get mobileTab() { return tab; } };

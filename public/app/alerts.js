@@ -177,7 +177,17 @@ export function initAlerts(ctx) {
   // 10 秒内连续到达的提醒合并:第一条立即响,其余攒到窗口结束再响一次
   const alertBurstMs = 10_000;
   let alertBurst;
-  function receiveAlert({ id, kind }) {
+  // 别的社区的作战通知(人正在看 B,A 发了集结):那边的通知列表不在本地,照常响铃、弹系统通知,
+  // 再给一条带「去看看」按钮的提示,点了切到那个社区(横幅与响应在那边照常出现)
+  function receiveAwayAlert({ kind, guildId, guildName }) {
+    const title = tr(kind === 'new' ? 'app.alert.otherGuild' : 'app.alert.otherGuildRemind', { guild: guildName });
+    voice.playAlertSound(false);
+    if (desktop) desktop.emit('desktop-alert', { title, body: guildName });
+    else if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body: guildName, tag: `guild:${guildId}` });
+    notify(title, { label: tr('app.alert.goGuild'), run: () => ctx.switchGuild(guildId) });
+  }
+  function receiveAlert({ id, kind, guildId, guildName }) {
+    if (guildId && guildId !== ctx.state.guild?.id) return receiveAwayAlert({ kind, guildId, guildName });
     const alert = visibleAlerts().find(item => item.id === id);
     if (!alert) return;
     hiddenAlerts.delete(id);

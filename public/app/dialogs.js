@@ -67,6 +67,8 @@ export function initDialogs(ctx) {
       <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${tr('app.guild.number', { number: guild.number })}</button></div>
       ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildProfile')}" aria-label="${tr('ui.guildProfile')}">${icon('gear')}</button>` : ''}</div>` : '');
   }
+  $('#guild-leave').onclick = () => ctx.guildAction('guild-leave', ctx.state.guild.id);
+  $('#guild-delete').onclick = () => ctx.guildAction('guild-delete', ctx.state.guild.id);
   // 点频道号复制;点卡片其余位置打开社区资料
   $('#guild-card').onclick = event => {
     if (event.target.closest('[data-copy-number]')) copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
@@ -101,6 +103,11 @@ export function initDialogs(ctx) {
     form.elements.reception.innerHTML = rooms().map(room => `<option value="${esc(room.id)}"${room.minRole && room.id !== guild.reception ? ' disabled' : ''}>${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
     form.elements.reception.value = guild.reception;
     form.elements.guestsReceptionOnly.checked = guild.guestsReceptionOnly;
+    form.elements.publicJoin.checked = guild.publicJoin;
+    // 危险操作区:非频道所有者可退出;频道所有者或站长可解散(服务器上只剩这一个社区时服务端会拒绝)
+    const role = ctx.state.member.role;
+    $('#guild-leave').hidden = role === 'owner';
+    $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
     form.elements.lang.value = guild.lang;
     // 常用时区;社区存了列表外的时区时补一项,避免保存时丢失
     const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
@@ -112,7 +119,7 @@ export function initDialogs(ctx) {
   bindForm('#guild-form', async values => {
     if (logoData) await api('/api/upload', { purpose: 'logo', data: logoData });
     if (bannerData) await api('/api/upload', { purpose: 'banner', data: bannerData });
-    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on' });
+    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on' });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传
@@ -198,13 +205,14 @@ export function initDialogs(ctx) {
     else document.documentElement.style.removeProperty('--accent');
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', color || '#0284c7');
   }
-  function renderAccents(row, value) {
+  // customId:自定义颜色框的 id(社区资料与新建社区两处各自一个,不能重名)
+  function renderAccents(row, value, customId) {
     const personal = row.id === 'accent-row';
     const guildColor = ctx.state.guild?.accent || '#0284c7';
     const custom = value && !accents[value];
     row.innerHTML = `${personal ? `<label class="swatch follow-swatch" title="${esc(tr('app.accent.followHint'))}"><input type="radio" name="accent" value="" ${value ? '' : 'checked'}><span style="--c:${guildColor}"></span><small class="follow truncate">${esc(tr('app.accent.follow'))}</small></label>` : ''}
     ${Object.entries(accents).map(([color, name]) => `<label class="swatch" title="${tr(name)}" style="--c:${color}"><input type="radio" name="accent" value="${color}" aria-label="${tr(name)}" ${value === color ? 'checked' : ''}><span></span></label>`).join('')}
-    <label class="swatch custom-swatch ${custom ? 'selected' : ''}" title="${tr('app.accent.custom')}" style="--c:${esc(value || guildColor)}"><input type="color" id="${personal ? 'accent-custom' : 'guild-accent-custom'}" value="${esc(value || guildColor)}" aria-label="${tr('app.accent.customLabel')}"><span></span>${icon('plus')}</label>`;
+    <label class="swatch custom-swatch ${custom ? 'selected' : ''}" title="${tr('app.accent.custom')}" style="--c:${esc(value || guildColor)}"><input type="color" id="${customId || (personal ? 'accent-custom' : 'guild-accent-custom')}" value="${esc(value || guildColor)}" aria-label="${tr('app.accent.customLabel')}"><span></span>${icon('plus')}</label>`;
   }
   for (const row of document.querySelectorAll('.accent-row')) {
     row.oninput = event => {
@@ -607,6 +615,6 @@ export function initDialogs(ctx) {
 
   return {
     renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
-      openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings,
+      openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
   };
 }

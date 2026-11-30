@@ -23,6 +23,14 @@ html, body { overflow: hidden; overscroll-behavior: none; }
   grid-area: view; display: flex; position: static; width: auto; min-width: 0; min-height: 0; border: 0; box-shadow: none; visibility: hidden;
 }
 .app[data-tab='channels'] .sidebar, .app[data-tab='chat'] .main, .app[data-tab='members'] .roster { visibility: visible; }
+/* 社区栏:只在频道页出现,窄条贴左与侧栏并排(参照 Discord / KOOK 手机端);聊天、成员页把整个宽度留给内容 */
+.guild-rail { grid-area: view; justify-self: start; z-index: 1; width: 52px; visibility: hidden; }
+.app[data-tab='channels'] .guild-rail { visibility: visible; }
+.app.has-rail .sidebar { margin-left: 52px; }
+/* 零社区引导页:盖住内容区、语音条与 Tab 栏;顶栏不显示别人的社区名 */
+.empty-guild { grid-row: 3 / -1; grid-column: 1 / -1; }
+.app.no-guild .titlebar .guild-open { display: none; }
+.app.no-guild .app-brand { display: flex; }
 
 /* ===== 二、顶栏:Logo + 名称,右侧只留手机上用得着的入口 ===== */
 .titlebar { gap: 6px; padding: var(--safe-t) 6px 0 12px; }
