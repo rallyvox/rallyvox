@@ -5,7 +5,7 @@ mod hotkey;
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -21,9 +21,26 @@ use tauri::{
 /// 悬浮窗是否处于「调整位置」状态(可拖动、不穿透)
 static OVERLAY_UNLOCKED: AtomicBool = AtomicBool::new(false);
 
-/// 保存服务器地址的配置文件:%APPDATA%\com.echoguild.desktop\server.txt
+/// 保存服务器地址的配置文件:%APPDATA%\app.rallyvox.desktop\server.txt
 fn config_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir().map(|dir| dir.join("server.txt"))
+}
+
+/// 标识符由 com.echoguild.desktop 改为 app.rallyvox.desktop:新配置目录还不存在、旧目录有 server.txt 时,
+/// 把 server.txt 与 lang.txt 复制过来。只复制不删旧目录,失败就按新用户首次启动处理。
+/// 只在新目录不存在时迁移,免得「更换服务器」删掉 server.txt 后重启又被旧地址填回
+fn migrate_old_config(dir: &Path) {
+    let Some(old) = dir.parent().map(|parent| parent.join("com.echoguild.desktop")) else { return };
+    if dir.exists() || !old.join("server.txt").is_file() {
+        return;
+    }
+    for name in ["server.txt", "lang.txt"] {
+        if old.join(name).is_file() {
+            if let Err(error) = fs::create_dir_all(dir).and_then(|_| fs::copy(old.join(name), dir.join(name))) {
+                eprintln!("无法迁移旧版配置 {name}:{error}");
+            }
+        }
+    }
 }
 
 /// 桌面端界面语言:网页启动与切换语言时经 desktop-lang 同步,保存在同目录 lang.txt
@@ -309,6 +326,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![connect])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Ok(dir) = handle.path().app_config_dir() {
+                migrate_old_config(&dir);
+            }
             let server = saved_server(&handle);
             let lang = saved_lang(&handle);
             if let Some(server) = &server {
@@ -361,7 +381,30 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_alert, parse_icon, parse_lang, server_origin, tray_labels};
+    use super::{migrate_old_config, parse_alert, parse_icon, parse_lang, server_origin, tray_labels};
+    use std::fs;
+
+    #[test]
+    fn migrates_old_config_only_into_missing_new_dir() {
+        let root = std::env::temp_dir().join(format!("rallyvox-migrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("com.echoguild.desktop"), root.join("app.rallyvox.desktop"));
+        // 旧目录没有 server.txt:不迁移、不建新目录
+        migrate_old_config(&new);
+        assert!(!new.exists());
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("server.txt"), "https://voice.example.com/").unwrap();
+        fs::write(old.join("lang.txt"), "en").unwrap();
+        migrate_old_config(&new);
+        assert_eq!(fs::read_to_string(new.join("server.txt")).unwrap(), "https://voice.example.com/");
+        assert_eq!(fs::read_to_string(new.join("lang.txt")).unwrap(), "en");
+        assert!(old.join("server.txt").is_file(), "旧目录保留");
+        // 「更换服务器」删掉新 server.txt 后重启:新目录已存在,不再填回旧地址
+        fs::remove_file(new.join("server.txt")).unwrap();
+        migrate_old_config(&new);
+        assert!(!new.join("server.txt").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn accepts_only_square_rgba_icons_of_sane_size() {

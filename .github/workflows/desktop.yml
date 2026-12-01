@@ -1,0 +1,86 @@
+# 构建 Windows 桌面端(Tauri 2):NSIS 安装版 + 免安装便携版,始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件
+name: desktop
+
+on:
+  # 推 v* 标签时与 docker 镜像并行构建
+  push:
+    tags: ["v*"]
+  # 手动触发:测试构建,或为已发布的版本补传桌面安装包
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "上传到哪个 Release(如 v0.3.0);留空则只构建,产物保留在 Workflow Artifacts"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# 同一 ref 被新的构建取代时取消旧构建;标签(发版)的构建不取消
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # 缓存依赖与 target,以及 ~/.cargo/bin 里装好的 cargo-tauri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      # 缓存命中且已是最新 2.x 时 cargo install 直接跳过,不再重编 CLI
+      - name: 安装 tauri-cli v2
+        run: cargo install tauri-cli --version "^2" --locked
+
+      # -- 之后的参数传给 cargo build:按已提交的 Cargo.lock 构建
+      - name: 构建 NSIS 安装包
+        run: cargo tauri build -- --locked
+
+      - name: 规范化产物命名
+        run: |
+          $ver = (Get-Content tauri.conf.json -Raw | ConvertFrom-Json).version
+          $out = "${{ runner.temp }}/desktop-dist"
+          $portable = "${{ runner.temp }}/desktop-portable"
+          New-Item -ItemType Directory -Force $out, $portable | Out-Null
+          $setup = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($setup.Count -ne 1) { throw "应恰好有 1 个 NSIS 安装包,实际 $($setup.Count) 个" }
+          Copy-Item $setup[0].FullName "$out/RallyVox-$ver-windows-x64-setup.exe"
+          # 便携版:主程序改名为 RallyVox.exe 后单独打包
+          Copy-Item target/release/echo-guild-desktop.exe "$portable/RallyVox.exe"
+          Compress-Archive -Path "$portable/RallyVox.exe" -DestinationPath "$out/RallyVox-$ver-windows-x64-portable.zip" -Force
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rallyvox-desktop-windows-x64
+          path: ${{ runner.temp }}/desktop-dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+      # 推标签取该标签;手动触发取 release_tag 输入。Release 还没建时只提示,不让构建失败
+      - name: 上传到 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          if (-not $env:TAG) {
+            Write-Output "未指定 Release 标签,产物已保留在 Workflow Artifacts 中"
+            exit 0
+          }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output "::notice::Release $env:TAG 尚未创建,产物已保留在 Workflow Artifacts 中;建好 Release 后可手动触发本流程并填写 release_tag 补传"
+            exit 0
+          }
+          gh release upload $env:TAG (Get-ChildItem "${{ runner.temp }}/desktop-dist/*").FullName --clobber
