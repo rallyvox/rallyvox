@@ -1,4 +1,4 @@
-// 外部集成:EVE 集成配置弹窗、账号与安全里的 EVE 角色、SSO 跳回提示、外部接口令牌弹窗
+// 外部集成:社区设置中心的「游戏集成」(游戏插件清单与 EVE 配置面板)与外部接口令牌、账号与安全里的 EVE 角色、SSO 跳回提示
 import { roles } from '../model.js';
 import { setHtml } from '../overlay-view.js';
 
@@ -39,10 +39,8 @@ export function initIntegrations(ctx) {
 
   // 外部接口令牌(MA+):列表只有前缀,明文只在创建后显示一次
   function renderBotTokens() {
-    // 失去管理权限(被降级)后收起这两个管理弹窗,不留旧数据在屏幕上
-    if (!ctx.state.plugins) $('#eve-dialog').close();
+    // 失去管理权限(被降级)后清掉令牌列表与刚生成的明文,不留旧数据在屏幕上
     if (!ctx.state.botTokens) {
-      $('#bot-tokens-dialog').close();
       setHtml($('#bot-token-list'), '');
       $('#bot-token-value').value = '';
       $('#bot-token-new').hidden = true;
@@ -55,14 +53,11 @@ export function initIntegrations(ctx) {
       return `<div class="ban-row"><div><strong class="truncate" title="${esc(item.name)}">${esc(item.name)} · ${esc(item.prefix)}…</strong><small class="bot-scopes">${item.scopes.map(scope => `<span class="badge" style="--badge:var(--green)">${tr(`app.bot.scope.${scope}`)}</span>`).join('')}</small><small class="truncate" title="${summary}">${summary}</small></div><button class="button" type="button" data-bot-revoke="${esc(item.id)}">${tr('app.bot.revoke')}</button></div>`;
     }).join('') : `<p class="empty">${tr('app.bot.empty')}</p>`);
   }
-  $('#bot-tokens-open').onclick = () => {
-    $('#guild-dialog').close();
-    $('#bot-tokens-dialog').showModal();
-  };
-  // 关闭弹窗即清掉明文
-  $('#bot-tokens-dialog').addEventListener('close', () => {
+  // 关闭社区设置中心即清掉令牌明文,游戏配置面板也收回列表态
+  $('#guild-dialog').addEventListener('close', () => {
     $('#bot-token-value').value = '';
     $('#bot-token-new').hidden = true;
+    closeGameConfig();
   });
   bindForm('#bot-token-form', async values => {
     const scopes = ['members:read', 'members:write', 'alerts:write', 'ops:read'].filter(scope => values[scope] === 'on');
@@ -94,7 +89,9 @@ export function initIntegrations(ctx) {
     $('#eve-callback').value = `${location.origin}/api/auth/eve/callback`;
     $('#eve-primary-query').value = $('#eve-add-query').value = '';
     renderEve();
-    $('#eve-dialog').showModal();
+    $('#game-list').hidden = true;
+    $('#game-config').hidden = false;
+    $('#game-config').closest('.hub-body').scrollTop = 0;
   }
   function renderEve() {
     const form = $('#eve-form');
@@ -124,11 +121,38 @@ export function initIntegrations(ctx) {
     const sample = main || { corpTicker: 'CORP', name: 'PilotName' };
     setText($('#eve-preview'), form.elements.syncNickname.checked ? tr('app.eve.preview', { name: `[${sample.corpTicker}] ${sample.name}` }) : '');
   }
-  $('#eve-open').onclick = () => {
-    $('#guild-dialog').close();
-    openEve();
+  // 配置面板收回列表态:清掉草稿与表单里的配置(含被降级、换社区、关闭设置中心时),不留旧值
+  function closeGameConfig() {
+    eveDraft = undefined;
+    $('#eve-form').reset();
+    $('#game-config').hidden = true;
+    $('#game-list').hidden = false;
+  }
+  $('#game-back').onclick = closeGameConfig;
+
+  // ===== 游戏插件清单(声明式):每款游戏一张卡片,点「配置」在内容区就地换成它的配置面板;接第二款游戏时在这里加一项 =====
+  const GAME_PLUGINS = [{
+    id: 'eve', name: 'EVE Online', description: 'app.games.eveDesc', open: openEve,
+    // 卡片摘要:当前模式下的主军团 / 主联盟
+    summary: cfg => {
+      const primary = cfg.primary?.type === cfg.scopeMode ? cfg.primary : null;
+      return `${tr(cfg.scopeMode === 'corp' ? 'app.eve.primaryCorp' : 'app.eve.primaryAlliance')} · ${primary ? `[${primary.ticker}] ${primary.name}` : tr('app.eve.notSet')}`;
+    },
+  }];
+  function renderGames() {
+    const plugins = ctx.state.plugins;
+    setHtml($('#game-list'), plugins ? GAME_PLUGINS.map(game => {
+      const cfg = plugins[game.id];
+      const summary = esc(game.summary(cfg));
+      return `<article class="game-card"><div class="game-head"><strong class="truncate">${esc(game.name)}</strong><span class="badge" style="--badge:var(${cfg.enabled ? '--green' : '--muted'})">${tr(cfg.enabled ? 'app.games.on' : 'app.games.off')}</span></div>
+      <small>${tr(game.description)}</small><small class="truncate" title="${summary}">${summary}</small>
+      <button class="button" type="button" data-game="${game.id}">${tr('app.games.configure')}</button></article>`;
+    }).join('') : '');
+  }
+  $('#game-list').onclick = event => {
+    const id = event.target.closest('[data-game]')?.dataset.game;
+    if (id) GAME_PLUGINS.find(game => game.id === id).open();
   };
-  $('#eve-dialog').addEventListener('close', () => { eveDraft = undefined; });
   $('#eve-form').oninput = event => {
     const { dataset, value } = event.target;
     if (dataset.ruleRole) {
@@ -194,6 +218,6 @@ export function initIntegrations(ctx) {
 
 
   return {
-    renderAccountEve, renderBotTokens,
+    renderAccountEve, renderBotTokens, renderGames, closeGameConfig,
   };
 }

@@ -211,7 +211,7 @@ a.button.block { display: flex; }
 .banner-preview { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 10px; background: var(--panel-2); }
 .banner-preview:empty { display: none; }
 .banner-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.banner-actions { display: flex; align-items: center; gap: 12px; }
+.banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 #sidebar-invite { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 10px 0; border-color: var(--green); color: var(--green-strong); }
 #sidebar-invite:hover { background: var(--green-soft); }
 #sidebar-invite svg { width: 16px; height: 16px; }
@@ -387,7 +387,41 @@ button.member-row:hover { background: var(--hover); }
 /* ===== 弹窗与提示 ===== */
 dialog { width: min(400px, calc(100% - 32px)); padding: 20px; border: 0; border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 20px 60px #0000004d; }
 dialog:modal { max-height: calc(100dvh - 64px); margin: auto; overflow: auto; overscroll-behavior: contain; }
-#settings-dialog, #guild-dialog, #room-dialog, #eve-dialog { width: min(720px, calc(100% - 32px)); }
+#room-dialog { width: min(720px, calc(100% - 32px)); }
+/* ===== 两座分栏设置中心(社区设置 / 个人设置):吸顶标题栏下,左侧分区导航 + 右侧独立纵向滚动的内容区 ===== */
+#settings-dialog, #guild-dialog { width: min(840px, calc(100% - 32px)); height: min(620px, calc(100dvh - 64px)); }
+/* 普通成员只有只读概览:窄一些,高度随内容 */
+#guild-dialog:has(.guild-edit.readonly) { width: min(480px, calc(100% - 32px)); height: fit-content; }
+dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: auto minmax(0, 1fr); gap: 0; padding-bottom: 0; }
+.hub { display: grid; grid-template-columns: 180px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; margin: 0 -20px; }
+.hub-nav { display: grid; align-content: start; gap: 4px; padding: 12px 10px; border-right: 1px solid var(--line); overflow-y: auto; }
+.hub-nav button { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; text-align: left; }
+.hub-nav button:hover { background: var(--hover); color: var(--text); }
+.hub-nav button[aria-current] { background: var(--green-soft); color: var(--green-strong); }
+.hub-nav svg { flex: none; width: 18px; height: 18px; }
+.guild-edit.readonly .hub-nav { display: none; }
+.hub-body { min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px 20px; }
+.hub-pane, .hub-form, .hub-section { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; min-width: 0; }
+/* 个人设置的偏好表单横跨 4 个分区,本身不占版面 */
+.hub-prefs { display: contents; }
+.hub-pane h3 { font-size: var(--fs-md); }
+/* 同一分区里上下两块:一条分隔线隔开 */
+.hub-section + .hub-section, .hub-form + .hub-section { padding-top: 16px; border-top: 1px solid var(--line); }
+.hub-form > .button.primary { justify-self: start; min-width: 96px; }
+.hub-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.hub-back { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }
+.hub-back svg { flex: none; width: 16px; height: 16px; }
+/* 游戏集成:每款游戏一张卡片 */
+.game-list { display: grid; gap: 10px; }
+.game-card { display: grid; gap: 6px; min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+.game-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.game-head .badge { flex: none; }
+.game-card .button { justify-self: start; margin-top: 4px; }
+.alerts-webhooks { justify-self: start; }
+/* 内容区自己会滚动:里面的列表不再另设高度上限,免得滚动套滚动;头图预览不铺满宽内容区 */
+.hub-body .ban-list { max-height: none; overflow: visible; }
+.guild-edit:not(.readonly) #guild-banner-preview { max-width: 400px; }
+.bot-token-form > .button { justify-self: start; min-width: 96px; }
 dialog::backdrop { background: #0b1a1166; backdrop-filter: blur(2px); }
 .dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 36px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 36px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }

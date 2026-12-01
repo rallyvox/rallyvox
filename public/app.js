@@ -434,7 +434,7 @@ function renderVoice() {
     part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${voiceRoom && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
       : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
     ...(canPriority(self, myRoom) ? [part('priority', `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>`)] : []),
-    part('settings', `<button class="panel-btn" type="button" data-action="settings" title="${tr('app.voice.settings')}" aria-label="${tr('app.voice.settings')}">${icon('gear')}</button>`),
+    part('settings', `<button class="panel-btn" type="button" data-action="settings" title="${tr('ui.userSettings')}" aria-label="${tr('ui.userSettings')}">${icon('gear')}</button>`),
     part('sep', '<span class="sb-sep"></span>'),
     part('status', '<span class="sb-status"></span>'),
   ] : [
@@ -548,7 +548,7 @@ function render() {
   // 旧版无密码账号:提示设置用户名和密码(用 EVE 等外部身份登录的账号不提示,可随时在「账号与安全」补设)
   if (state.account && !state.account.hasPassword && !state.account.identities.length && !promptedAccount) {
     promptedAccount = true;
-    openAccount();
+    openUserSettings('account');
   }
   $('#channel-add').toggleAttribute('hidden', !self || !(canShout(self.role) || self.role === 'ca'));
   const mode = current.mode && current.mode !== 'free' ? modes[current.mode] : null;
@@ -578,6 +578,7 @@ function render() {
   renderPip();
   renderBans();
   renderLogs();
+  renderGuildHub();
   renderTyping();
   renderAlerts();
 }
@@ -1236,7 +1237,7 @@ function accept(next, incremental = false) {
   }
   applyAccent();
   for (const link of document.querySelectorAll('.eve-login')) link.hidden = !next.guild?.eveLogin;
-  if ($('#account-dialog').open) renderAccountEve();
+  if ($('#settings-dialog').open) renderAccountEve();
   openPendingRoom();
   if (next.now) clockOffset = next.now - Date.now();
   // 游客离开接待频道(或被降为游客时不在接待频道):收回麦克风,其他频道只能听。
@@ -1516,8 +1517,8 @@ async function signedIn(result) {
   if (linkInvite) acceptInviteLink();
 }
 
-// ===== 账号与安全 =====
-function openAccount() {
+// ===== 账号与安全(个人设置中心的一个分区):打开设置中心时填好 =====
+function fillAccount() {
   const form = $('#account-form');
   const has = state.account?.hasPassword;
   $('#account-title').textContent = has ? tr('app.account.security') : tr('app.account.setup');
@@ -1526,20 +1527,15 @@ function openAccount() {
   $('#old-password-field').hidden = !has;
   form.elements.oldPassword.required = Boolean(has);
   renderAccountEve();
-  $('#account-dialog').showModal();
 }
-$('#account-open').onclick = () => {
-  $('#settings-dialog').close();
-  openAccount();
-};
-// 退出登录:资料卡与「账号与安全」弹窗共用
+// 退出登录:资料卡与「账号与安全」分区共用
 async function logout() {
   await api('/api/logout', {}).catch(() => {});
   events?.close();
   stopRetry();
   stopTalk();
   voice.releaseMic();
-  $('#account-dialog').close();
+  $('#settings-dialog').close();
   accept({ label: state.label, guild: state.guild, member: null });
   showAuth('login');
 }
@@ -2164,10 +2160,7 @@ const onAction = async event => {
     return api('/api/queue', { room: selected, action: queueAction }).catch(error => notify(error.message));
   }
   const action = event.target.closest('[data-action]')?.dataset.action;
-  if (action === 'settings') {
-    renderSettings();
-    return $('#settings-dialog').showModal();
-  }
+  if (action === 'settings') return openUserSettings();
   // 状态栏下拉:说话模式、定向喊话目标(复用右键菜单样式)
   if (action === 'talk-mode') {
     const ptt = settings.mode !== 'vad';
@@ -2272,6 +2265,7 @@ $('#theme-toggle').onclick = () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   localStorage.setItem('echo-theme', next);
   applyTheme(next);
+  if ($('#settings-dialog').open) renderSettings();
 };
 
 // 成员列表显隐:宽屏为收起,窄屏为抽屉
@@ -2469,11 +2463,11 @@ const ctx = {
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary, memberVolume, coarse,
-    guildAction, openGuildMenu, switchGuild, away,
+    guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount,
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
-    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
+    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
   composers, clearDraft, updateMessage, removeMessage,

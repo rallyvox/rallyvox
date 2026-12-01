@@ -68,10 +68,7 @@ export function initMobile(ctx) {
     if (!action || (action === 'clear' && !await ctx.confirmBox(tr('app.queue.confirmClear'), { danger: true }))) return;
     api('/api/queue', { room: ctx.state.member.room, action }).catch(error => notify(error.message));
   };
-  $('#m-settings').onclick = () => {
-    ctx.renderSettings();
-    $('#settings-dialog').showModal();
-  };
+  $('#m-settings').onclick = () => ctx.openUserSettings();
 
   // ===== 遮罩:资料卡 / 菜单 / 控制台以底部抽屉出现时垫在下面(显示与否由 mobile.css 按抽屉状态决定)=====
   // 点遮罩只关最上面那一层:菜单与资料卡由主文件原有的「点外面即关」处理,它们都没开时才收起控制台

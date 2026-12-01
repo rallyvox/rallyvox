@@ -295,6 +295,17 @@ dialog[open] { animation: sheet-up .2s ease-out; }
 #key-list, #key-list + p { display: none; }
 /* 手机上也没有游戏内展示(悬浮窗、OBS 叠加页)的场景 */
 #settings-form fieldset:has([name=overlay]), #settings-form .obs-row { display: none; }
+/* 两座设置中心:贴底抽屉铺满高度;左侧导航变成标题栏下的单行横滑分段条,下面是内容区。
+   个人设置里「快捷键」「游戏内叠加」两个分区的内容手机上都不显示(见上面两条),导航里也不出现 */
+#settings-dialog, #guild-dialog { height: calc(100dvh - 24px - var(--safe-t)); }
+#guild-dialog:has(.guild-edit.readonly) { height: fit-content; }
+dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
+.hub { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.hub-nav { display: flex; gap: 6px; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; white-space: nowrap; }
+.hub-nav button { flex: none; min-height: 36px; padding: 0 12px; border-radius: 99px; }
+.hub-body { padding: 14px 16px calc(20px + var(--safe-b)); }
+.hub-pair { grid-template-columns: minmax(0, 1fr); }
+#settings-nav :is([data-section=keys], [data-section=overlay]) { display: none; }
 dialog.image-dialog { margin: auto; border-radius: 0; }
 .dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, 100dvh); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }
 .dm-window .modal-title { margin: 0; padding: 8px 10px; cursor: auto; touch-action: auto; }

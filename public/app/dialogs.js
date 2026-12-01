@@ -1,4 +1,4 @@
-// 独立弹窗:资料卡与编辑资料、社区资料与主色、频道新建 / 设置 / 分享、身份更换、黑名单、管理日志、邀请链接、重置密码、语音设置与按键绑定
+// 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)
 import { assignable, canSetListenFrom, canShout, isGlobal, manages, modes, roles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, setHtml } from '../overlay-view.js';
@@ -15,14 +15,13 @@ export function initDialogs(ctx) {
     $('#bans-open').toggleAttribute('hidden', !ctx.state.bans);
     setTip($('#bans-open'), `${tr('app.bans.name')}${ctx.state.bans?.length ? ` ${ctx.state.bans.length}` : ''}`);
     if (!ctx.state.bans) {
-      $('#bans-dialog').close();
       setHtml($('#ban-list'), '');
       return;
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong>${esc(ban.name)}</strong><small>${tr('app.bans.row', { actor: esc(ban.by), date: date.format(ban.at) })}${ban.reason ? ` · ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
   }
-  $('#bans-open').onclick = () => $('#bans-dialog').showModal();
+  $('#bans-open').onclick = () => openGuildSettings('moderation', 'bans');
   $('#ban-list').onclick = event => {
     const id = event.target.closest('[data-unban]')?.dataset.unban;
     if (id) api('/api/unban', { ban: id }).catch(error => notify(error.message));
@@ -32,7 +31,6 @@ export function initDialogs(ctx) {
   function renderLogs() {
     $('#logs-open').toggleAttribute('hidden', !ctx.state.logs);
     if (!ctx.state.logs) {
-      $('#logs-dialog').close();
       setHtml($('#log-list'), '');
       return;
     }
@@ -43,7 +41,7 @@ export function initDialogs(ctx) {
       return `<div class="ban-row"><div><strong>${esc(log.actorName)} ${esc(action)}${log.targetName ? ` ${esc(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
     }).join('') : `<p class="empty">${tr('app.logs.empty')}</p>`);
   }
-  $('#logs-open').onclick = () => $('#logs-dialog').showModal();
+  $('#logs-open').onclick = () => openGuildSettings('moderation', 'logs');
 
 
   // ===== 公会资料、频道号、分享 =====
@@ -65,7 +63,7 @@ export function initDialogs(ctx) {
     setHtml(card, ready ? `${guild.banner ? `<img class="gc-banner" src="/files/${esc(guild.banner)}" alt="">` : '<div class="gc-banner gc-default" aria-hidden="true"></div>'}
       <div class="gc-body"><span class="logo gc-logo" aria-hidden="true">${logo}</span>
       <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${tr('app.guild.number', { number: guild.number })}</button></div>
-      ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildProfile')}" aria-label="${tr('ui.guildProfile')}">${icon('gear')}</button>` : ''}</div>` : '');
+      ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildSettings')}" aria-label="${tr('ui.guildSettings')}">${icon('gear')}</button>` : ''}</div>` : '');
   }
   $('#guild-leave').onclick = () => ctx.guildAction('guild-leave', ctx.state.guild.id);
   $('#guild-delete').onclick = () => ctx.guildAction('guild-delete', ctx.state.guild.id);
@@ -77,10 +75,65 @@ export function initDialogs(ctx) {
 
   $('#guild-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
   $('#guild-dialog-number').onclick = () => copyText(String(ctx.state.guild?.number || ''), tr('app.guild.idCopied'));
-  $('#guild-open').onclick = () => {
+  // ===== 社区设置中心(点社区卡片的齿轮进入):左侧 5 个分区;普通成员只有只读概览与底部的退出 =====
+  // 打开时把各分区表单填成已保存的值;之后在分区间切换不重填,各分区没保存的草稿都还在
+  let guildSection = 'basic';
+  let modTab = 'bans';
+  let hubGuild;
+  // 分区切换:导航当前项、右侧只显示该分区;换了分区内容区回到顶部(同一分区重画时不动滚动位置)
+  function showSection(nav, section) {
+    for (const button of nav.querySelectorAll('[data-section]')) button.toggleAttribute('aria-current', button.dataset.section === section);
+    const body = nav.nextElementSibling;
+    for (const pane of body.querySelectorAll('.hub-pane')) pane.hidden = pane.dataset.pane !== section;
+    if (nav.dataset.current !== section) body.scrollTop = 0;
+    nav.dataset.current = section;
+  }
+  function openGuildSettings(section = 'basic', sub) {
     if (!ctx.state.member) return;
-    const guild = ctx.state.guild || {};
-    const editable = ctx.state.invites !== undefined;
+    if (!$('#guild-dialog').open) {
+      fillGuild();
+      ctx.fillWebhookTypes();
+      $('#guild-dialog').showModal();
+    }
+    guildSection = section;
+    if (sub) modTab = sub;
+    renderGuildHub();
+  }
+  // 每次重画都核对:换了社区按新社区重填并回到概览;失去管理权限立即退回只读概览(名单、令牌等由各自的 render 清空)
+  function renderGuildHub() {
+    const dialog = $('#guild-dialog');
+    if (!dialog.open) return;
+    if (!ctx.state.member) return dialog.close();
+    if (ctx.state.guild.id !== hubGuild) {
+      fillGuild();
+      guildSection = 'basic';
+    }
+    const editable = Boolean(ctx.state.invites);
+    if (!editable) {
+      guildSection = 'basic';
+      ctx.closeGameConfig();
+    }
+    $('#guild-edit').classList.toggle('readonly', !editable);
+    $('#guild-intro-view').hidden = editable;
+    showSection($('#guild-nav'), guildSection);
+    for (const button of $('#moderation-tabs').children) button.setAttribute('aria-selected', String(button.dataset.modTab === modTab));
+    for (const panel of dialog.querySelectorAll('[data-mod-panel]')) panel.hidden = panel.dataset.modPanel !== modTab;
+    ctx.renderGames();
+  }
+  $('#guild-nav').onclick = event => {
+    const section = event.target.closest('[data-section]')?.dataset.section;
+    if (section) openGuildSettings(section);
+  };
+  $('#moderation-tabs').onclick = event => {
+    const tab = event.target.closest('[data-mod-tab]')?.dataset.modTab;
+    if (tab) openGuildSettings('moderation', tab);
+  };
+  $('#guild-open').onclick = () => openGuildSettings();
+  function fillGuild() {
+    const guild = ctx.state.guild;
+    hubGuild = guild.id;
+    modTab = 'bans';
+    ctx.closeGameConfig();
     logoData = null;
     bannerData = null;
     bannerRemoved = false;
@@ -91,19 +144,18 @@ export function initDialogs(ctx) {
     $('#guild-dialog-name').dataset.tip = guild.name;
     $('#guild-dialog-number').textContent = tr('app.guild.number', { number: guild.number });
     $('#guild-intro-view').textContent = guild.intro || tr('app.guild.noIntro');
-    $('#guild-intro-view').hidden = editable;
-    $('#guild-edit').classList.toggle('readonly', !editable);
     const form = $('#guild-form');
     form.elements.name.value = guild.name;
     form.elements.term.value = termFor('zh-CN', guild);
     form.elements.termEn.value = termFor('en', guild);
     form.elements.intro.value = guild.intro || '';
     renderAccents($('#guild-accent-row'), guild.accent || '#0284c7');
-    // 设了最低身份的频道不能当接待频道,选项置灰(当前接待频道除外)
-    form.elements.reception.innerHTML = rooms().map(room => `<option value="${esc(room.id)}"${room.minRole && room.id !== guild.reception ? ' disabled' : ''}>${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
-    form.elements.reception.value = guild.reception;
-    form.elements.guestsReceptionOnly.checked = guild.guestsReceptionOnly;
-    form.elements.publicJoin.checked = guild.publicJoin;
+    // 准入与邀请:设了最低身份的频道不能当接待频道,选项置灰(当前接待频道除外)
+    const access = $('#guild-access-form');
+    access.elements.reception.innerHTML = rooms().map(room => `<option value="${esc(room.id)}"${room.minRole && room.id !== guild.reception ? ' disabled' : ''}>${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
+    access.elements.reception.value = guild.reception;
+    access.elements.guestsReceptionOnly.checked = guild.guestsReceptionOnly;
+    access.elements.publicJoin.checked = guild.publicJoin;
     // 危险操作区:非频道所有者可退出;频道所有者或站长可解散(服务器上只剩这一个社区时服务端会拒绝)
     const role = ctx.state.member.role;
     $('#guild-leave').hidden = role === 'owner';
@@ -113,13 +165,19 @@ export function initDialogs(ctx) {
     const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
     form.elements.timeZone.replaceChildren(...zones.map(zone => new Option(zone === 'UTC' ? tr('app.guild.utcEve') : zone, zone)));
     form.elements.timeZone.value = guild.timeZone;
-    $('#guild-dialog').showModal();
-  };
+  }
   const timeZones = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney'];
   bindForm('#guild-form', async values => {
     if (logoData) await api('/api/upload', { purpose: 'logo', data: logoData });
     if (bannerData) await api('/api/upload', { purpose: 'banner', data: bannerData });
-    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on' });
+    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
+    notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
+  });
+  // 准入:/api/guild 不带名称和称呼时按改资料处理、要校验名称,所以附上已保存的名称、简介、主色(不带「概览与资料」里没保存的草稿);
+  // 反过来「概览与资料」保存时不带这三项,服务端保留原值
+  bindForm('#guild-access-form', async values => {
+    const { name, intro, accent } = ctx.state.guild;
+    const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on' });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传
@@ -251,14 +309,13 @@ export function initDialogs(ctx) {
   }
   function renderInvites() {
     if (!ctx.state.invites) {
-      $('#invites-dialog').close();
       setHtml($('#invite-list'), '');
       return;
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
     setHtml($('#invite-list'), ctx.state.invites.length ? ctx.state.invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: esc(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
   }
-  $('#invites-open').onclick = $('#sidebar-invite').onclick = () => $('#invites-dialog').showModal();
+  $('#invites-open').onclick = $('#sidebar-invite').onclick = () => openGuildSettings('access');
 
   $('#invite-list').onclick = async event => {
     const copy = event.target.closest('[data-copy-invite]')?.dataset.copyInvite;
@@ -491,12 +548,29 @@ export function initDialogs(ctx) {
   // 按成员调节收听音量:桌面端在成员右键菜单里,触屏(没有右键)留在资料卡里;拖动的处理在主文件(memberVolume)
 
 
-  // 语音设置弹窗
+  // ===== 个人设置中心(状态栏 / 手机顶栏的齿轮进入):偏好项改了即生效;手机上没有键盘,不显示「快捷键」(见 mobile.css)=====
+  let userSection = 'audio';
+  function openUserSettings(section = 'audio') {
+    if (!$('#settings-dialog').open) {
+      ctx.fillAccount();
+      $('#settings-dialog').showModal();
+    }
+    // 离开「快捷键」分区时取消还在等待的按键绑定
+    if (section !== userSection) capturing = null;
+    userSection = section;
+    renderSettings();
+  }
+  $('#settings-nav').onclick = event => {
+    const section = event.target.closest('[data-section]')?.dataset.section;
+    if (section) openUserSettings(section);
+  };
   const keyLabels = { current: 'app.voice.talkHere', direct: 'app.voice.shout', all: 'app.voice.broadcast' };
   let capturing = null;
   function renderSettings() {
+    showSection($('#settings-nav'), userSection);
     const form = $('#settings-form');
     form.elements.language.value = ctx.lang;
+    form.elements.theme.value = document.documentElement.dataset.theme;
     form.elements.mode.value = settings.mode;
     form.elements.threshold.value = settings.threshold;
     // 麦克风音量、输出音量:滑块右侧显示百分比
@@ -532,6 +606,11 @@ export function initDialogs(ctx) {
       if (ctx.dm) renderDm();
       desktop?.emit('desktop-lang', ctx.lang);
       return;
+    }
+    // 明暗主题:与顶栏的切换按钮共用一份设置
+    if (name === 'theme') {
+      localStorage.setItem('echo-theme', value);
+      return ctx.applyTheme(value);
     }
     if (name === 'mode') settings.mode = value;
     if (name === 'threshold') settings.threshold = Number(value);
@@ -616,5 +695,6 @@ export function initDialogs(ctx) {
   return {
     renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
       openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
+    openGuildSettings, renderGuildHub, openUserSettings,
   };
 }

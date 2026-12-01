@@ -1,4 +1,4 @@
-// 作战通知:横幅、通知列表与发布表单、响应的增量更新、提醒合并与响铃、外部推送配置
+// 作战通知:横幅、通知列表与发布表单、响应的增量更新、提醒合并与响铃、外部推送列表(在社区设置中心的「外部对接与推送」里)
 import { isGlobal, manages, roles } from '../model.js';
 import { setHtml } from '../overlay-view.js';
 
@@ -109,16 +109,21 @@ export function initAlerts(ctx) {
     setText(badge, String(waiting));
     renderAlertBanner();
     syncTitle();
+    renderWebhooks();
     if (!alertsDialog.open) return;
     $('#alert-new').toggleAttribute('hidden', !canPublishAlert() || !alertForm.hidden);
+    // MA+ 在列表底部有一个去配置外部群推送的快捷链接
+    $('#alerts-webhooks').toggleAttribute('hidden', !ctx.state.webhooks);
     const active = list.filter(alertActive).sort(alertPriority);
     const ended = list.filter(item => !alertActive(item)).sort((a, b) => b.at - a.at);
     const groups = (active.length ? `<h3 class="alert-group">${tr('app.alert.activeGroup', { count: active.length })}</h3>${active.map(alertCard).join('')}` : `<p class="empty">${tr('app.alert.noneActive')}</p>`)
       + (ended.length ? `<details class="alert-ended"${detailsAttr('ended')}><summary>${tr('app.alert.endedGroup', { count: ended.length })}</summary>${ended.map(alertCard).join('')}</details>` : '');
     setHtml($('#alert-list'), list.length ? groups : `<p class="empty">${tr('app.alert.empty')}</p>`);
+  }
+  // 外部推送列表(MA+):失去管理权限即清空
+  function renderWebhooks() {
     const hooks = ctx.state.webhooks;
-    $('#webhooks').toggleAttribute('hidden', !hooks);
-    if (!hooks) return;
+    if (!hooks) return setHtml($('#webhook-list'), '');
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     setHtml($('#webhook-list'), hooks.length ? hooks.map(hook => {
       // 地址里带密钥,只露出主机和末尾几位,防止截图外泄
@@ -255,12 +260,15 @@ export function initAlerts(ctx) {
   }
 
   $('#alerts-open').onclick = () => {
-    fillWebhookTypes();
     alertForm.hidden = true;
     alertsDialog.showModal();
     renderAlerts();
   };
   $('#alert-new').onclick = openAlertForm;
+  $('#alerts-webhooks').onclick = () => {
+    alertsDialog.close();
+    ctx.openGuildSettings('integrations');
+  };
   $('#alert-cancel').onclick = () => {
     alertForm.hidden = true;
     renderAlerts();
@@ -322,6 +330,6 @@ export function initAlerts(ctx) {
 
 
   return {
-    renderAlerts, receiveAlert, receiveAlertResponse,
+    renderAlerts, receiveAlert, receiveAlertResponse, fillWebhookTypes,
   };
 }
