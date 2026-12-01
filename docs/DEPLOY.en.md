@@ -72,6 +72,35 @@ HUB_DOMAIN=example.com
 - Accounts and sessions remain strictly isolated per instance.
 - Only activates when the request `Host` matches `HUB_DOMAIN` or one of its subdomains. Invalid domain syntax causes the server to refuse startup.
 
+### Server Admin & Community Creation
+
+The server administrator is the account registered with the owner recovery code `OWNER_CODE` (when upgrading from `v0.2.x`, the existing owner becomes the server administrator automatically). The shield button above "+" in the community rail opens **Server admin**, visible to the server administrator only:
+
+- Overview: communities, accounts, online, in voice.
+- Server policy: default community (shown to signed-out visitors; also the community that `OWNER_CODE` sign-up and `INVITE_CODE` belong to), whether regular users may create communities, the per-user limit (1–20, default 3), and whether sign-up requires email verification.
+- All communities: every community on the server, including ones the administrator has not joined, with open / delete actions.
+
+By default only the server administrator can create communities and toggles this in the panel. Setting `ALLOW_USER_CREATE_GUILD=1` in `.env` forces it on (the panel shows it as on and locked).
+
+### Sign-up Email Verification (SMTP, Optional)
+
+Without `SMTP_HOST`, outgoing mail and email verification are off and sign-up is unchanged. To enable it, configure outgoing mail in `.env` (the server only needs outbound access to your mail provider's SMTP port; no extra components):
+
+```ini
+SMTP_HOST=smtp.example.com
+SMTP_PORT=465
+SMTP_USER=noreply@example.com
+SMTP_PASS=<SMTP password or app password>
+SMTP_FROM=noreply@example.com
+```
+
+- `SMTP_SECURE`: `1` for implicit TLS, `starttls` to upgrade a plain connection, `0` for plain text (internal relays only). When omitted it follows the port: 465 → `1`, 587 → `starttls`, anything else → `0`. Certificates are verified strictly against the system roots.
+- Authentication runs only when both `SMTP_USER` and `SMTP_PASS` are set; leave both empty to skip it. `SMTP_FROM` defaults to `SMTP_USER`; with neither set, SMTP counts as not configured.
+- After restarting, check the mail status under **Server admin → Overview & policy**, send a test email, then tick **Require email verification to sign up** and save. Alternatively set `SMTP_REQUIRE_VERIFY=1` in `.env` to force it on (it also requires a working SMTP setup and has no effect without one, so sign-up cannot be locked by mistake).
+- Once on, new accounts that sign up with an invite must enter an email address and the 6-digit code sent to it: valid for 10 minutes, void after 5 wrong tries. A code is only sent after a valid invite code is entered; one email gets at most one code per 60 seconds, and one IP at most 10 per hour. Each email can register only one account. Sign-up with `OWNER_CODE` needs no verification, and EVE sign-in is unaffected.
+- The email address is visible only to its owner under **Personal settings → Account**, never in member lists. Codes live in memory only; after a restart users request a new one.
+- Many cloud providers block outbound port 25; use your mail provider's port 465 or 587.
+
 ### Enabling the Audio Relay / SFU (Required for > 12 Users)
 
 The Docker image bundles `/usr/local/bin/rallyvox-sfu` (both `amd64` and `arm64`), disabled by default. Add two lines to `.env` and run `docker compose up -d`:
