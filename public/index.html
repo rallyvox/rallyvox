@@ -259,6 +259,7 @@
               <label><span data-i18n="ui.receptionChannel"></span><select name="reception"></select></label>
               <label class="inline"><input type="checkbox" name="guestsReceptionOnly"><span data-i18n="ui.receptionOnly"></span></label>
               <label class="inline"><input type="checkbox" name="publicJoin"><span data-i18n="ui.publicJoin"></span></label>
+              <label><span data-i18n="ui.dmPolicy"></span><select name="dmPolicy"><option value="all" data-i18n="ui.dmPolicyAll"></option><option value="noGuest" data-i18n="ui.dmPolicyNoGuest"></option><option value="staffOnly" data-i18n="ui.dmPolicyStaffOnly"></option></select></label>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
             <div class="hub-section">
@@ -346,10 +347,12 @@
             </section>
           </section>
           <section class="hub-pane" data-pane="moderation" hidden>
-            <!-- 两段切换:黑名单 / 管理日志(40b 的语音进出日志、多号关联提醒接在这里) -->
+            <!-- 四段切换:黑名单 / 管理日志 / 语音日志 / 多号关联;后两段切过去才拉取(不走实时推送) -->
             <div class="auth-tabs hub-tabs" role="tablist" id="moderation-tabs">
               <button type="button" role="tab" data-mod-tab="bans" aria-selected="true" data-i18n="ui.banList"></button>
               <button type="button" role="tab" data-mod-tab="logs" aria-selected="false" data-i18n="ui.modLogs"></button>
+              <button type="button" role="tab" data-mod-tab="voice" aria-selected="false" data-i18n="ui.voiceLogs"></button>
+              <button type="button" role="tab" data-mod-tab="alts" aria-selected="false" data-i18n="ui.altAccounts"></button>
             </div>
             <div class="hub-section" data-mod-panel="bans">
               <div id="ban-list" class="ban-list"></div>
@@ -357,6 +360,19 @@
             </div>
             <div class="hub-section" data-mod-panel="logs" hidden>
               <div id="log-list" class="ban-list"></div>
+            </div>
+            <div class="hub-section" data-mod-panel="voice" hidden>
+              <form id="voice-log-filter" class="audit-filter">
+                <select name="member" data-i18n-aria-label="ui.allMembers"></select>
+                <select name="room" data-i18n-aria-label="ui.allChannels"></select>
+                <button class="button" type="submit" data-i18n="ui.refresh"></button>
+              </form>
+              <div id="voice-log-list" class="ban-list"></div>
+              <button class="button audit-more" type="button" id="voice-log-more" data-i18n="ui.loadMore" hidden></button>
+            </div>
+            <div class="hub-section" data-mod-panel="alts" hidden>
+              <p class="audit-hint" data-i18n="ui.altHint"></p>
+              <div id="alt-list" class="game-list"></div>
             </div>
           </section>
         </div>

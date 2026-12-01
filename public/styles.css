@@ -418,6 +418,17 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .game-head .badge { flex: none; }
 .game-card .button { justify-self: start; margin-top: 4px; }
 .alerts-webhooks { justify-self: start; }
+/* 安全与审计:四段切换排成一行,放不下(手机)时横向滑动,不折行不挤压 */
+.hub-tabs { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); overflow-x: auto; }
+.hub-tabs button { padding: 0 12px; white-space: nowrap; }
+/* 四段子页是互斥显示的兄弟 .hub-section:不吃「上下两块之间加分隔线」那条,免得切换条下面再多一条线 */
+.hub-section[data-mod-panel] { padding-top: 0; border-top: 0; }
+/* 语音日志:成员、频道两个筛选下拉 + 刷新;多号关联:每组一张卡片 */
+.audit-filter { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; }
+.audit-more { justify-self: center; }
+.audit-hint, .alt-card > small { color: var(--muted); font-size: var(--fs-sm); }
+/* 资料卡里的同设备关联提示(只有 MA+ 看得到) */
+.pc-alts { justify-self: start; text-align: left; }
 /* 内容区自己会滚动:里面的列表不再另设高度上限,免得滚动套滚动;头图预览不铺满宽内容区 */
 .hub-body .ban-list { max-height: none; overflow: visible; }
 .guild-edit:not(.readonly) #guild-banner-preview { max-width: 400px; }

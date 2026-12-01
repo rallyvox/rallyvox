@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
-import { canDeleteMessage, canEnter, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { data, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { canDeleteMessage, canDmInGuild, canEnter, isGlobal, isMutedIn, manages } from '../public/model.js';
+import { altGroups, data, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -61,11 +61,13 @@ function conversation(actor, value, g) {
   return room;
 }
 
-// 私聊双方须至少同在一个社区;发送方在任一共同社区被全社区禁言即不能发(单个频道禁言不影响)。发私聊与「正在输入」共用
+// 私聊双方须至少同在一个社区;发送方在任一共同社区被全社区禁言即不能发(单个频道禁言不影响)。发私聊与「正在输入」共用。
+// 社区级私聊限制:只要有一个共同社区放行就允许(A 社区收紧不影响两人在 B 社区的私聊),全都不放行才拒绝
 function dmAllowed(actor, peer) {
   const shared = guildIdsOf(actor.id).filter(id => isMemberOf(id, peer));
   if (!shared.length) reject(403, 'err.dmStranger');
   if (shared.some(id => memberIn(id, actor.id).muted)) reject(403, 'err.muted');
+  if (!shared.some(id => canDmInGuild(memberIn(id, actor.id), memberIn(id, peer), guildData(id).settings))) reject(403, 'err.dmRestricted');
 }
 // 频道定向事件只推给正在看该社区的连接(看别的社区的连接找不到这个频道);私聊事件仍推给双方的全部连接
 function tellIn(id, guildId, name, payload) {
@@ -137,6 +139,26 @@ export const early = {
   'GET /api/dms': ({ res, member }) => {
     if (!member) reject(401, 'err.join', termParams());
     return reply(res, 200, { conversations: store.dmConversations(member.id) });
+  },
+  // ===== 审计(只给本社区 MA+,按需拉取,不进实时推送)=====
+  // 语音进出日志:member 按成员、room 按频道(进入或离开的频道)筛选;before 是上一页最后一条的「at:id」游标;limit 1–100,默认 50
+  'GET /api/audit/voice': ({ res, member, self, g, searchParams }) => {
+    if (!member) reject(401, 'err.join', termParams(g.settings));
+    if (!isGlobal(self?.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+    const before = searchParams.get('before');
+    const cursor = before === null ? null : /^(\d{1,15}):([\w-]{1,64})$/.exec(before);
+    if (before !== null && !cursor) reject(400, 'err.params');
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(searchParams.get('limit'))) || 50));
+    const items = store.listVoiceLogs({ guildId: g.id, userId: text(searchParams.get('member'), 64) || null, roomId: text(searchParams.get('room'), 64) || null,
+      beforeAt: cursor && Number(cursor[1]), beforeId: cursor?.[2], limit: limit + 1 });
+    return reply(res, 200, { items: items.slice(0, limit), more: items.length > limit });
+  },
+  // 同设备多号关联:只列本社区成员,不带设备指纹、IP 与会话
+  'GET /api/audit/alts': ({ res, member, self, g }) => {
+    if (!member) reject(401, 'err.join', termParams(g.settings));
+    if (!isGlobal(self?.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+    const groups = altGroups(g).groups.map(list => ({ members: list.map(item => ({ id: item.id, name: item.name, role: item.role, joinedAt: item.joinedAt ?? null, online: streams.has(item.id) })) }));
+    return reply(res, 200, { groups });
   },
 };
 

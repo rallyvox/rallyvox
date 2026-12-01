@@ -85,7 +85,7 @@ store.save(loaded, data, store.dropUnusedFiles);
 // 以下按社区取值的函数都接收「社区视图」g(见下方 guildData()),g.settings 即该社区文档
 export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
 // 社区资料:未登录也可见(登录窗口用)
-export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId) });
+export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId) });
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
 const eveDefaults = { enabled: false, clientId: '', clientSecret: '', authority: 'builtin', scopeMode: 'corp', primary: null, allowSameAlliance: false, sameAllianceRole: 'vip',
   primaryAllianceId: null, primaryAllianceName: '', rules: [], unmatched: 'deny', onLeave: 'guest', syncNickname: true, protectAdmins: true };
@@ -290,13 +290,34 @@ function dequeue(memberId) {
   }
 }
 
-// 离开语音:清除在线位置与麦序,断开转发连接(切换频道 staying=true 时保留连接)
-// 进入某频道的语音(在线位置记下频道所属社区)
-export const placeIn = (id, room) => presence.set(id, { guildId: room.guildId, room: room.id, talking: null });
+// ===== 语音进出日志(store 的 voice_logs 独立表,不进 data、不进快照):进 / 换 / 退语音都经过下面的 placeIn 与 leaveRoom,在这里统一记 =====
+// 只记成员名、动作、频道名与时间。频道名取此刻的名字;频道刚被删(删频道把人挪回接待频道时)用进入时记下的名字
+const spotRoomName = spot => data.rooms.find(room => room.id === spot.room)?.name ?? spot.roomName;
+function logVoice(guildId, userId, action, spot, from) {
+  store.addVoiceLog({ id: randomUUID(), guildId, userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
+    fromRoomId: from?.room, fromRoomName: from && spotRoomName(from), at: Date.now() });
+}
+// 进入某频道的语音(在线位置记下频道所属社区):没在语音里记 join;同社区换频道记一条 move;
+// 从别的社区过来,原社区记 leave、新社区记 join(各记各的,原社区的日志里不出现新社区的频道名)
+export function placeIn(id, room) {
+  const prev = presence.get(id);
+  const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null };
+  if (prev?.guildId === next.guildId) {
+    if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
+  } else {
+    if (prev) logVoice(prev.guildId, id, 'leave', prev);
+    logVoice(next.guildId, id, 'join', next);
+  }
+  presence.set(id, next);
+}
+// 离开语音:清除在线位置与麦序,断开转发连接,记 leave。
+// staying=true 是换频道的前半步:保留转发连接和在线位置,调用方随后必须 placeIn(由它按前后位置记日志,一次换频道不拆成 leave + join)
 export function leaveRoom(memberId, staying = false) {
-  presence.delete(memberId);
+  const spot = presence.get(memberId);
+  if (!staying) presence.delete(memberId);
   dequeue(memberId);
   if (staying) return;
+  if (spot) logVoice(spot.guildId, memberId, 'leave', spot);
   voiceHooks.drop(memberId);
 }
 
@@ -315,6 +336,10 @@ export function clearTalk(spot) {
 // 选了图却没发出去的聊天图片:超过 1 小时且未被任何消息引用即删除
 store.dropOrphanChatFiles();
 setInterval(guarded('清理孤儿聊天图', () => store.dropOrphanChatFiles()), 3_600_000).unref();
+// 语音进出日志:启动时与每小时清理一次,只留 30 天、每个社区最多 5000 条
+const pruneVoiceLogs = () => store.pruneVoiceLogs(30 * sessionDay, 5000);
+pruneVoiceLogs();
+setInterval(guarded('清理语音进出日志', pruneVoiceLogs), 3_600_000).unref();
 
 // ===== 定时在线备份:不停服导出到 BACKUP_DIR,滚动保留最近 BACKUP_KEEP 份 =====
 const backupDir = resolve(process.env.BACKUP_DIR || join(dataDir, 'backups'));
@@ -481,6 +506,33 @@ const accountView = user => user && { id: user.id, username: user.username || nu
   superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [] };
 export const canCreateGuild = user => Boolean(user && (user.superAdmin || allowUserCreateGuild()));
 
+// 同设备多号:只在本社区成员范围内,把用过同一设备(账号 devices 里的 SHA-256 指纹,空值不算)的成员并成连通分量,每组至少 2 人;
+// 组内按入群先后,组间按组里最近一次入群倒序。按 g.members 引用缓存(它只随 data.users / data.memberships 变),推送心跳不重复扫描。
+// 结果只有成员,不带设备指纹
+const altCache = new WeakMap();
+export function altGroups(g) {
+  let hit = altCache.get(g.members);
+  if (hit) return hit;
+  const parent = new Map(g.members.map(member => [member.id, member.id]));
+  const root = id => (parent.get(id) === id ? id : root(parent.get(id)));
+  const firstUser = new Map();
+  for (const member of g.members) {
+    for (const device of member.devices || []) {
+      if (!device) continue;
+      if (firstUser.has(device)) parent.set(root(member.id), root(firstUser.get(device)));
+      else firstUser.set(device, member.id);
+    }
+  }
+  const byRoot = new Map();
+  for (const member of g.members) byRoot.set(root(member.id), [...(byRoot.get(root(member.id)) || []), member]);
+  const joined = member => member.joinedAt || 0;
+  const groups = [...byRoot.values()].filter(list => list.length > 1).map(list => list.sort((a, b) => joined(a) - joined(b)))
+    .sort((a, b) => joined(b.at(-1)) - joined(a.at(-1)));
+  hit = { groups, ids: groups.flat().map(member => member.id) };
+  altCache.set(g.members, hit);
+  return hit;
+}
+
 // 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
 export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
   if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null };
@@ -505,13 +557,15 @@ export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g
   const webhooks = isGlobal(self?.role) ? (g.settings.webhooks || []).map(webhookView) : undefined;
   // 外部接口令牌只给 MA+,不下发哈希
   const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
-  return { ...shared, member: self, reads, webhooks, plugins, botTokens, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
+  // 同设备多号提示:只给本社区 MA+,只有成员 id
+  const altUserIds = isGlobal(self?.role) ? altGroups(g).ids : undefined;
+  return { ...shared, member: self, reads, webhooks, plugins, botTokens, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
 }
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
 export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu'];
-export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'voice', 'superAdmin', 'canCreateGuild'];
+export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();
 function cachedJson(item) {

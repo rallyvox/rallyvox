@@ -38,6 +38,9 @@ export function openStore(dir) {
     CREATE INDEX IF NOT EXISTS messages_dm_second ON messages (substr(room, instr(substr(room, 4), ':') + 4)) WHERE room GLOB 'dm:*';
     CREATE INDEX IF NOT EXISTS messages_image ON messages (json_extract(body, '$.image')) WHERE json_extract(body, '$.image') IS NOT NULL;
     CREATE INDEX IF NOT EXISTS messages_reply ON messages (room, json_extract(body, '$.reply.id')) WHERE json_extract(body, '$.reply.id') IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS voice_logs (id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL, action TEXT NOT NULL,
+      room_id TEXT NOT NULL, room_name TEXT NOT NULL, from_room_id TEXT, from_room_name TEXT, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS voice_logs_guild_at ON voice_logs (guild_id, at DESC, id DESC);
   `);
   const upsert = db.prepare('INSERT INTO docs (kind, id, pos, body) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET pos = excluded.pos, body = excluded.body');
   const remove = db.prepare('DELETE FROM docs WHERE kind = ? AND id = ?');
@@ -204,6 +207,18 @@ export function openStore(dir) {
   // 聊天图片所在的会话(频道 id 或私聊键):给 /files/chat-* 的访问校验用;没被任何消息引用时为 undefined
   const imageRoom = db.prepare("SELECT room FROM messages WHERE json_extract(body, '$.image') = ? LIMIT 1");
   const roomImages = db.prepare("SELECT json_extract(body, '$.image') AS image FROM messages WHERE room = ? AND json_extract(body, '$.image') IS NOT NULL");
+  // 语音进出日志:独立表,不进内存 data、不随快照下发,按需分页查询
+  const insertVoiceLog = db.prepare(`INSERT INTO voice_logs (id, guild_id, user_id, user_name, action, room_id, room_name, from_room_id, from_room_name, at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  // 成员、频道(进入的或离开的频道)、游标都可不传(NULL 即不过滤)
+  const voiceLogPage = db.prepare(`SELECT id, user_id AS userId, user_name AS userName, action, room_id AS roomId, room_name AS roomName,
+    from_room_id AS fromRoomId, from_room_name AS fromRoomName, at FROM voice_logs
+    WHERE guild_id = ?1 AND (?2 IS NULL OR user_id = ?2) AND (?3 IS NULL OR room_id = ?3 OR from_room_id = ?3) AND (?4 IS NULL OR at < ?4 OR (at = ?4 AND id < ?5))
+    ORDER BY at DESC, id DESC LIMIT ?6`);
+  const pruneVoiceAge = db.prepare('DELETE FROM voice_logs WHERE at < ?');
+  const pruneVoiceCount = db.prepare(`DELETE FROM voice_logs WHERE id IN (SELECT id FROM (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY guild_id ORDER BY at DESC, id DESC) AS row_num FROM voice_logs) WHERE row_num > ?)`);
+  const dropGuildVoice = db.prepare('DELETE FROM voice_logs WHERE guild_id = ?');
 
   return {
     load,
@@ -233,6 +248,18 @@ export function openStore(dir) {
       }
     },
     imageRoom: id => imageRoom.get(id)?.room,
+    addVoiceLog: item => insertVoiceLog.run(item.id, item.guildId, item.userId, item.userName, item.action, item.roomId, item.roomName, item.fromRoomId ?? null, item.fromRoomName ?? null, item.at),
+    listVoiceLogs: ({ guildId, userId, roomId, beforeAt, beforeId, limit }) => voiceLogPage.all(guildId, userId ?? null, roomId ?? null, beforeAt ?? null, beforeId ?? null, limit),
+    // 超过 maxAgeMs 的删掉,每个社区只留最近 maxPerGuild 条;返回删除条数
+    pruneVoiceLogs: (maxAgeMs, maxPerGuild) => {
+      let changes = 0;
+      transaction(() => {
+        changes = pruneVoiceAge.run(Date.now() - maxAgeMs).changes + pruneVoiceCount.run(maxPerGuild).changes;
+      });
+      return changes;
+    },
+    // 解散社区:在 persist 的写库回调里调用,与社区数据同一事务删除
+    dropGuildVoiceLogs: guildId => dropGuildVoice.run(guildId),
     migrateGuilds,
     putFile: (id, mime, bytes, owner) => putFile.run(id, mime, bytes.length, owner ?? null, Date.now(), bytes),
     getFile: id => getFile.get(id),

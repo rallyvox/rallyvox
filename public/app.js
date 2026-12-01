@@ -74,7 +74,7 @@ async function api(path, payload) {
   const options = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...guildHeader() }, body: JSON.stringify(payload) } : { headers: guildHeader() };
   const response = await fetch(path, options);
   const result = await response.json();
-  if (!response.ok) throw new Error(payloadText(result) || tr('app.request.failed'));
+  if (!response.ok) throw Object.assign(new Error(payloadText(result) || tr('app.request.failed')), { code: result.code });
   return result;
 }
 
@@ -810,7 +810,8 @@ function renderTyping() {
 function sendTyping(input, room) {
   if (!input.value.trim() || !connected || Date.now() - typingSent < 3000) return;
   typingSent = Date.now();
-  api('/api/typing', { room }).catch(() => {});
+  // 其余失败照旧不打扰;私聊被社区私聊限制拦下时提示(以服务端为准,前端不猜共同社区)
+  api('/api/typing', { room }).catch(error => { if (error.code === 'err.dmRestricted') notify(error.message); });
 }
 $('#chat-form').elements.text.addEventListener('input', event => state.member && sendTyping(event.target, selected));
 $('#dm-form').elements.text.addEventListener('input', event => dm && sendTyping(event.target, convKey(dm.peer)));
@@ -1256,7 +1257,7 @@ const away = () => awayFrom(state);
 
 function applyPatch(state, patch) {
   const next = { ...state, now: patch.now };
-  const listFields = ['members', 'rooms', 'messages', 'alerts', 'invites', 'bans', 'logs', 'webhooks', 'plugins', 'botTokens'];
+  const listFields = ['members', 'rooms', 'messages', 'alerts', 'invites', 'bans', 'logs', 'webhooks', 'plugins', 'botTokens', 'altUserIds'];
   for (const [key, value] of Object.entries(patch.set)) next[key] = value === null && listFields.includes(key) ? undefined : value;
   for (const [key, { upsert, remove }] of Object.entries(patch.lists)) {
     const updates = new Map(upsert.map(item => [item.id, item]));

@@ -134,6 +134,17 @@ export const canPriority = (member, room) => Boolean(member && room && manages(m
 // 喊话 / 分层喊话 / 全员广播自带优先;在本频道讲话须本人开着优先发言且仍管理该频道
 export const isPrioritySpeaker = (speaker, room) => Boolean(speaker?.talking && (speaker.talking !== 'current' || (speaker.priority && manages(speaker, room))));
 
+// 私聊权限三档 → 显示名词条(社区设置下拉与管理日志共用)
+export const dmPolicies = { all: 'ui.dmPolicyAll', noGuest: 'ui.dmPolicyNoGuest', staffOnly: 'ui.dmPolicyStaffOnly' };
+// 社区级私聊限制(guild.dmPolicy,缺省 'all'):'noGuest' 游客只能私聊 MA+;'staffOnly' 双方至少一方是 MA+。
+// actor / peer 是两人在该社区里的成员视图;服务端只要有一个共同社区放行即允许
+export function canDmInGuild(actor, peer, guild) {
+  const policy = guild?.dmPolicy || 'all';
+  if (policy === 'noGuest') return actor.role !== 'guest' || isGlobal(peer.role);
+  if (policy === 'staffOnly') return isGlobal(actor.role) || isGlobal(peer.role);
+  return true;
+}
+
 // ===== 个人资料:昵称颜色、等级、活跃 =====
 export const nameColors = {
   '': { name: 'color.default', level: 0 },

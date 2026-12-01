@@ -209,6 +209,9 @@ export const zh = {
   'err.notGuildMember': '你还不是这个社区的成员。',
   'err.guildMissing': '社区不存在或已解散。',
   'err.dmStranger': '只能给同在一个社区的人发私聊。',
+  // 反 SPY 审计(任务 40b)
+  'err.dmRestricted': '你们共同所在社区的私聊权限设置不允许你给对方发私聊。',
+  'log.dmPolicy': '私聊权限:{value}',
   'err.resetPasswordCross': '对方还加入了其他社区(或是站长),只有站长能重置其密码。',
   'err.botCrossGuild': '该成员还加入了其他社区(或是站长),外部接口不能为其签发登录链接。',
   'err.createGuildDenied': '你没有创建社区的权限。',
@@ -434,6 +437,8 @@ export const en = {
   'err.notGuildMember': 'You are not a member of this community.',
   'err.guildMissing': 'This community does not exist or has been deleted.',
   'err.dmStranger': 'You can only message people who share a community with you.',
+  'err.dmRestricted': 'The direct message settings of the communities you share do not let you message this person.',
+  'log.dmPolicy': 'direct messages: {value}',
   'err.resetPasswordCross': 'This member also belongs to other communities (or is the site admin). Only the site admin can reset their password.',
   'err.botCrossGuild': 'This member also belongs to other communities (or is the site admin). The API cannot issue a sign-in link for them.',
   'err.createGuildDenied': 'You are not allowed to create communities.',

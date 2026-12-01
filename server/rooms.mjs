@@ -1,7 +1,7 @@
 // 频道与语音:成员资料、进出频道、说话、马甲、频道管理、社区资料、麦序、管理操作、转发接入与直连信令
 import { randomUUID } from 'node:crypto';
 import { termFor } from '../public/i18n.js';
-import { canUseNameColor, localizedInitialRooms, nameColors } from '../public/model.js';
+import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
 import { findInvite, newMembership, useInvite } from './auth.mjs';
 import { banned, canCreateGuild, clearTalk, data, evictUnwelcome, finishKick, guildData, guildIdsOf, memberIn, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, withLog } from './core.mjs';
@@ -186,6 +186,12 @@ export const routes = {
     if (typeof input.guestsReceptionOnly === 'boolean') settings.guestsReceptionOnly = input.guestsReceptionOnly;
     // 允许凭 8 位频道号直接加入(按游客),默认关
     if (typeof input.publicJoin === 'boolean') settings.publicJoin = input.publicJoin;
+    // 社区级私聊限制(见 model.js 的 canDmInGuild)
+    if (input.dmPolicy !== undefined) {
+      if (!Object.hasOwn(dmPolicies, input.dmPolicy)) reject(400, 'err.params');
+      if (input.dmPolicy !== (g.settings.dmPolicy || 'all')) changes.push({ code: 'log.dmPolicy', params: { value: { code: dmPolicies[input.dmPolicy] } } });
+      settings.dmPolicy = input.dmPolicy;
+    }
     if (input.lang !== undefined) {
       if (!['zh-CN', 'en'].includes(input.lang)) reject(400, 'err.params');
       if (input.lang !== guildLang(g)) changes.push({ code: 'log.changeLang', params: { value: input.lang === 'en' ? 'English' : '简体中文' } });
@@ -478,8 +484,9 @@ export const routes = {
     const keep = item => item.guildId !== g.id;
     persist({ ...data, system, guilds: others, rooms: data.rooms.filter(keep), bans: data.bans.filter(keep), invites: data.invites.filter(keep), logs: data.logs.filter(keep), alerts: data.alerts.filter(keep),
       memberships: data.memberships.filter(keep), messages: data.messages.filter(item => !roomIds.has(item.room)) }, next => {
-      // 频道消息与其中的聊天图一起删;社区标志、头图、频道图没人再用就删
+      // 频道消息与其中的聊天图一起删;社区标志、头图、频道图没人再用就删;该社区的语音进出日志一并删
       store.dropRoomMessages(roomIds);
+      store.dropGuildVoiceLogs(g.id);
       store.dropUnusedFiles(next, [g.settings.logo, g.settings.banner, ...g.rooms.map(room => room.image)]);
     });
     // 正在看该社区的连接在随后的推送里改看本人的其他社区(一个都不剩则断开)

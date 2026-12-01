@@ -43,6 +43,67 @@ export function initDialogs(ctx) {
   }
   $('#logs-open').onclick = () => openGuildSettings('moderation', 'logs');
 
+  // ===== 语音进出日志、同设备多号关联(MA 及以上):切到子页或改筛选时才拉取,不走实时推送;降级、换社区、关闭设置中心时立即清空 =====
+  // 每次重新拉取或清空都让 auditRun 加一,之前还在路上的结果作废
+  let auditRun = 0;
+  let voiceLogs = [];
+  function clearAudit() {
+    auditRun++;
+    voiceLogs = [];
+    setHtml($('#voice-log-list'), '');
+    $('#voice-log-more').hidden = true;
+    setHtml($('#alt-list'), '');
+  }
+  async function auditFetch(path, run) {
+    try {
+      const result = await api(path);
+      return run === auditRun ? result : null;
+    } catch (error) {
+      if (run === auditRun) notify(error.message);
+      return null;
+    }
+  }
+  // 筛选:全部成员 + 本社区成员、全部频道 + 本社区频道;重填时保留已选的
+  function fillVoiceFilter() {
+    const { member, room } = $('#voice-log-filter').elements;
+    const [memberId, roomId] = [member.value, room.value];
+    member.replaceChildren(new Option(tr('ui.allMembers'), ''), ...[...members()].sort((a, b) => a.name.localeCompare(b.name, ctx.lang)).map(item => new Option(item.name, item.id, false, item.id === memberId)));
+    room.replaceChildren(new Option(tr('ui.allChannels'), ''), ...rooms().map(item => new Option(item.parent ? `${roomName(item.parent)} / ${item.name}` : item.name, item.id, false, item.id === roomId)));
+  }
+  // more=true:接着上一页最后一条往下翻
+  async function loadVoiceLogs(more = false) {
+    const { member, room } = Object.fromEntries(new FormData($('#voice-log-filter')));
+    const last = more && voiceLogs.at(-1);
+    const query = new URLSearchParams({ ...(member && { member }), ...(room && { room }), ...(last && { before: `${last.at}:${last.id}` }) });
+    const run = more ? auditRun : ++auditRun;
+    const result = await auditFetch(`/api/audit/voice?${query}`, run);
+    if (!result) return;
+    voiceLogs = more ? [...voiceLogs, ...result.items] : result.items;
+    const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    setHtml($('#voice-log-list'), voiceLogs.length ? voiceLogs.map(item => `<div class="ban-row"><div><strong>${esc(item.userName)} · ${esc(tr(`app.voiceLog.${item.action}`, { room: item.roomName }))}</strong><small>${date.format(item.at)}${item.action === 'move' ? ` · ${esc(tr('app.voiceLog.from', { from: item.fromRoomName, room: item.roomName }))}` : ''}</small></div></div>`).join('') : `<p class="empty">${tr('app.voiceLog.empty')}</p>`);
+    $('#voice-log-more').hidden = !result.more;
+  }
+  $('#voice-log-filter').onsubmit = event => {
+    event.preventDefault();
+    loadVoiceLogs();
+  };
+  $('#voice-log-filter').onchange = () => loadVoiceLogs();
+  $('#voice-log-more').onclick = () => loadVoiceLogs(true);
+  // 每组一张卡片:头像、昵称、身份、在线与入群时间;点成员关掉设置中心、打开其资料卡(由下面资料卡的全局点击处理)
+  async function loadAlts() {
+    const result = await auditFetch('/api/audit/alts', ++auditRun);
+    if (!result) return;
+    setHtml($('#alt-list'), result.groups.length ? result.groups.map(group => `<div class="game-card alt-card"><small>${tr('app.alts.group', { count: group.members.length })}</small>${group.members.map(item => {
+      const member = { ...members().find(entry => entry.id === item.id), ...item, talking: null };
+      const status = tr(item.online ? 'app.status.online' : 'app.status.offline') + (item.joinedAt ? tr('app.profile.joined', { date: ctx.joinedDate.format(item.joinedAt) }) : '');
+      return `<button class="member-row ${item.online ? '' : 'offline'}" type="button" data-member="${esc(item.id)}">${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(item.name)}">${nameHtml(member, 'truncate', false, true)}</strong><small class="truncate">${esc(status)}</small></span>${roleTag(item.role, true)}</button>`;
+    }).join('')}</div>`).join('') : `<p class="empty">${tr('app.alts.empty')}</p>`);
+  }
+  $('#alt-list').onclick = event => {
+    if (event.target.closest('[data-member]')) $('#guild-dialog').close();
+  };
+  $('#guild-dialog').addEventListener('close', clearAudit);
+
 
   // ===== 公会资料、频道号、分享 =====
   let roomImageData = null;
@@ -98,6 +159,12 @@ export function initDialogs(ctx) {
     guildSection = section;
     if (sub) modTab = sub;
     renderGuildHub();
+    // 语音日志、多号关联:每次切到这两个子页都重新拉取
+    if (guildSection === 'moderation' && modTab === 'voice') {
+      fillVoiceFilter();
+      loadVoiceLogs();
+    }
+    if (guildSection === 'moderation' && modTab === 'alts') loadAlts();
   }
   // 每次重画都核对:换了社区按新社区重填并回到概览;失去管理权限立即退回只读概览(名单、令牌等由各自的 render 清空)
   function renderGuildHub() {
@@ -112,6 +179,7 @@ export function initDialogs(ctx) {
     if (!editable) {
       guildSection = 'basic';
       ctx.closeGameConfig();
+      clearAudit();
     }
     $('#guild-edit').classList.toggle('readonly', !editable);
     $('#guild-intro-view').hidden = editable;
@@ -134,6 +202,7 @@ export function initDialogs(ctx) {
     hubGuild = guild.id;
     modTab = 'bans';
     ctx.closeGameConfig();
+    clearAudit();
     logoData = null;
     bannerData = null;
     bannerRemoved = false;
@@ -156,6 +225,7 @@ export function initDialogs(ctx) {
     access.elements.reception.value = guild.reception;
     access.elements.guestsReceptionOnly.checked = guild.guestsReceptionOnly;
     access.elements.publicJoin.checked = guild.publicJoin;
+    access.elements.dmPolicy.value = guild.dmPolicy;
     // 危险操作区:非频道所有者可退出;频道所有者或站长可解散(服务器上只剩这一个社区时服务端会拒绝)
     const role = ctx.state.member.role;
     $('#guild-leave').hidden = role === 'owner';
@@ -177,7 +247,7 @@ export function initDialogs(ctx) {
   // 反过来「概览与资料」保存时不带这三项,服务端保留原值
   bindForm('#guild-access-form', async values => {
     const { name, intro, accent } = ctx.state.guild;
-    const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on' });
+    const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传
@@ -437,6 +507,7 @@ export function initDialogs(ctx) {
       ${member.bio ? `<p class="pc-bio">${esc(member.bio)}</p>` : ''}
       ${member.tags?.length ? `<div class="pc-tags">${member.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}
       <small class="pc-meta"></small>
+      ${ctx.state.altUserIds?.includes(member.id) ? `<button class="text-button pc-alts" type="button" data-pc="alts">${tr('app.alts.profileHint')}</button>` : ''}
       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}
       <span class="quality"></span>
       ${ctx.coarse && !self ? ctx.memberVolume(member) : ''}
@@ -461,7 +532,7 @@ export function initDialogs(ctx) {
   // 成员列表、频道树、舞台、公屏头像和状态栏头像都可打开资料卡。
   document.addEventListener('click', event => {
     if (event.target.closest('#profile-card')) return;
-    const node = event.target.closest('#members [data-member], .tree-member[data-member], .tile[data-member], .sb-avatar[data-member], #m-me[data-member], .queue-list [data-member], #messages .message > .avatar');
+    const node = event.target.closest('#members [data-member], .tree-member[data-member], .tile[data-member], .sb-avatar[data-member], #m-me[data-member], .queue-list [data-member], #alt-list [data-member], #messages .message > .avatar');
     if (!node) return closeProfile();
     const point = node.matches('.sb-avatar') ? { x: node.getBoundingClientRect().left } : { x: event.clientX, y: event.clientY };
     openProfile(node.dataset.member || node.parentElement.dataset.author, point);
@@ -477,6 +548,7 @@ export function initDialogs(ctx) {
     if (action === 'dm') openDm(id);
     if (action === 'manage') openMenu(id, rect.left, rect.top);
     if (action === 'logout') logout();
+    if (action === 'alts') openGuildSettings('moderation', 'alts');
   };
 
   // ===== 编辑资料 =====

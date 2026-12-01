@@ -306,6 +306,9 @@ dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
 .hub-body { padding: 14px 16px calc(20px + var(--safe-b)); }
 .hub-pair { grid-template-columns: minmax(0, 1fr); }
 #settings-nav :is([data-section=keys], [data-section=overlay]) { display: none; }
+/* 语音日志筛选:成员下拉独占一行,频道下拉与刷新并排(三个挤一行时下拉里的字被截断) */
+.audit-filter { grid-template-columns: minmax(0, 1fr) auto; }
+.audit-filter [name=member] { grid-column: 1 / -1; }
 dialog.image-dialog { margin: auto; border-radius: 0; }
 .dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, 100dvh); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }
 .dm-window .modal-title { margin: 0; padding: 8px 10px; cursor: auto; touch-action: auto; }
