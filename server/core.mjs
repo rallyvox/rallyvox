@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { dirname, join, resolve } from 'node:path';
 import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
+import { smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
 import { canEnter, canHear, canPersonalListen, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles } from '../public/model.js';
@@ -60,7 +61,7 @@ data.users = data.users.map(item => ({
 }));
 data.memberships = data.memberships.map(item => ({ ...item, role: legacyRoles[item.role] || (Object.hasOwn(roles, item.role) ? item.role : 'member') }));
 // 全服设置:ALLOW_USER_CREATE_GUILD=1 把「普通用户可创建社区」的默认值设为开
-data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, ...data.system };
+data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, ...data.system };
 // 全新空库:建默认社区与初始频道
 if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
 if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
@@ -105,6 +106,8 @@ export function persist(next, write) {
 // 切片按数据源引用缓存:数据没变,同一个社区拿到的列表与成员对象引用不变(存储层按引用比较、推送按引用缓存序列化)
 export const defaultGuildId = () => (data.guilds.some(guild => guild.id === data.system.defaultGuildId) ? data.system.defaultGuildId : data.guilds[0]?.id);
 export const allowUserCreateGuild = () => process.env.ALLOW_USER_CREATE_GUILD === '1' || data.system.allowUserCreateGuild === true;
+// 注册邮箱验证:SMTP_REQUIRE_VERIFY=1 或站长开启,且须已配好 SMTP(没配时一律不要求,免得误配锁死注册)
+export const emailVerifyRequired = () => smtpInfo().configured && (process.env.SMTP_REQUIRE_VERIFY === '1' || data.system.requireEmailVerify === true);
 const mergedMembers = new WeakMap();
 function mergeMember(user, membership) {
   const hit = mergedMembers.get(membership);
@@ -442,7 +445,7 @@ export function publicMember(member) {
 
 function sharedView(g) {
   const guild = guildView(g);
-  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly, sfu: sfuBin ? sfuSlots : 0 };
+  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly, sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired() };
 }
 // 推送用:某社区的共享视图 + 按 id 查表(不下发),一次推送内浏览同一社区的连接共用
 export function sharedLookup(g) {
@@ -503,7 +506,7 @@ export function voiceOf(userId, viewGuildId) {
 }
 // 全局账号的本人视图:未登录为 null;外部身份(含小号)只给本人
 const accountView = user => user && { id: user.id, username: user.username || null, name: user.name, avatar: user.avatar ?? null, bio: user.bio || '', tags: user.tags || [], nameColor: user.nameColor || '',
-  superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [] };
+  superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [], email: user.email || null };
 export const canCreateGuild = user => Boolean(user && (user.superAdmin || allowUserCreateGuild()));
 
 // 同设备多号:只在本社区成员范围内,把用过同一设备(账号 devices 里的 SHA-256 指纹,空值不算)的成员并成连通分量,每组至少 2 人;
@@ -535,12 +538,12 @@ export function altGroups(g) {
 
 // 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
 export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
-  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null };
+  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify };
   const user = userById(id);
   const self = publicById.get(id);
   const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
   // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
-  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly, sfu: shared.sfu, ...personal };
+  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, ...personal };
   const visibleRooms = skip.messages || new Set(shared.rooms.filter(room => canEnter(self, room, shared.guild)).map(room => room.id));
   const messages = skip.messages ? undefined : g.messages.filter(item => visibleRooms.has(item.room));
   // 黑名单只给 MA 及以上看,不下发设备指纹与账号 id
@@ -564,7 +567,7 @@ export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
-export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu'];
+export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify'];
 export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();

@@ -102,6 +102,7 @@
     <!-- 左侧社区栏(单服多社区):登录后常驻;已加入的社区一个一枚图标,底部「+」加入或新建 -->
     <nav id="guild-rail" class="guild-rail" data-i18n-aria-label="ui.guildRail" hidden>
       <div id="guild-list" class="guild-list"></div>
+      <button id="admin-open" class="guild-add guild-admin" type="button" data-i18n-aria-label="ui.adminTitle" hidden><svg aria-hidden="true"><use href="#i-badge"/></svg></button>
       <button id="guild-add-open" class="guild-add" type="button" data-i18n-aria-label="ui.guildAdd"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
     </nav>
 
@@ -458,6 +459,7 @@
               <h3 id="account-title"></h3>
               <p id="account-hint"></p>
               <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username"></label>
+              <p id="account-email" hidden></p>
               <label id="old-password-field"><span data-i18n="ui.currentPassword"></span><input name="oldPassword" type="password" maxlength="128" autocomplete="current-password"></label>
               <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
@@ -469,6 +471,44 @@
               <a class="button block" href="/api/auth/eve/start?intent=bind" data-i18n="ui.eveAddCharacter"></a>
             </section>
             <div class="guild-danger"><button class="button" type="button" id="logout" data-i18n="ui.logout"></button></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <!-- 站长管理(只有站长看得到入口):与两座设置中心同一套分栏壳。打开或切分区时才拉取全服概览,关闭时清空 -->
+  <dialog id="admin-dialog">
+    <div class="modal hub-modal">
+      <div class="modal-title"><h2 class="truncate" data-i18n="ui.adminTitle" data-i18n-title="ui.adminTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <div class="hub admin-hub">
+        <nav class="hub-nav" id="admin-nav" data-i18n-aria-label="ui.adminTitle">
+          <button type="button" data-section="system"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="truncate" data-i18n="ui.adminSystem"></span></button>
+          <button type="button" data-section="guilds"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="truncate" data-i18n="ui.adminGuilds"></span></button>
+        </nav>
+        <div class="hub-body">
+          <section class="hub-pane" data-pane="system">
+            <div class="admin-stats" id="admin-stats"></div>
+            <form id="admin-system-form" class="hub-form">
+              <h3 data-i18n="ui.adminPolicy"></h3>
+              <label><span data-i18n="ui.adminDefaultGuild"></span><select name="defaultGuildId"></select></label>
+              <label class="inline"><input type="checkbox" name="allowUserCreateGuild"><span data-i18n="ui.adminAllowCreate"></span></label>
+              <small class="admin-hint" id="admin-create-env" data-i18n="ui.adminCreateEnv" hidden></small>
+              <label><span data-i18n="ui.adminMaxGuilds"></span><input name="maxGuildsPerUser" type="number" min="1" max="20" step="1" required></label>
+              <label class="inline"><input type="checkbox" name="requireEmailVerify"><span data-i18n="ui.adminEmailVerify"></span></label>
+              <small class="admin-hint" id="admin-verify-hint" hidden></small>
+              <button class="button primary" type="submit" data-i18n="ui.save"></button>
+            </form>
+            <div class="hub-section">
+              <h3 data-i18n="ui.adminSmtp"></h3>
+              <p id="admin-smtp-status"></p>
+              <form id="admin-smtp-form" class="eg-join" hidden>
+                <input name="to" type="email" required maxlength="120" autocomplete="email" data-i18n-placeholder="ui.adminSmtpTo" data-i18n-aria-label="ui.adminSmtpTo">
+                <button class="button" type="submit" data-i18n="ui.adminSmtpSend"></button>
+              </form>
+            </div>
+          </section>
+          <section class="hub-pane" data-pane="guilds" hidden>
+            <div id="admin-guild-list" class="ban-list"></div>
           </section>
         </div>
       </div>
@@ -514,6 +554,9 @@
         <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
         <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
         <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <!-- 注册邮箱验证:站长开启且服务器配好发信时才显示;关着时整块隐藏、输入框禁用,提交的数据与原来一致 -->
+        <label id="register-email" hidden><span data-i18n="ui.email"></span><span class="eg-join"><input name="email" type="email" required maxlength="120" autocomplete="email" disabled><button class="button" type="button" id="email-code-send" data-i18n="ui.emailCodeSend"></button></span></label>
+        <label id="register-email-code" hidden><span data-i18n="ui.emailCode"></span><input name="emailCode" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" disabled data-i18n-placeholder="ui.emailCodeHint"></label>
         <button class="button primary block" type="submit" data-i18n="ui.join"></button>
         <a class="button block eve-login" href="/api/auth/eve/start?intent=login" hidden data-i18n="ui.eveLogin"></a>
       </form>

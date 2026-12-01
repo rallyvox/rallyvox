@@ -152,6 +152,10 @@ a.button.block { display: flex; }
 .guild-add { position: relative; flex: none; width: 40px; height: 40px; margin: 11px 0 10px; display: grid; place-items: center; padding: 0; border: 1px dashed var(--line); border-radius: 14px; background: transparent; color: var(--muted); }
 .guild-add::before { content: ''; position: absolute; top: -11px; left: 4px; right: 4px; border-top: 1px solid var(--line); }
 .guild-add:hover { border-color: var(--green); color: var(--green-strong); background: var(--hover); }
+/* 站长入口:在「+」上方,实线框;它在时分隔线画在它上面,「+」不再重复 */
+.guild-admin { margin-bottom: 0; border-style: solid; }
+.guild-admin:not([hidden]) + .guild-add { margin-top: 8px; }
+.guild-admin:not([hidden]) + .guild-add::before { content: none; }
 /* 零社区引导页:盖住社区栏右侧的整个工作区(含状态栏) */
 .empty-guild { grid-row: 2 / -1; grid-column: 2 / -1; z-index: 5; min-width: 0; min-height: 0; display: grid; place-items: center; padding: 16px; overflow: auto; background: var(--bg); }
 .eg-card { width: min(400px, 100%); display: grid; justify-items: center; gap: 12px; padding: 28px 24px; border-radius: 16px; background: var(--panel); box-shadow: var(--shadow); text-align: center; }
@@ -389,7 +393,7 @@ dialog { width: min(400px, calc(100% - 32px)); padding: 20px; border: 0; border-
 dialog:modal { max-height: calc(100dvh - 64px); margin: auto; overflow: auto; overscroll-behavior: contain; }
 #room-dialog { width: min(720px, calc(100% - 32px)); }
 /* ===== 两座分栏设置中心(社区设置 / 个人设置):吸顶标题栏下,左侧分区导航 + 右侧独立纵向滚动的内容区 ===== */
-#settings-dialog, #guild-dialog { width: min(840px, calc(100% - 32px)); height: min(620px, calc(100dvh - 64px)); }
+#settings-dialog, #guild-dialog, #admin-dialog { width: min(840px, calc(100% - 32px)); height: min(620px, calc(100dvh - 64px)); }
 /* 普通成员只有只读概览:窄一些,高度随内容 */
 #guild-dialog:has(.guild-edit.readonly) { width: min(480px, calc(100% - 32px)); height: fit-content; }
 dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: auto minmax(0, 1fr); gap: 0; padding-bottom: 0; }
@@ -433,6 +437,17 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .hub-body .ban-list { max-height: none; overflow: visible; }
 .guild-edit:not(.readonly) #guild-banner-preview { max-width: 400px; }
 .bot-token-form > .button { justify-self: start; min-width: 96px; }
+/* 站长管理:4 格统计(手机上 2×2)、说明小字;全部社区每行左侧的首字 / 标志图标(与社区栏同色:没设主色用默认星际青蓝) */
+.admin-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.admin-stat { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.admin-stat strong { font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.admin-stat small, .admin-hint { color: var(--muted); font-size: var(--fs-xs); }
+.admin-face { flex: none; width: 32px; height: 32px; display: grid; place-items: center; overflow: hidden; border-radius: 10px; background: var(--gc); color: #fff; font-weight: 700; }
+.admin-face img { width: 100%; height: 100%; object-fit: cover; }
+.admin-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* 社区行里是不折行的截断文字:列宽限定为内容区宽,免得网格列被最长的一行撑开 */
+#admin-guild-list { grid-template-columns: minmax(0, 1fr); }
+.admin-counts { font-variant-numeric: tabular-nums; }
 dialog::backdrop { background: #0b1a1166; backdrop-filter: blur(2px); }
 .dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 36px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 36px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }
@@ -562,7 +577,7 @@ audio { display: none; }
 .checks { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: var(--fs-sm); }
 .checks legend { margin-bottom: 6px; font-weight: 600; }
 .checks label { display: flex !important; align-items: center; gap: 8px; font-weight: 500 !important; }
-.checks input, .guild-edit input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
+.checks input, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */
 .auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
@@ -577,7 +592,7 @@ audio { display: none; }
 .auth-tabs button[aria-selected='true'] { color: var(--green-strong); border-bottom-color: var(--green); }
 .auth-form { display: grid; gap: 12px; padding: 18px 22px 22px; }
 .auth-form label { display: grid; gap: 5px; font-size: var(--fs-sm); font-weight: 600; }
-.auth-form label.inline, .guild-edit label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.auth-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 .auth-form input:not([type=checkbox]) { width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .auth-form input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .auth-form input[type=checkbox] { accent-color: var(--green); }

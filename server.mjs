@@ -17,11 +17,11 @@ if (sfuBin) startSfu();
 
 // 路由表:各领域模块导出「路径 → 处理函数」。early 在解析请求体之前分发(键为「方法 路径」);
 // open 无需登录;routes 需登录,处理函数没有自行回复时由入口统一广播并回本人快照
-const early = new Map(Object.entries({ ...chat.early, ...integrations.early }));
+const early = new Map(Object.entries({ ...chat.early, ...integrations.early, ...rooms.early }));
 const open = new Map(Object.entries(auth.open));
 const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
-// 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)与社区管理(建、加入、退出、解散、切换浏览)
-const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view']);
+// 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览)与站长管理面板
+const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/admin/system', '/api/admin/smtp-test']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
 const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
 

@@ -1,9 +1,11 @@
-// 账号:密码派生与校验、登录防爆破、注册 / 登录 / 会长恢复 / 改密 / 重置密码、邀请链接、黑名单、叠加密钥
+// 账号:密码派生与校验、登录防爆破、注册(含可选的邮箱验证码)/ 登录 / 会长恢复 / 改密 / 重置密码、邀请链接、黑名单、叠加密钥
 import { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canKickGuild, isGlobal } from '../public/model.js';
-import { banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, finishKick, guildData, guildIdsOf, invite, matches, notice, notify, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { t } from '../public/i18n.js';
+import { sendMail } from './smtp.mjs';
+import { banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, notice, notify, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
 let scryptAsync = promisify(scrypt);
@@ -54,7 +56,7 @@ export async function limit(req, key, run) {
   try {
     return await run();
   } catch (error) {
-    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword'].includes(error.code);
+    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword', 'err.emailCode'].includes(error.code);
     if (failed) await delay(350);
     throw error;
   } finally {
@@ -74,6 +76,63 @@ export function findInvite(code) {
   if (!item || (item.expiresAt && item.expiresAt <= Date.now()) || (item.maxUses && item.uses >= item.maxUses) || !guildData(item.guildId)) return null;
   return item;
 }
+// ===== 注册邮箱验证(可选,开关见 core 的 emailVerifyRequired):验证码只存内存,10 分钟有效,最多试错 5 次 =====
+// email → { hash, expiresAt, attempts, sentAt };同一邮箱 60 秒内不重发,同一 IP 每小时最多发 10 次
+const emailCodes = new Map();
+const emailSends = registerLimiter(new Map(), 3_600_000);
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+setInterval(() => {
+  const now = Date.now();
+  for (const [email, entry] of emailCodes) if (entry.expiresAt <= now) emailCodes.delete(email);
+}, 600_000).unref();
+// 去首尾空白、转小写后存;最长 120 字符
+export function validEmail(value) {
+  const email = text(value, 121).toLowerCase();
+  if (email.length > 120 || !emailPattern.test(email)) reject(400, 'err.emailInvalid');
+  return email;
+}
+const liveCode = email => {
+  const entry = emailCodes.get(email);
+  return entry && entry.expiresAt > Date.now() ? entry : null;
+};
+// 核对验证码:错一次记一次,满 5 次这条作废(记录留到过期,60 秒冷却照旧生效)
+function checkEmailCode(email, value) {
+  const entry = liveCode(email);
+  if (!entry || entry.attempts >= 5) reject(403, 'err.emailCode');
+  if (typeof value === 'string' && /^\d{6}$/.test(value) && timingSafeEqual(Buffer.from(digest(value)), Buffer.from(entry.hash))) return;
+  emailCodes.set(email, { ...entry, attempts: entry.attempts + 1 });
+  reject(403, 'err.emailCode');
+}
+// 发验证码:先认邀请码(会长恢复码注册免验证,不能拿来触发发信),再认邮箱、查重、冷却与 IP 限额,最后才发信
+async function sendEmailCode(req, res, input) {
+  if (!emailVerifyRequired()) reject(400, 'err.emailVerifyDisabled');
+  const entry = findInvite(text(input.invite, 128));
+  if (!entry) reject(403, 'err.invite');
+  const email = validEmail(input.email);
+  if (data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
+  const now = Date.now();
+  const previous = liveCode(email);
+  if (previous && now - previous.sentAt < 60_000) reject(429, 'err.emailCooldown');
+  limitMember(emailSends, (trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress, 3_600_000, 10, 'err.attempts');
+  const code = String(randomInt(100000, 1_000_000));
+  const record = { hash: digest(code), expiresAt: now + 600_000, attempts: 0, sentAt: now };
+  emailCodes.set(email, record);
+  const g = guildData(entry.guildId);
+  const lang = ['zh-CN', 'en'].includes(input.lang) ? input.lang : guildLang(g);
+  try {
+    await sendMail({ to: email, subject: t(lang, 'mail.codeSubject', { product: t(lang, 'product.name') }), text: t(lang, 'mail.codeText', { guild: guildView(g).name, code }) });
+  } catch (error) {
+    // 发信失败:撤回这次的验证码与冷却(IP 限额照算),原因只记日志
+    if (emailCodes.get(email) === record) {
+      if (previous) emailCodes.set(email, previous);
+      else emailCodes.delete(email);
+    }
+    console.warn('验证码邮件发送失败', error.message);
+    reject(502, 'err.emailSendFailed');
+  }
+  return reply(res, 200, { ok: true, cooldown: 60 });
+}
+
 // 邀请用掉一次(固定邀请码不计次)
 export const useInvite = (invites, entry) => (entry && !entry.static ? invites.map(item => item.code === entry.code ? { ...item, uses: item.uses + 1 } : item) : invites);
 // 加入社区的成员关系(新成员的默认身份由邀请决定)
@@ -84,6 +143,8 @@ export async function register(res, input, username, device) {
   const name = text(input.name, 24) || username;
   const password = validPassword(input.password);
   const isOwner = matches(code, ownerCode);
+  // 邮箱验证开启时,邀请注册须带邮箱与验证码;会长恢复码注册免验证(服主不会被自己锁在门外)
+  const email = !isOwner && emailVerifyRequired() ? validEmail(input.email) : null;
   // 会长恢复码只作用于默认社区:默认社区还没有(设了密码的)频道所有者时,注册者成为其所有者兼站长
   function checkRegistration() {
     const entry = isOwner ? null : findInvite(code);
@@ -94,6 +155,8 @@ export async function register(res, input, username, device) {
     if (!usernamePattern.test(username)) reject(400, 'err.username');
     if (!isOwner && banned(g, name, device)) reject(403, 'err.banned', termParams(g.settings));
     if (data.users.some(item => item.username === username)) reject(409, 'err.usernameTaken');
+    // 一个邮箱只能注册一个账号(派生密码前后都查,并发注册同一邮箱时后到的被拒)
+    if (email && data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
     // 旧版无密码的会长账号用恢复码接管，保留原昵称。
     const legacyOwner = isOwner && g.members.find(item => item.role === 'owner');
     if (!legacyOwner && data.users.some(item => item.name.toLowerCase() === name.toLowerCase())) reject(409, 'err.nicknameTaken');
@@ -101,17 +164,19 @@ export async function register(res, input, username, device) {
     return { entry, legacyOwner, guildId };
   }
   checkRegistration();
+  if (email) checkEmailCode(email, input.emailCode);
   const passwordHash = await hashPassword(password);
   const { entry, legacyOwner, guildId } = checkRegistration();
   const now = Date.now();
   const base = legacyOwner
     ? { ...userById(legacyOwner.id), username, passwordHash, sessions: [], superAdmin: true }
-    : { id: randomUUID(), username, name, passwordHash, createdAt: now, sessions: [], ...(isOwner && { superAdmin: true }), lastGuildId: guildId };
+    : { id: randomUUID(), username, name, passwordHash, createdAt: now, sessions: [], ...(isOwner && { superAdmin: true }), ...(email && { email }), lastGuildId: guildId };
   const account = startSession(res, base, input.remember, device);
   const users = legacyOwner ? data.users.map(item => item.id === account.id ? account : item) : [...data.users, account];
   const memberships = legacyOwner ? data.memberships : [...data.memberships, newMembership(guildId, account.id, isOwner ? 'owner' : entry.role || 'member')];
   const guilds = isOwner ? data.guilds.map(item => item.id === guildId ? { ...item, ownerId: account.id } : item) : data.guilds;
   persist({ ...data, users, memberships, guilds, invites: useInvite(data.invites, entry) });
+  if (email) emailCodes.delete(email);
   if (legacyOwner) closeRevokedStreams(account);
   notify();
   reply(res, 201, snapshot(account.id, guildData(guildId)));
@@ -158,7 +223,7 @@ export async function changeAccount(actor, input, username, key) {
   closeRevokedStreams(next);
 }
 
-// 无需登录的接口:注册、登录、会长恢复(都经 limit() 防爆破)
+// 无需登录的接口:注册、登录、会长恢复、注册邮箱验证码(都经 limit() 防爆破)
 export const open = {
   '/api/register': ({ req, res, input, device }) => {
     const username = text(input.username, 20).toLowerCase();
@@ -169,6 +234,7 @@ export const open = {
     return limit(req, username, () => login(res, input, username, device));
   },
   '/api/recover': ({ req, res, input, device }) => limit(req, null, () => recover(res, input, device)),
+  '/api/auth/email-code': ({ req, res, input }) => limit(req, null, () => sendEmailCode(req, res, input)),
 };
 
 export const routes = {

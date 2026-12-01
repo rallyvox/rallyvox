@@ -1,4 +1,4 @@
-// 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)
+// 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
 import { assignable, canSetListenFrom, canShout, isGlobal, manages, modes, roles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, setHtml } from '../overlay-view.js';
@@ -763,10 +763,117 @@ export function initDialogs(ctx) {
   }
   navigator.mediaDevices?.addEventListener('devicechange', () => { if ($('#settings-dialog').open) renderDevices(); });
 
+  // ===== 站长管理(社区栏「+」上方的盾牌进入,只有站长看得到):打开或切分区时拉取全服概览,不走实时推送;关闭或失去站长身份时清空 =====
+  // 每次重新拉取或清空都让 adminRun 加一,之前还在路上的结果作废
+  let adminSection = 'system';
+  let adminRun = 0;
+  let adminView = null;
+  async function openAdmin(section = 'system') {
+    if (!ctx.state.superAdmin) return;
+    adminSection = section;
+    if (!$('#admin-dialog').open) $('#admin-dialog').showModal();
+    showSection($('#admin-nav'), adminSection);
+    const run = ++adminRun;
+    try {
+      const view = await api('/api/admin/overview');
+      if (run === adminRun) renderAdmin(view);
+    } catch (error) {
+      if (run === adminRun) notify(error.message);
+    }
+  }
+  function clearAdmin() {
+    adminRun++;
+    adminView = null;
+    setHtml($('#admin-stats'), '');
+    setHtml($('#admin-guild-list'), '');
+    setText($('#admin-smtp-status'), '');
+  }
+  $('#admin-dialog').addEventListener('close', clearAdmin);
+  // 每次重画都核对:站长身份没了(被收回、退出登录)立即关闭
+  function renderAdminDialog() {
+    if ($('#admin-dialog').open && !ctx.state.superAdmin) $('#admin-dialog').close();
+  }
+  // 环境变量强制开启的开关:显示为勾选并置灰;邮箱验证在没配发信时置灰(已开着的仍可关掉)
+  function renderAdmin(view) {
+    adminView = view;
+    const { stats, system, smtp, guilds } = view;
+    setHtml($('#admin-stats'), [['guilds', stats.guilds], ['users', stats.users], ['online', stats.online], ['inVoice', stats.inVoice]]
+      .map(([key, value]) => `<div class="admin-stat"><strong>${value}</strong><small class="truncate">${tr(`app.admin.stat.${key}`)}</small></div>`).join(''));
+    const form = $('#admin-system-form').elements;
+    form.defaultGuildId.replaceChildren(...guilds.map(item => new Option(`${item.name} · ${item.number}`, item.id, false, item.id === system.defaultGuildId)));
+    form.allowUserCreateGuild.checked = system.allowUserCreateGuild || system.envAllowUserCreateGuild;
+    form.allowUserCreateGuild.disabled = system.envAllowUserCreateGuild;
+    $('#admin-create-env').hidden = !system.envAllowUserCreateGuild;
+    form.maxGuildsPerUser.value = system.maxGuildsPerUser;
+    form.requireEmailVerify.checked = system.requireEmailVerify || system.envRequireEmailVerify;
+    form.requireEmailVerify.disabled = system.envRequireEmailVerify || (!smtp.configured && !system.requireEmailVerify);
+    const hint = system.envRequireEmailVerify ? 'app.admin.verifyEnv' : smtp.configured ? '' : 'app.admin.verifyNeedsSmtp';
+    $('#admin-verify-hint').hidden = !hint;
+    setText($('#admin-verify-hint'), hint && tr(hint));
+    setText($('#admin-smtp-status'), smtp.configured ? tr('app.admin.smtpOn', { host: smtp.host, port: smtp.port, from: smtp.from }) : tr('app.admin.smtpOff'));
+    $('#admin-smtp-form').hidden = !smtp.configured;
+    // 全部社区:首字 / 标志、名称(默认社区带标签)、频道号与所有者、人数;已加入的可「前往」,不止一个社区时可「解散」
+    setHtml($('#admin-guild-list'), guilds.map(item => {
+      const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc([...item.name.trim()][0] || '#');
+      const info = `${tr('app.guild.number', { number: item.number })} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
+      const counts = tr('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
+      return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')}">${face}</span>`
+        + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong>${item.id === system.defaultGuildId ? `<span class="badge" style="--badge:var(--green)">${tr('app.admin.default')}</span>` : ''}</span>`
+        + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small></div>`
+        + `${item.isMember ? `<button class="button" type="button" data-admin-go="${esc(item.id)}">${tr('app.admin.go')}</button>` : ''}`
+        + `${guilds.length > 1 ? `<button class="button danger" type="button" data-admin-delete="${esc(item.id)}">${tr('app.admin.delete')}</button>` : ''}</div>`;
+    }).join(''));
+  }
+  $('#admin-nav').onclick = event => {
+    const section = event.target.closest('[data-section]')?.dataset.section;
+    if (section) openAdmin(section);
+  };
+  // 全服策略:置灰(被环境变量强制、或没配发信)的开关不提交,服务端只改带了的项。
+  // 不用 bindForm:它在成功后 reset 表单,会把刚回填的已保存值清掉
+  $('#admin-system-form').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const { defaultGuildId, allowUserCreateGuild, maxGuildsPerUser, requireEmailVerify } = form.elements;
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+      const view = await api('/api/admin/system', { defaultGuildId: defaultGuildId.value, maxGuildsPerUser: Number(maxGuildsPerUser.value),
+        ...(!allowUserCreateGuild.disabled && { allowUserCreateGuild: allowUserCreateGuild.checked }), ...(!requireEmailVerify.disabled && { requireEmailVerify: requireEmailVerify.checked }) });
+      adminRun++;
+      renderAdmin(view);
+      notify(tr('app.admin.saved'));
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  bindForm('#admin-smtp-form', async values => {
+    await api('/api/admin/smtp-test', { to: values.to, lang: ctx.lang });
+    notify(tr('app.admin.testSent', { email: values.to }));
+  }, false);
+  // 前往:关掉站长管理、切到该社区;解散:走共用危险确认框,成功后原地刷新全服列表
+  $('#admin-guild-list').onclick = async event => {
+    const go = event.target.closest('[data-admin-go]')?.dataset.adminGo;
+    if (go) {
+      $('#admin-dialog').close();
+      return ctx.switchGuild(go);
+    }
+    const item = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-delete]')?.dataset.adminDelete);
+    if (!item || !await ctx.confirmBox(tr('app.guilds.deleteConfirm', { name: item.name }), { danger: true })) return;
+    try {
+      await api('/api/guilds/delete', { guild: item.id });
+      notify(tr('app.guilds.deleted', { name: item.name }));
+      if ($('#admin-dialog').open) openAdmin('guilds');
+    } catch (error) {
+      notify(error.message);
+    }
+  };
+
 
   return {
     renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
       openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
-    openGuildSettings, renderGuildHub, openUserSettings,
+    openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog,
   };
 }

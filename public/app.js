@@ -538,6 +538,7 @@ function render() {
   $('#status').classList.toggle('online', Boolean(self && connected));
   // 未登录时显示登录窗口;已登录但一个社区都没加入时显示零社区引导页(不弹登录窗)
   $('#auth').toggleAttribute('hidden', Boolean(self || state.account));
+  renderRegisterEmail();
   renderEmptyGuild();
   setText($('#auth-guild'), state.guild?.name || tr('product.name'));
   $('#dm-open').toggleAttribute('hidden', !self);
@@ -579,6 +580,7 @@ function render() {
   renderBans();
   renderLogs();
   renderGuildHub();
+  renderAdminDialog();
   renderTyping();
   renderAlerts();
 }
@@ -1510,6 +1512,42 @@ if (linkInvite) {
   $('#register-note').hidden = true;
   showAuth('register');
 }
+// 注册邮箱验证(state.emailVerify,站长开启且服务器配好发信时为真):显示邮箱、获取验证码与验证码输入框;
+// 关着时整块隐藏、输入框禁用(不进提交的数据)。发码成功后按钮倒计时,倒计时内不能重发
+let emailCooldownUntil = 0;
+let emailTimer = null;
+function renderRegisterEmail() {
+  const form = $('#register-form').elements;
+  const on = Boolean(state.emailVerify);
+  $('#register-email').hidden = $('#register-email-code').hidden = !on;
+  form.email.disabled = form.emailCode.disabled = !on;
+  renderEmailButton();
+}
+function renderEmailButton() {
+  const left = Math.ceil((emailCooldownUntil - Date.now()) / 1000);
+  const button = $('#email-code-send');
+  button.disabled = left > 0;
+  setText(button, left > 0 ? tr('app.email.resend', { seconds: left }) : tr('ui.emailCodeSend'));
+  if (left <= 0) {
+    clearInterval(emailTimer);
+    emailTimer = null;
+  }
+}
+$('#email-code-send').onclick = async () => {
+  const { invite, email } = $('#register-form').elements;
+  if (!invite.value.trim() || !email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needInvite'));
+  const button = $('#email-code-send');
+  button.disabled = true;
+  try {
+    const { cooldown } = await api('/api/auth/email-code', { invite: invite.value.trim(), email: email.value, lang });
+    emailCooldownUntil = Date.now() + cooldown * 1000;
+    emailTimer ??= setInterval(renderEmailButton, 1000);
+    notify(tr('app.email.sent', { email: email.value.trim() }));
+  } catch (error) {
+    notify(error.message);
+  }
+  renderEmailButton();
+};
 async function signedIn(result) {
   accept(result);
   // 一个社区都没加入的账号连不上实时推送(服务端回 403),停在零社区引导页
@@ -1525,6 +1563,10 @@ function fillAccount() {
   $('#account-title').textContent = has ? tr('app.account.security') : tr('app.account.setup');
   $('#account-hint').textContent = has ? tr('app.account.signInAgain') : tr('app.account.setupHint');
   form.elements.username.value = state.account?.username || '';
+  // 注册时验证过的邮箱:只读展示
+  const email = state.account?.email;
+  $('#account-email').hidden = !email;
+  setText($('#account-email'), email ? tr('app.account.email', { email }) : '');
   $('#old-password-field').hidden = !has;
   form.elements.oldPassword.required = Boolean(has);
   renderAccountEve();
@@ -1885,6 +1927,9 @@ function renderRail() {
   $('.app').classList.toggle('no-guild', Boolean(list && !list.length));
   if (!list) return;
   setTip($('#guild-add-open'), tr('app.guilds.add'));
+  // 站长入口:只有站长看得到
+  $('#admin-open').hidden = !state.superAdmin;
+  setTip($('#admin-open'), tr('ui.adminTitle'));
   patchRows($('#guild-list'), list.map(item => {
     const current = Boolean(state.member) && item.id === state.guild?.id;
     const count = item.unread > 99 ? '99+' : String(item.unread || '');
@@ -1898,6 +1943,7 @@ function renderRail() {
 }
 $('#guild-rail').onclick = event => {
   if (event.target.closest('#guild-add-open')) return openGuildAdd();
+  if (event.target.closest('#admin-open')) return openAdmin();
   const id = event.target.closest('[data-guild-id]')?.dataset.guildId;
   if (id) switchGuild(id);
 };
@@ -2468,7 +2514,7 @@ const ctx = {
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
-    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings,
+    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
   composers, clearDraft, updateMessage, removeMessage,

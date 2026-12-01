@@ -1,14 +1,16 @@
-// 频道与语音:成员资料、进出频道、说话、马甲、频道管理、社区资料、麦序、管理操作、转发接入与直连信令
+// 频道与语音:成员资料、进出频道、说话、马甲、频道管理、社区资料、麦序、管理操作、转发接入与直连信令;单服多社区管理与站长管理面板
 import { randomUUID } from 'node:crypto';
-import { termFor } from '../public/i18n.js';
+import { t, termFor } from '../public/i18n.js';
 import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
-import { findInvite, newMembership, useInvite } from './auth.mjs';
-import { banned, canCreateGuild, clearTalk, data, evictUnwelcome, finishKick, guildData, guildIdsOf, memberIn, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { findInvite, newMembership, useInvite, validEmail } from './auth.mjs';
+import { sendMail, smtpInfo } from './smtp.mjs';
+import { banned, canCreateGuild, clearTalk, data, defaultGuildId, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { routeVoice, sfuOffer, sfuSend, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 
 const signalAttempts = registerLimiter(new Map(), 10_000);
 const voiceOfferAttempts = registerLimiter(new Map(), 60_000);
+const smtpTestAttempts = registerLimiter(new Map(), 60_000);
 
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
@@ -499,5 +501,75 @@ export const routes = {
     view.guildId = id;
     persistUser(user.id, { lastGuildId: id });
     for (const stream of streams.get(user.id) || []) openView(stream, user.id, id);
+  },
+  // ===== 站长管理面板:只认全局账号的 superAdmin,不要求是请求社区的成员 =====
+  '/api/admin/system': ({ res, input, user }) => {
+    // 全服策略:只改请求里带了的项,逐项校验
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    const system = { ...data.system };
+    if (input.allowUserCreateGuild !== undefined) {
+      if (typeof input.allowUserCreateGuild !== 'boolean') reject(400, 'err.params');
+      system.allowUserCreateGuild = input.allowUserCreateGuild;
+    }
+    if (input.maxGuildsPerUser !== undefined) {
+      if (!Number.isInteger(input.maxGuildsPerUser) || input.maxGuildsPerUser < 1 || input.maxGuildsPerUser > 20) reject(400, 'err.params');
+      system.maxGuildsPerUser = input.maxGuildsPerUser;
+    }
+    if (input.defaultGuildId !== undefined) {
+      if (!data.guilds.some(guild => guild.id === input.defaultGuildId)) reject(400, 'err.params');
+      system.defaultGuildId = input.defaultGuildId;
+    }
+    if (input.requireEmailVerify !== undefined) {
+      if (typeof input.requireEmailVerify !== 'boolean') reject(400, 'err.params');
+      if (input.requireEmailVerify && !smtpInfo().configured) reject(400, 'err.smtpNotConfigured');
+      system.requireEmailVerify = input.requireEmailVerify;
+    }
+    persist({ ...data, system });
+    // 在线的人随即收到新的 canCreateGuild 与 emailVerify
+    notify();
+    return reply(res, 200, adminOverview(user));
+  },
+  '/api/admin/smtp-test': async ({ res, input, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    if (!smtpInfo().configured) reject(400, 'err.smtpNotConfigured');
+    const to = validEmail(input.to);
+    limitMember(smtpTestAttempts, user.id, 60_000, 3, 'err.attempts');
+    const lang = input.lang === 'en' ? 'en' : 'zh-CN';
+    const product = t(lang, 'product.name');
+    try {
+      await sendMail({ to, subject: t(lang, 'mail.testSubject', { product }), text: t(lang, 'mail.testText', { product }) });
+    } catch (error) {
+      console.warn('测试邮件发送失败', error.message);
+      reject(502, 'err.emailSendFailed');
+    }
+    return reply(res, 200, { ok: true });
+  },
+};
+
+// 站长面板的全服概览:统计、全服策略(含环境变量是否强制开启)、发信配置(不含账号密码)、全部社区(含站长没加入的)
+function adminOverview(user) {
+  const voice = new Map();
+  for (const spot of presence.values()) voice.set(spot.guildId, (voice.get(spot.guildId) || 0) + 1);
+  return {
+    stats: { guilds: data.guilds.length, users: data.users.length, online: streams.size, inVoice: presence.size },
+    system: { defaultGuildId: defaultGuildId(), allowUserCreateGuild: data.system.allowUserCreateGuild === true, envAllowUserCreateGuild: process.env.ALLOW_USER_CREATE_GUILD === '1',
+      maxGuildsPerUser: data.system.maxGuildsPerUser, requireEmailVerify: data.system.requireEmailVerify === true, envRequireEmailVerify: process.env.SMTP_REQUIRE_VERIFY === '1' },
+    smtp: smtpInfo(),
+    guilds: data.guilds.map(guild => {
+      const g = guildData(guild.id);
+      const view = guildView(g);
+      return { id: g.id, number: view.number, name: view.name, accent: view.accent, logo: view.logo, ownerName: userById(guild.ownerId)?.name || '',
+        memberCount: g.members.length, onlineCount: g.members.filter(member => streams.has(member.id)).length, voiceCount: voice.get(g.id) || 0,
+        publicJoin: view.publicJoin, createdAt: guild.createdAt ?? null, isMember: isMemberOf(g.id, user.id) };
+    }),
+  };
+}
+
+// 请求体解析前分发的接口(键为「方法 路径」)
+export const early = {
+  'GET /api/admin/overview': ({ res, member }) => {
+    if (!member) reject(401, 'err.join', termParams());
+    if (!member.superAdmin) reject(403, 'err.superAdminOnly');
+    return reply(res, 200, adminOverview(member));
   },
 };

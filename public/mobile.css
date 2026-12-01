@@ -297,7 +297,7 @@ dialog[open] { animation: sheet-up .2s ease-out; }
 #settings-form fieldset:has([name=overlay]), #settings-form .obs-row { display: none; }
 /* 两座设置中心:贴底抽屉铺满高度;左侧导航变成标题栏下的单行横滑分段条,下面是内容区。
    个人设置里「快捷键」「游戏内叠加」两个分区的内容手机上都不显示(见上面两条),导航里也不出现 */
-#settings-dialog, #guild-dialog { height: calc(100dvh - 24px - var(--safe-t)); }
+#settings-dialog, #guild-dialog, #admin-dialog { height: calc(100dvh - 24px - var(--safe-t)); }
 #guild-dialog:has(.guild-edit.readonly) { height: fit-content; }
 dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
 .hub { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -309,6 +309,9 @@ dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
 /* 语音日志筛选:成员下拉独占一行,频道下拉与刷新并排(三个挤一行时下拉里的字被截断) */
 .audit-filter { grid-template-columns: minmax(0, 1fr) auto; }
 .audit-filter [name=member] { grid-column: 1 / -1; }
+/* 站长管理统计排成 2×2;注册页「获取验证码」与旁边的输入框一样高 */
+.admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#register-email .button { min-height: var(--touch); }
 dialog.image-dialog { margin: auto; border-radius: 0; }
 .dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, 100dvh); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }
 .dm-window .modal-title { margin: 0; padding: 8px 10px; cursor: auto; touch-action: auto; }
