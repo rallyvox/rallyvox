@@ -4,12 +4,19 @@ const repo = 'https://github.com/rallyvox/rallyvox';
 
 export default {
   repo,
-  // 部署文档、开源协议(协议名与仓库根目录的 LICENSE 保持一致)
-  docs: `${repo}/blob/main/docs/DEPLOY.md`,
+  // 部署文档按页面语言切换;开源协议(协议名与仓库根目录的 LICENSE 保持一致)
+  docsZh: `${repo}/blob/main/docs/DEPLOY.md`,
+  docsEn: `${repo}/blob/main/docs/DEPLOY.en.md`,
   licenseName: 'AGPL-3.0',
   licenseUrl: `${repo}/blob/main/LICENSE`,
-  // 一行开服脚本(site/install.sh 与 deploy/install.sh 逐字节一致)与默认镜像(只用正式版本的 :stable)
+  // Windows 客户端:换版本时只改 version 与下面两条直链
+  version: '0.5.0',
+  releasesUrl: `${repo}/releases/latest`,
+  winInstallerUrl: `${repo}/releases/download/v0.5.0/RallyVox-0.5.0-windows-x64-setup.exe`,
+  winPortableUrl: `${repo}/releases/download/v0.5.0/RallyVox-0.5.0-windows-x64-portable.zip`,
+  // 一行开服脚本与独立中继脚本(site/*.sh 与 deploy/*.sh 逐字节一致)、默认镜像(只用正式版本的 :stable)
   installUrl: 'https://rallyvox.app/install.sh',
+  turnInstallUrl: 'https://rallyvox.app/install-turn.sh',
   image: 'ghcr.io/rallyvox/rallyvox:stable',
   // 内测反馈:Issues 必填;Discussions 需要先在仓库设置里开启,没开就留空
   issuesUrl: `${repo}/issues`,

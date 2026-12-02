@@ -1,5 +1,5 @@
 // 官网脚本:中英 / 明暗切换、按配置显隐入口、竞品对比表、一键复制、同主域「已加入的社区」快捷条、
-// 模拟指挥压音演示台、滚屏渐入与卡片微光。零依赖、零外部请求。
+// 模拟指挥压音演示台与滚屏渐入。零依赖、零外部请求。
 import config from './config.js';
 import dict from './i18n.js';
 
@@ -10,7 +10,7 @@ const store = (key, value) => { try { localStorage.setItem(key, value); } catch 
 let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
 let theme = root.dataset.theme === 'light' ? 'light' : 'dark';
 const t = key => dict[lang][key] ?? dict.zh[key] ?? key;
-const fill = text => text.replace('{license}', config.licenseName).replace('{name}', config.licenseName);
+const fill = text => text.replace('{license}', config.licenseName).replace('{name}', config.licenseName).replace('{version}', config.version).replace('{image}', config.image);
 
 // ---------- 同主域书签:与 public/model.js 的 hubHost / readHubGuilds / hubCookie 规则一致(官网单独部署,不能直接导入) ----------
 export function hubHost(host, hubDomain) {
@@ -51,12 +51,17 @@ function render() {
   root.dataset.theme = theme;
   document.title = t('meta.title');
   $('meta[name=description]').content = t('meta.desc');
-  $('meta[name=theme-color]').content = theme === 'dark' ? '#080c14' : '#f4f8fc';
+  $('meta[name=theme-color]').content = theme === 'dark' ? '#0b0d11' : '#fafafa';
   for (const el of $$('[data-i18n]')) el.textContent = fill(t(el.dataset.i18n));
   for (const el of $$('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
   for (const el of $$('[data-i18n-alt]')) el.alt = t(el.dataset.i18nAlt);
   $('#footer-tagline').textContent = fill(t('footer.tagline'));
   $('#footer-license').textContent = fill(t('footer.license'));
+  $('#dl-badge').textContent = fill(t('dl.badge'));
+  $('#deploy-foot').textContent = fill(t('deploy.foot'));
+  // 教程链接带上当前语言;部署文档按语言指向中文或英文版
+  for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}${el.dataset.guide ? '#' + el.dataset.guide : ''}`;
+  for (const el of $$('[data-href="docs"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'docsEn' : 'docsZh'];
   const toggle = $('#theme-toggle');
   toggle.innerHTML = icon(theme === 'dark' ? 'i-sun' : 'i-moon');
   toggle.title = toggle.ariaLabel = t(theme === 'dark' ? 'nav.themeLight' : 'nav.themeDark');
@@ -70,34 +75,23 @@ function render() {
   renderHub();
 }
 
-// 配置驱动的链接:没填的可选入口整个隐藏;安装脚本 / 镜像都没有时连同部署区、导航与首屏按钮一起隐藏
+// 配置驱动的链接:没填的可选入口整个隐藏(部署文档看中文版,地址由 render 按语言填);
+// 安装脚本 / 中继脚本都没有时连同部署区、导航与首屏按钮一起隐藏,两个下载直链都没有时下载区同理
 function links() {
   for (const el of $$('[data-href]')) {
-    const value = String(config[el.dataset.href] ?? '').trim();
+    const value = String(config[el.dataset.href === 'docs' ? 'docsZh' : el.dataset.href] ?? '').trim();
     if (!value) { el.hidden = true; continue; }
     el.href = 'mail' in el.dataset ? `mailto:${value}` : value;
   }
   if (config.licenseUrl) $('#footer-license').href = config.licenseUrl;
-  const install = Boolean(config.installUrl), compose = Boolean(config.image);
+  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl);
   $('#code-install').closest('.term').hidden = !install;
-  $('#code-compose').closest('.term').hidden = !compose;
-  for (const el of [$('#deploy'), $('.links a[href="#deploy"]'), $('.cta a[href="#deploy"]')]) el.hidden = !install && !compose;
+  $('#code-turn').closest('.term').hidden = !turn;
+  for (const el of [$('#deploy'), $('.links a[href="#deploy"]'), $('.cta a[href="#deploy"]')]) el.hidden = !install && !turn;
   $('#code-install').textContent = `curl -fsSL ${config.installUrl} | sudo sh`;
-  $('#code-compose').textContent = [
-    'services:',
-    '  rallyvox:',
-    `    image: ${config.image}`,
-    '    restart: unless-stopped',
-    '    env_file: .env',
-    '    read_only: true',
-    '    ports:',
-    '      - "127.0.0.1:7419:7419"',
-    '      - "3479-3486:3479-3486/udp"',
-    '    volumes:',
-    '      - data:/app/data',
-    'volumes:',
-    '  data:',
-  ].join('\n');
+  $('#code-turn').textContent = `curl -fsSL ${config.turnInstallUrl} | sudo sh`;
+  const download = Boolean(config.winInstallerUrl || config.winPortableUrl);
+  for (const el of [$('#download'), $('.links a[href="#download"]'), $('.cta a[href="#download"]')]) el.hidden = !download;
 }
 
 // 「欢迎回来 · 已加入的社区」:只在配了 hubDomain 且浏览器里有合法书签时出现
@@ -176,7 +170,7 @@ duckButton.addEventListener('keyup', event => {
   if (event.key === ' ' || event.key === 'Enter') release(performance.now() - downAt < 300 ? 2400 : 300);
 });
 
-// ---------- 滚屏渐入与卡片微光(减少动效时都不做) ----------
+// ---------- 滚屏渐入(减少动效时不做) ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 if (calm || !('IntersectionObserver' in window)) {
   root.classList.add('reveal-off');
@@ -186,13 +180,6 @@ if (calm || !('IntersectionObserver' in window)) {
     for (const entry of entries) if (entry.isIntersecting) { entry.target.classList.add('in'); observer.unobserve(entry.target); }
   }, { rootMargin: '0px 0px -8% 0px', threshold: 0.12 });
   for (const el of $$('.reveal')) observer.observe(el);
-  document.addEventListener('pointermove', event => {
-    const card = event.target.closest?.('.glass');
-    if (!card) return;
-    const box = card.getBoundingClientRect();
-    card.style.setProperty('--mx', `${event.clientX - box.left}px`);
-    card.style.setProperty('--my', `${event.clientY - box.top}px`);
-  }, { passive: true });
 }
 
 links();

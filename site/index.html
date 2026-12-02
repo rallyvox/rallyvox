@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RALLYVOX · 集声</title>
+  <title>RallyVox</title>
   <meta name="description" content="Rally your voice, fight as one. Open-source, self-hosted game voice chat for 300-player fleet battles — YY-style channel tree, priority ducking (-13 dB), in-house Rust WebRTC SFU, zero paid perks.">
-  <meta name="theme-color" content="#080c14">
+  <meta name="theme-color" content="#0b0d11">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="RALLYVOX">
-  <meta property="og:title" content="RALLYVOX — Open-Source Self-Hosted Game Voice">
+  <meta property="og:site_name" content="RallyVox">
+  <meta property="og:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
   <meta property="og:description" content="Rally your voice, fight as one. Built for 300-player fleet battles: YY-style channel tree, priority ducking (-13 dB), Rust WebRTC SFU, zero npm deps, AGPL-3.0.">
   <meta property="og:url" content="https://rallyvox.app/">
   <meta property="og:image" content="https://rallyvox.app/assets/og-cover.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="RALLYVOX open-source self-hosted game voice interface">
+  <meta property="og:image:alt" content="RallyVox open-source self-hosted game voice interface">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="RALLYVOX — Open-Source Self-Hosted Game Voice">
+  <meta name="twitter:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
   <meta name="twitter:description" content="Built for 300-player fleet battles: YY-style channel tree, priority ducking (-13 dB), Rust WebRTC SFU, zero paid perks.">
   <meta name="twitter:image" content="https://rallyvox.app/assets/og-cover.png">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
@@ -47,6 +47,10 @@
     <symbol id="i-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" /></g></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></g></symbol>
     <symbol id="i-win-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12M6 6l12 12" /></g></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></g></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></g></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" /></g></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></g></symbol>
   </svg>
   <div class="nebula" aria-hidden="true"></div>
 
@@ -60,8 +64,9 @@
       <nav class="links" aria-label="Sections">
         <a href="#command" data-i18n="nav.command"></a>
         <a href="#light" data-i18n="nav.light"></a>
-        <a href="#compare" data-i18n="nav.compare"></a>
+        <a href="#download" data-i18n="nav.download"></a>
         <a href="#deploy" data-i18n="nav.deploy"></a>
+        <a href="guide.html" data-guide data-i18n="nav.guide"></a>
       </nav>
       <div class="tools">
         <button type="button" class="tool lang" id="lang-toggle" data-i18n="nav.lang" data-i18n-title="nav.langTitle"></button>
@@ -78,7 +83,8 @@
         <p class="sub" data-i18n="hero.sub"></p>
         <div class="cta">
           <a class="button primary large" href="#deploy" data-i18n="hero.deploy"></a>
-          <a class="button ghost large" data-href="repo" target="_blank" rel="noopener" data-i18n="hero.github"></a>
+          <a class="button ghost large" href="#download" data-i18n="hero.download"></a>
+          <a class="button ghost large" href="guide.html" data-guide data-i18n="hero.guide"></a>
           <a class="text-link" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demo"></a>
         </div>
         <div class="hub" id="hub" hidden>
@@ -87,7 +93,6 @@
         </div>
       </div>
       <div class="wrap stage">
-        <div class="glow-base" aria-hidden="true"></div>
         <figure class="desk glass">
           <img id="shot-desktop" src="assets/app-desktop-zh-dark.webp" width="1920" height="1200" fetchpriority="high" data-i18n-alt="shot.desktop" alt="">
         </figure>
@@ -166,7 +171,7 @@
     <!-- Showcase 3:大小错落的 Bento 拼图 -->
     <section class="section" id="features">
       <div class="wrap">
-        <h2 class="center reveal" data-i18n="bento.title"></h2>
+        <h2 class="reveal" data-i18n="bento.title"></h2>
         <div class="bento">
           <article class="tile t-tree glass reveal">
             <div class="tile-copy">
@@ -206,7 +211,7 @@
 
     <section class="section" id="compare">
       <div class="wrap">
-        <h2 class="center reveal" data-i18n="compare.title"></h2>
+        <h2 class="reveal" data-i18n="compare.title"></h2>
         <p class="lead reveal" data-i18n="compare.lead"></p>
         <div class="table-wrap glass reveal">
           <table class="compare">
@@ -214,14 +219,57 @@
             <tbody id="compare-body"></tbody>
           </table>
         </div>
-        <p class="note center" data-i18n="compare.note"></p>
+        <p class="note" data-i18n="compare.note"></p>
+      </div>
+    </section>
+
+    <!-- Windows 客户端下载:安装版 / 便携版直链来自 config.js,换版本只改配置 -->
+    <section class="section" id="download">
+      <div class="wrap">
+        <p class="kicker" data-i18n="dl.kicker"></p>
+        <h2 class="reveal" data-i18n="dl.title"></h2>
+        <p class="lead reveal"><span class="ver-badge" id="dl-badge"></span></p>
+        <p class="lead reveal" data-i18n="dl.lead"></p>
+        <div class="downloads">
+          <article class="dl-card glass featured reveal">
+            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
+            <h3 data-i18n="dl.setupTitle"></h3>
+            <ul class="dl-points">
+              <li><i class="dot speak"></i><span data-i18n="dl.setup1"></span></li>
+              <li><i class="dot speak"></i><span data-i18n="dl.setup2"></span></li>
+              <li><i class="dot speak"></i><span data-i18n="dl.setup3"></span></li>
+            </ul>
+            <a class="button primary large" data-href="winInstallerUrl" id="dl-setup"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.setupButton"></span></a>
+          </article>
+          <article class="dl-card glass reveal">
+            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-archive"/></svg></span>
+            <h3 data-i18n="dl.portableTitle"></h3>
+            <ul class="dl-points">
+              <li><i class="dot accent"></i><span data-i18n="dl.portable1"></span></li>
+              <li><i class="dot accent"></i><span data-i18n="dl.portable2"></span></li>
+              <li><i class="dot accent"></i><span data-i18n="dl.portable3"></span></li>
+            </ul>
+            <a class="button ghost large" data-href="winPortableUrl" id="dl-portable"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.portableButton"></span></a>
+          </article>
+        </div>
+        <div class="dl-notes">
+          <div class="dl-note glass reveal">
+            <span class="tile-icon speak"><svg aria-hidden="true"><use href="#i-globe"/></svg></span>
+            <div><h3 data-i18n="dl.webTitle"></h3><p data-i18n="dl.webBody"></p></div>
+          </div>
+          <div class="dl-note glass reveal">
+            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span>
+            <div><h3 data-i18n="dl.smartTitle"></h3><p data-i18n="dl.smartBody"></p>
+              <a class="text-link" data-href="releasesUrl" target="_blank" rel="noopener" data-i18n="dl.releases"></a></div>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="section" id="deploy">
       <div class="wrap">
-        <p class="kicker center" data-i18n="deploy.kicker"></p>
-        <h2 class="center reveal" data-i18n="deploy.title"></h2>
+        <p class="kicker" data-i18n="deploy.kicker"></p>
+        <h2 class="reveal" data-i18n="deploy.title"></h2>
         <p class="lead reveal" data-i18n="deploy.lead"></p>
         <div class="terminals">
           <div class="term glass featured reveal">
@@ -231,13 +279,13 @@
             <p class="note" data-i18n="deploy.scriptNote"></p>
           </div>
           <div class="term glass reveal">
-            <div class="term-bar"><i></i><i></i><i></i><span class="term-title">compose.yaml</span>
-              <button type="button" class="copy" data-copy="code-compose"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
-            <pre><code id="code-compose"></code></pre>
-            <p class="note" data-i18n="deploy.composeNote"></p>
+            <div class="term-bar"><i></i><i></i><i></i><span class="term-title" data-i18n="deploy.turn"></span>
+              <button type="button" class="copy" data-copy="code-turn"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
+            <pre class="prompt"><code id="code-turn"></code></pre>
+            <p class="note" data-i18n="deploy.turnNote"></p>
           </div>
         </div>
-        <p class="deploy-foot"><span data-i18n="deploy.foot"></span> · <a class="text-link" data-href="docs" target="_blank" rel="noopener" data-i18n="deploy.docs"></a></p>
+        <p class="deploy-foot"><span id="deploy-foot"></span> · <a class="text-link" href="guide.html#host" data-guide="host" data-i18n="deploy.guide"></a> · <a class="text-link" data-href="docs" target="_blank" rel="noopener" data-i18n="deploy.docs"></a></p>
       </div>
     </section>
 
@@ -263,6 +311,7 @@
       <p class="foot-links">
         <a data-href="repo" target="_blank" rel="noopener" data-i18n="footer.github"></a>
         <a data-href="docs" target="_blank" rel="noopener" data-i18n="footer.docs"></a>
+        <a href="guide.html" data-guide data-i18n="footer.guide"></a>
         <a target="_blank" rel="noopener" id="footer-license"></a>
         <span data-i18n="footer.icons"></span>
       </p>
