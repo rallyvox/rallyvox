@@ -259,6 +259,6 @@ process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
 server.listen(port, host, () => {
-  console.log(`RallyVox 集声 · ${origin || `http://${host}:${port}`}`);
+  console.log(`RallyVox · ${origin || `http://${host}:${port}`}`);
   if (!process.env.OWNER_CODE) console.log(`本地会长恢复码(用于注册频道所有者):${ownerCode}`);
 });

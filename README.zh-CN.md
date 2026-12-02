@@ -1,14 +1,14 @@
-# RALLYVOX · 集声
+# RALLYVOX
 
 [English](README.md) · 官网 [rallyvox.app](https://rallyvox.app) · **公开内测中**
 
-**集结之声,协同而战** · *Rally your voice, fight as one.*
+**Rally your voice, fight as one.**
 
 单机承载 300 人团战的开源自部署游戏语音:YY 式频道树一眼看清谁在哪、谁在说话;指挥一开口全场自动压低;自研 Rust 音频转发,服务端零 npm 依赖;没有任何付费特权。
 
 <p align="center">
-  <img src="site/assets/app-desktop-zh-dark.webp" alt="集声桌面端:频道树、频道公屏与成员列表" width="74%">
-  <img src="site/assets/app-mobile-zh-dark.webp" alt="集声手机端:频道树与常驻语音条" width="22%">
+  <img src="site/assets/app-desktop-zh-dark.webp" alt="RallyVox 桌面端:频道树、频道公屏与成员列表" width="74%">
+  <img src="site/assets/app-mobile-zh-dark.webp" alt="RallyVox 手机端:频道树与常驻语音条" width="22%">
 </p>
 
 ## 亮点
@@ -24,20 +24,27 @@
 
 ## 5 分钟开服
 
-在已装好 Docker 的 Linux 服务器上(域名已解析到本机,80 / 443 端口可用):
+在已装好 Docker 的 Linux 服务器上(域名已解析到本机),用 root 执行:
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
 ```
 
-脚本会询问域名、社区名、是否启用音频转发,自动生成会长恢复码、`compose.yaml`、`.env` 与 HTTPS 配置,拉取镜像并启动,最后打印访问地址与会长恢复码。用浏览器打开地址,在登录窗口的「注册」页用会长恢复码注册频道所有者,再生成邀请链接发给成员。
+脚本会让你选择接入方式(Caddy 自动 HTTPS,或仅监听本机端口、交给自己的 Nginx / 宝塔反代),询问域名、是否启用音频转发与本机 TURN 中继,预检端口占用与本机防火墙,生成物理恢复码、`compose.yaml` 与 `.env`,拉取镜像并启动,最后打印一次性网页初始化链接。用浏览器打开链接,4 步完成开服:
 
-想自己写配置:下载 [`compose.yaml`](compose.yaml) 与 [`.env.example`](.env.example)(复制为 `.env`,填好 `PUBLIC_ORIGIN`、`GUILD_NAME`、`OWNER_CODE`),然后 `docker compose up -d`。
+1. **环境体检**:查看 HTTPS、音频转发、SQLite 与自动备份状态,一键实测云安全组是否放行了语音 UDP 端口(不需要麦克风权限);
+2. **站长账号**:用户名、昵称、密码,邮箱可选;
+3. **站点与社区**:可选的站点名称;同时创建首个社区,或暂不建社区、仅当服务器站长;
+4. **发信与完成**:可选配置 SMTP 发信(用于邮箱验证与找回密码),也可直接跳过。
+
+完成后自动登录,再生成邀请链接发给成员即可。日常运维在服务器上执行 `sudo rallyvox`,数字菜单涵盖运行状态与语音体检、实时日志、一键升级(先自动备份)、在线备份与恢复、更换域名与接入方式、TURN 中继、查看或重置恢复码、重启、清理旧镜像与卸载,不用再手改配置文件。
+
+想自己写配置:下载 [`compose.yaml`](compose.yaml) 与 [`.env.example`](.env.example)(复制为 `.env`,填好 `PUBLIC_ORIGIN`、`OWNER_CODE`),然后 `docker compose up -d`,打开网址后在初始化向导第 1 步粘贴 `OWNER_CODE`。
 
 - 镜像 `ghcr.io/rallyvox/rallyvox:stable`:只跟随正式发布的版本,支持 amd64 与 arm64。
 - 超过 12 人同时语音要启用音频转发,并放行 UDP 3479–3486。
-- 国内未备案的服务器不能用 80 / 443,请按部署指南自建 nginx。
-- 端口、TURN 中继、备份、自动更新与同主域多社区切换(`HUB_DOMAIN`)见 [部署指南](docs/DEPLOY.md)。
+- 国内未备案的服务器不能用 80 / 443:安装时选「仅本机端口」,再用自己的 nginx 在 8443 等端口反代,见部署指南。
+- 端口、TURN 中继(含独立中继节点脚本 `install-turn.sh`)、备份、自动更新与同主域多社区切换(`HUB_DOMAIN`)见 [部署指南](docs/DEPLOY.md)。
 
 ## 本地体验
 

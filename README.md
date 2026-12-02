@@ -24,19 +24,26 @@ Open-source, self-hosted game voice that carries a 300-player fight on a single 
 
 ## Deploy in 5 minutes
 
-On a Linux server with Docker installed (your domain already points at it, ports 80 / 443 are free):
+On a Linux server with Docker installed (your domain already points at it), run as root:
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
 ```
 
-The script asks for your domain, community name and whether to enable the audio relay, then generates the owner recovery code, `compose.yaml`, `.env` and the HTTPS setup, pulls the image, starts everything and prints the address and owner code. Open the address, use the owner code on the Register tab of the sign-in window to create the owner account, then generate invite links for your members.
+The script lets you pick how the server is reached (automatic HTTPS with Caddy, or a local port only behind your own Nginx or other reverse proxy), asks for your domain and whether to enable the audio relay and a local TURN relay, checks for port conflicts and the local firewall, generates the recovery code, `compose.yaml` and `.env`, pulls the image, starts everything and prints a one-time web setup link. Open it in your browser and finish in 4 steps:
 
-Prefer to write the config yourself: download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (copy it to `.env` and fill in `PUBLIC_ORIGIN`, `GUILD_NAME` and `OWNER_CODE`), then run `docker compose up -d`.
+1. **Health check**: HTTPS, audio relay, SQLite and automatic backups, plus a one-click test of whether your cloud security group lets the voice UDP ports through (no microphone access needed).
+2. **Admin account**: username, display name and password, email optional.
+3. **Site & community**: an optional site name; create your first community now, or skip it and run the server as admin only.
+4. **Email & finish**: optionally set up SMTP for email verification and password recovery, or skip it.
+
+You are signed in afterwards; generate invite links for your members and you are done. For day-to-day operations run `sudo rallyvox` on the server: a numbered menu covers status and a voice health check, live logs, one-step upgrades (with an automatic backup first), online backup and restore, changing the domain or access mode, the TURN relay, showing or resetting the recovery code, restart, cleaning up old images and uninstalling, so you never have to edit config files by hand.
+
+Prefer to write the config yourself: download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (copy it to `.env` and fill in `PUBLIC_ORIGIN` and `OWNER_CODE`), run `docker compose up -d`, then paste `OWNER_CODE` into step 1 of the setup wizard.
 
 - Image `ghcr.io/rallyvox/rallyvox:stable` tracks official releases only, for amd64 and arm64.
 - Beyond 12 people in voice, enable the audio relay and open UDP 3479–3486.
-- Ports, TURN relay, backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
+- Ports, TURN relay (including the standalone relay script `install-turn.sh`), backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
 
 ## Run locally
 

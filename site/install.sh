@@ -1,5 +1,5 @@
 #!/bin/sh
-# RallyVox(集声)一行开服脚本:检查 Docker → 选接入方式(Caddy 自动 HTTPS / 仅本机端口给自有反代)→ 询问域名、是否开启音频转发与本机 TURN 中继
+# RallyVox 一行开服脚本:检查 Docker → 选接入方式(Caddy 自动 HTTPS / 仅本机端口给自有反代)→ 询问域名、是否开启音频转发与本机 TURN 中继
 # → 端口占用预检与本机防火墙检测 → 生成恢复码、compose.yaml、.env(及 Caddyfile / turnserver.conf)→ 拉取镜像并启动
 # → 安装宿主机管理命令 rallyvox → 打印一次性网页初始化链接(社区名、主题色、发信等在网页向导里填)。
 # 用法(Linux 服务器,root):curl -fsSL https://rallyvox.app/install.sh | sudo sh(经管道执行时从终端读输入)。

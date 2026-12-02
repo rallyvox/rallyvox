@@ -1,5 +1,5 @@
 #!/bin/sh
-# RallyVox(集声)独立 TURN 中继节点一键脚本:主服在海外 / 高配机,另拿一台香港 / 日本 / 新加坡 / 国内中转机专跑 coturn 中继。
+# RallyVox 独立 TURN 中继节点一键脚本:主服在海外 / 高配机,另拿一台香港 / 日本 / 新加坡 / 国内中转机专跑 coturn 中继。
 # 探测公网与内网 IPv4 → 生成共享密钥与 turnserver.conf(与 deploy/turnserver.conf 同一安全基线)→ 优先用 Docker 启动 coturn/coturn:4.6,
 # 没有 Docker 或拉不动 Docker Hub 时改用系统包(apt / dnf)+ systemd → 检测本机防火墙 → 打印两行配置,贴进主服网页「站长管理 → 网络与发信 → TURN 中继」即可。
 # 用法(Linux 服务器,root):curl -fsSL https://rallyvox.app/install-turn.sh | sudo sh

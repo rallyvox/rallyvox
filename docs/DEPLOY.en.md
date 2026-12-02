@@ -126,7 +126,7 @@ The server administrator (`superAdmin`) is the account created in the first-time
 - Server policy: site name (shown on the sign-in page of the bare domain), whether regular users may create communities, the per-user limit (1–20, default 3), and whether sign-up requires email verification.
 - All communities: every community on the server, including ones the administrator has not joined, with open / delete actions.
 
-If you forget the administrator password, use `OWNER_CODE` under **Recover owner account** on the sign-in page: it resets the server administrator first, and only falls back to the default community's owner on old databases without one.
+If you forget the administrator password, use `OWNER_CODE` under **Server admin password recovery** on the sign-in page: it resets the server administrator first, and only falls back to the default community's owner on old databases without one.
 
 By default only the server administrator can create communities and toggles this in the panel. Setting `ALLOW_USER_CREATE_GUILD=1` in `.env` forces it on (the panel shows it as on and locked).
 

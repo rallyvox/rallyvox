@@ -129,7 +129,7 @@ export const zh = {
   'alert.gather': '集合',
   'alert.start': '开始',
   'alert.join': '加入',
-  'alert.testMessage': '【作战通知】集声外部推送测试成功。',
+  'alert.testMessage': '【作战通知】RallyVox 外部推送测试成功。',
   'webhook.discord': 'Discord',
   'webhook.telegram': 'Telegram',
   'webhook.slack': 'Slack',

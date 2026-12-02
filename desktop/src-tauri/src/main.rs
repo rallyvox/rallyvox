@@ -82,8 +82,8 @@ fn tray_labels(lang: &str) -> TrayLabels {
         }
     } else {
         TrayLabels {
-            product: "集声",
-            overlay: "集声 · 悬浮窗",
+            product: "RallyVox",
+            overlay: "RallyVox · 悬浮窗",
             items: [("show", "显示主窗口"), ("overlay", "显示/隐藏悬浮窗"), ("overlay-mode", "悬浮窗:切换全部/说话者"), ("overlay-move", "悬浮窗:调整位置/锁定"), ("server", "更换服务器"), ("quit", "退出")],
         }
     }
@@ -376,7 +376,7 @@ fn main() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("启动集声桌面客户端失败");
+        .expect("启动 RallyVox 桌面客户端失败");
 }
 
 #[cfg(test)]
@@ -437,13 +437,13 @@ mod tests {
     fn tray_labels_cover_both_languages() {
         let zh = tray_labels("zh-CN");
         let en = tray_labels("en");
-        assert_eq!((zh.product, zh.overlay), ("集声", "集声 · 悬浮窗"));
+        assert_eq!((zh.product, zh.overlay), ("RallyVox", "RallyVox · 悬浮窗"));
         assert_eq!((en.product, en.overlay), ("RallyVox", "RallyVox · Overlay"));
         // 两种语言的菜单 id 一致,文字各不相同,英文不含中文
         assert_eq!(zh.items.map(|(id, _)| id), en.items.map(|(id, _)| id));
         assert_eq!(en.items.map(|(_, text)| text), ["Show Window", "Show/Hide Overlay", "Overlay: All / Speakers", "Overlay: Move / Lock", "Change Server", "Quit"]);
         assert!(en.items.iter().all(|(_, text)| text.is_ascii()));
-        assert_eq!(tray_labels("fr").product, "集声");
+        assert_eq!(tray_labels("fr").overlay, "RallyVox · 悬浮窗");
     }
 
     #[test]

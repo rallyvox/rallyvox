@@ -1,7 +1,7 @@
 {
   "zh-CN": {
-    "title": "集声 · 连接服务器",
-    "product": "集声",
+    "title": "RallyVox · 连接服务器",
+    "product": "RallyVox",
     "heading": "连接服务器",
     "address": "服务器地址",
     "hint": "填写服主提供的 HTTPS 地址。本机回环地址也可使用 HTTP。",

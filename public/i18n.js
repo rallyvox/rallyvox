@@ -5,8 +5,8 @@ import { zh as serverZh, en as serverEn } from './i18n/server.js';
 export const languages = { 'zh-CN': '简体中文', en: 'English' };
 
 export const zh = {
-  'product.name': '集声',
-  'product.tagline': '集结之声,协同而战',
+  'product.name': 'RallyVox',
+  'product.tagline': 'Rally your voice, fight as one.',
   'guild.defaultName': '我的社区',
   'guild.defaultTerm': '社区',
   'role.owner': '频道所有者',
@@ -48,7 +48,7 @@ export const zh = {
   'room.team-a.description': '一队的独立语音频道。',
   'room.team-b': '二队作战室',
   'room.team-b.description': '二队的独立语音频道。',
-  'overlay.title': '集声 · 语音叠加',
+  'overlay.title': 'RallyVox · 语音叠加',
   'overlay.connecting': '正在连接…',
   'overlay.reconnecting': '连接中断,正在重连…',
   'overlay.noChannel': '未接入语音频道',

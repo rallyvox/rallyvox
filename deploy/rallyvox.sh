@@ -1,5 +1,5 @@
 #!/bin/sh
-# RallyVox(集声)宿主机管理菜单,由 install.sh 安装为 /usr/local/bin/rallyvox。须 root 运行:sudo rallyvox
+# RallyVox 宿主机管理菜单,由 install.sh 安装为 /usr/local/bin/rallyvox。须 root 运行:sudo rallyvox
 # 不带参数进入数字菜单;也可直达子命令:rallyvox status | logs | update | backup | restore | domain | turn | code | restart | clean | uninstall
 # 自动定位安装目录:RV_DIR → /etc/rallyvox.dir → /opt/rallyvox → /opt/echo-guild → /opt/echo-guild-docker(哪个目录下同时有 compose.yaml 与 .env 就用哪个)。
 # 服务名默认 echo-guild,老服务器的 compose 用了别的名字时自动识别(也可用 RV_SERVICE 指定)。
