@@ -43,6 +43,7 @@ export default {
           { downloads: true },
           { tip: '首次运行安装包若弹出「Windows 已保护你的电脑」:点 **更多信息** → **仍要运行**。RallyVox 是开源软件,暂未购买商业代码签名证书,[安装包的构建过程](config:releasesUrl)在 GitHub 上公开可查。' },
           '装好后首次打开会让你填服务器地址(如 `https://voice.example.com`),之后可在托盘菜单「更换服务器」修改。',
+          '**更新客户端**:安装版直接下载新版安装包覆盖安装,配置自动保留;便携版直接用新版 `.exe` 替换旧文件。',
 
           { h3: '注册与加入社区的 3 种方式', id: 'player-join' },
           { ol: [
@@ -72,6 +73,7 @@ export default {
           { ul: [
             '一个账号可以加入同一台服务器上的多个社区。左侧社区栏点图标即可切换浏览,**原来语音频道里的通话不会断**,按键说话照样对原频道生效;只有双击进入新社区的语音频道时才会切过去。',
             '服务器开启了邮箱验证时,登录页有 **忘记密码**:输入账号绑定的邮箱,收到 6 位验证码后设置新密码。没开邮箱验证的服务器,请找管理员在成员菜单里「重置密码」。',
+            '**中英文一键切换**:登录页卡片右上角与主界面顶栏都有 **EN / 中文** 按钮,点一下即切换界面语言,与 **个人设置 → 外观与语言 → 界面语言** 同步。界面语言只影响你自己的这台设备;**社区设置 → 概览与资料** 里的「社区推送与系统语言」只决定外部群推送、机器人接口与新建初始频道的语言,不改变成员的界面语言。',
           ] },
           { img: 'guide-login', w: 760, h: 926, narrow: true, alt: '登录页:站点名称、用户名与密码,下方「忘记密码」与「站长找回密码」入口' },
         ],
@@ -104,6 +106,7 @@ export default {
             ['游客', '—', '只能在接待频道发言,其他频道只能收听'],
           ] },
           '禁言、移出频道、调频道都要求身份高于对方,CA / CA2 只能管自己频道里的人。右键成员「更换身份」即可发马甲;成员栏的「身份权限说明」随时可查。',
+          '**转让社区紫马(频道所有者过户)**:紫马右键目标成员 →「转让频道所有者」→ 确认后对方成为新紫马,原紫马自动降为 VP(不受 3 人上限限制),随后即可退出社区。站长也可在 **站长管理 → 全部社区** 点「移交紫马」代为过户,或给无主社区指派紫马。',
 
           { h3: '舰队指挥三件套', id: 'guild-command' },
           { ul: [
@@ -118,6 +121,14 @@ export default {
             '**发布作战通知**:填标题、集合频道、开始时间、说明与通知范围,可标为紧急;勾选「同时推送到外部群」会推到已配置的群。成员点通知直达集合频道,并可回应 **收到 / 在路上 / 来不了**,统计实时更新。',
             '**外部群推送**:**社区设置 → 外部对接与推送 → 配置外部群推送**,粘贴 Discord、Telegram、Slack、企业微信、钉钉或飞书的群机器人 / Webhook 地址。钉钉需在机器人安全设置里添加关键词「作战通知」。',
             '**安全与审计**(**社区设置 → 安全与审计**):私聊权限三档(允许成员互发 / 禁止游客私聊普通成员 / 仅允许联系管理员)、语音频道进出日志、按同一浏览器设备归组的「多号关联」提示。不采集 IP,也不提供任何偷看私聊或无提示窃听的功能。',
+          ] },
+
+          { h3: '社区专属网址与独立门户', id: 'guild-domain' },
+          { ul: [
+            '**域名前缀**:站长在 **站长管理 → 全部社区** 点「域名前缀」给社区设一个 3–24 位的前缀(小写字母、数字或连字符,如 `alpha`);站长在「全服策略」允许后,紫马也能在 **社区设置 → 概览与资料** 的「专属域名前缀」里自己改,下方实时预览并可复制专属网址。',
+            '**零配置短路径**:设好前缀立刻可用 `https://你的域名/g/alpha`,打开就是本社区的登录 / 注册页(显示社区名称与标志);此后复制的邀请链接也自动换成专属网址。',
+            '**泛子域名**:服主配好 `*.你的域名` 后,社区直接拥有 `https://alpha.你的域名`,各子域之间登录状态通用、免重登。',
+            '**独立门户模式**:在同一处勾选后,经专属子域名打开时隐藏左侧的其他社区栏,像一整台本公会专属的语音服务器;站长在顶栏仍保留低调的盾牌入口进站长管理。',
           ] },
 
           { h3: 'EVE Online SSO 自动发马甲', id: 'guild-eve' },
@@ -171,8 +182,8 @@ export default {
             ['分区', '能做什么'],
             ['概览与运维', '社区数、注册账号、在线与语音人数;音频转发状态与「测试语音 UDP 连通性」;「立即备份」与「下载快照」;最近运行异常'],
             ['网络与发信', 'SMTP 发信(中文界面有 QQ 邮箱 / 163 邮箱 / Resend 快捷填入,英文界面为 Gmail / Zoho Mail / Resend;QQ、163 的密码填授权码)与「发送测试邮件」;语音中继 TURN 地址、共享密钥与「强制所有语音走中继」'],
-            ['全服策略', '站点名称、是否允许普通用户创建社区、每人最多创建数、注册是否须验证邮箱'],
-            ['全部社区', '列出本服所有社区,可前往或解散'],
+            ['全服策略', '站点名称、泛子域名根域名、是否允许社区紫马自定义域名前缀、是否允许普通用户创建社区、每人最多创建数、注册是否须验证邮箱'],
+            ['全部社区', '列出本服所有社区与专属网址,可前往、「移交紫马」(给无主社区指派或代为过户)、设置「域名前缀」或解散'],
           ] },
           { img: 'guide-admin-overview', w: 1680, h: 1240, alt: '站长管理「概览与运维」:统计、Rust SFU 运行状态与 UDP 连通性实测、在线备份与下载快照' },
           { img: 'guide-admin-infra', w: 1680, h: 1240, alt: '站长管理「网络与发信」:SMTP 发信快捷填入与表单、语音中继 TURN 配置' },
@@ -187,7 +198,7 @@ export default {
             ['`update`', '3', '先热备 `pre-upgrade-*.db`,再升级到最新正式版'],
             ['`backup`', '4', '不停服在线备份,拷到 `<安装目录>/backups/`'],
             ['`restore`', '5', '从历史快照恢复,覆盖前先另存当前库'],
-            ['`domain`', '6', '换域名、切换接入方式、更新公网 IP'],
+            ['`domain`', '6', '换域名、切换接入方式、更新公网 IP、启用 / 关闭泛子域名自动 HTTPS'],
             ['`turn`', '7', '开关本机 TURN 中继、查看地址与密钥'],
             ['`code`', '8', '查看或重置物理恢复码'],
             ['`restart`', '9', '重启服务'],
@@ -196,6 +207,14 @@ export default {
           ] },
           '老服务器没有这个命令时,可以手动装上:',
           { code: 'curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox', prompt: true },
+
+          { h3: '泛子域名 *.你的域名 两步配置', id: 'host-domain' },
+          '不配也能用:社区设了前缀就有 `https://你的域名/g/前缀` 短路径(国内 `:8443` 同样可用)。想让每个社区拥有 `https://前缀.你的域名`:',
+          { ol: [
+            'DNS 添加泛解析:`*.你的域名` → 服务器 IP(主域名本身的解析保持不变)。',
+            '运行 `sudo rallyvox domain` 选 **4** 启用 Caddy 泛子域名自动 HTTPS,填根域名即可。证书按需签发,签发前先问服务端内置的 `/internal/tls-ask`:只放行真实存在的社区前缀,随机子域一律拒绝,不会刷爆 Let\'s Encrypt 证书限额。',
+          ] },
+          { tip: '配好一次后,各社区的前缀、独立门户都在网页面板里热生效;也可在 **站长管理 → 全服策略** 填「泛子域名根域名」。自有 Nginx 的服务器请自备 `*.你的域名` 泛证书。' },
 
           { h3: '独立 TURN 中继节点(跨国 / 校园网加速)', id: 'host-turn' },
           '在另一台线路好的机器(如香港、日本、新加坡)上运行:',
@@ -268,6 +287,7 @@ export default {
           { downloads: true },
           { tip: 'If the first run shows “Windows protected your PC”, click **More info** → **Run anyway**. RallyVox is open source and not signed with a paid code-signing certificate yet; [how the installer is built](config:releasesUrl) is public on GitHub.' },
           'On first launch the app asks for your server address (for example `https://voice.example.com`). You can change it later with “Change Server” in the tray menu.',
+          '**Updating the app**: for the installer, download the new installer and run it over the old version; your settings are kept. For the portable build, replace the old `.exe` with the new one.',
 
           { h3: 'Three ways to join a community', id: 'player-join' },
           { ol: [
@@ -297,6 +317,7 @@ export default {
           { ul: [
             'One account can join several communities on the same server. Click an icon in the community rail to browse another one; **your current voice call keeps going** and push to talk still reaches your channel. You only switch calls when you double-click a voice channel in the other community.',
             'If the server has email verification on, the sign-in page shows **Forgot password**: enter the email on your account, then set a new password with the 6-digit code you receive. Without email verification, ask an admin to use “Reset password” from your member menu.',
+            '**One-click language switch**: the language button at the top right of the sign-in card and in the top bar (labelled **EN** in the Chinese interface) switches the display language instantly, in sync with **Personal settings → Appearance → Display language**. The display language only affects your own device. “Community webhook & notice language” under **Community settings → Overview** only sets the language for webhooks, bot API errors and initial channels; it does not change members’ display language.',
           ] },
           { img: 'guide-login', w: 760, h: 926, narrow: true, alt: 'The sign-in page: site name, username and password, with “Forgot password” and “Server admin password recovery” links below' },
         ],
@@ -329,6 +350,7 @@ export default {
             ['Guest', '—', 'Talks only in the welcome channel and listens elsewhere'],
           ] },
           'Muting, kicking from a channel and moving people all require a higher role than theirs; CA and CA2 only manage people in their own channels. Right-click a member and choose “Change role” to assign one; “Role permissions” in the member list is always there for reference.',
+          '**Transferring ownership**: the owner right-clicks a member and chooses “Transfer ownership”. After confirming, that member becomes the new owner and the previous owner becomes a VP (not limited by the 3-VP cap) and can then leave the community. The server admin can also click “Transfer” under **Server admin → All communities** to hand over a community or assign an owner to one that has none.',
 
           { h3: 'Fleet command essentials', id: 'guild-command' },
           { ul: [
@@ -343,6 +365,14 @@ export default {
             '**Publish a battle alert** with a title, rally channel, start time, details and who to notify, optionally marked urgent. Tick “Also push to external groups” to send it to your linked group chats. Members tap the alert to land in the rally channel and reply **Got it / On my way / Can\'t make it**, tallied live.',
             '**External push**: under **Community settings → Integrations → Set up external push**, paste a group bot or webhook URL from Discord, Telegram, Slack, WeCom, DingTalk or Feishu. DingTalk bots need the security keyword shown in the product’s hint.',
             '**Safety & audit** (**Community settings → Safety & audit**): three direct-message levels (members can message each other / guests cannot message regular members / only messages to or from admins), a voice join-and-leave log, and “Linked accounts” grouped by browser device. No IP addresses are collected, and there is no way to read other people’s DMs or listen in without a visible marker.',
+          ] },
+
+          { h3: 'Custom community URLs and standalone portals', id: 'guild-domain' },
+          { ul: [
+            '**Domain prefix**: the server admin clicks “Domain prefix” under **Server admin → All communities** to give a community a 3–24 character prefix (lowercase letters, digits or hyphens, such as `alpha`). Once the server admin allows it under “Server policy”, owners can change it themselves under “Custom domain prefix” in **Community settings → Overview**, with a live preview of the URL and a copy button.',
+            '**Zero-config short path**: as soon as a prefix is set, `https://your-domain/g/alpha` opens that community’s sign-in / sign-up page with its name and logo, and copied invite links switch to the custom URL automatically.',
+            '**Wildcard subdomains**: once the host sets up `*.your-domain`, the community gets `https://alpha.your-domain` directly, and sign-ins carry over between subdomains.',
+            '**Standalone portal mode**: tick it in the same place to hide the community rail when the custom subdomain is opened, so it feels like a voice server of your own. The server admin still gets a small shield button in the top bar to open Server admin.',
           ] },
 
           { h3: 'EVE Online SSO role sync', id: 'guild-eve' },
@@ -396,8 +426,8 @@ export default {
             ['Section', 'What it does'],
             ['Overview & ops', 'Communities, accounts, online and in-voice counts; audio forwarding status and “Test voice UDP connectivity”; “Back up now” and “Download snapshot”; recent runtime errors'],
             ['Network & mail', 'SMTP (quick fill for Gmail / Zoho Mail / Resend in the English UI, QQ Mail / 163 Mail / Resend in Chinese) and “Send test email”; TURN relay URLs, shared secret and “Force all voice through the relay”'],
-            ['Server policy', 'Site name, whether regular users can create communities and how many each, and whether sign-ups must verify email'],
-            ['All communities', 'Every community on the server, with open or delete'],
+            ['Server policy', 'Site name, the wildcard root domain, whether owners can set a custom domain prefix, whether regular users can create communities and how many each, and whether sign-ups must verify email'],
+            ['All communities', 'Every community on the server with its custom URL, with open, “Transfer” (assign an owner or hand over ownership), “Domain prefix” or delete'],
           ] },
           { img: 'guide-admin-overview', w: 1680, h: 1240, alt: 'Server admin “Overview & ops”: counts, Rust SFU status with a passing UDP test, online backup and snapshot download' },
           { img: 'guide-admin-infra', w: 1680, h: 1240, alt: 'Server admin “Network & mail”: SMTP quick fill and form, and the TURN relay settings' },
@@ -412,7 +442,7 @@ export default {
             ['`update`', '3', 'Hot backup to `pre-upgrade-*.db`, then upgrade to the latest release'],
             ['`backup`', '4', 'Online backup with no downtime, copied to `<install dir>/backups/`'],
             ['`restore`', '5', 'Restore a snapshot; the current database is saved first'],
-            ['`domain`', '6', 'Change the domain, switch the access mode or update the public IP'],
+            ['`domain`', '6', 'Change the domain, switch the access mode, update the public IP, or turn wildcard-subdomain HTTPS on / off'],
             ['`turn`', '7', 'Turn the local TURN relay on or off, show its URL and secret'],
             ['`code`', '8', 'Show or reset the recovery code'],
             ['`restart`', '9', 'Restart the server'],

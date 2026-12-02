@@ -547,8 +547,11 @@ function render() {
   renderBindEmail();
   renderEmptyGuild();
   // 登录页:点具体社区的链接进来展示目标社区,裸域名访问优先展示站点名称;页面标题未登录时同此,登录后为正在看的社区
-  const authName = (!linkQuery && state.siteName) || state.guild?.name || tr('product.name');
+  // 从社区专属入口进来(portal)同样展示目标社区的名称与标志
+  const authName = (!linkQuery && !portal && state.siteName) || state.guild?.name || tr('product.name');
   setText($('#auth-guild'), authName);
+  const authLogo = portal && state.guild?.logo ? `<img src="/files/${esc(state.guild.logo)}" alt="">` : '<i></i><i></i><i></i><i></i>';
+  setHtml($('#auth-logo'), authLogo);
   const title = state.account ? (state.member ? state.guild.name : tr('product.name')) : authName;
   if (title !== shownTitle) document.title = shownTitle = title;
   $('#dm-open').toggleAttribute('hidden', !self);
@@ -1519,6 +1522,13 @@ $('#auth').onclick = event => {
 let linkInvite = new URLSearchParams(location.hash.slice(1)).get('invite') || new URLSearchParams(location.search).get('invite');
 // 点具体社区的邀请链接或社区链接(?guild=)进来:未登录时登录页展示目标社区(见文末首次取状态),而不是站点名称
 const pageGuild = new URLSearchParams(location.search).get('guild');
+// 社区专属入口:短路径 /g/<slug> 的前缀(子域名入口由服务端按 Host 认出);portal 只随 GET /api/state 下发,单独记着
+const pageSlug = location.pathname.match(/^\/g\/([a-z0-9-]+)\/?$/i)?.[1].toLowerCase() || '';
+let portal = null;
+// 独立门户:经子域名访问且该社区开了独立门户,隐藏社区栏(站长改由顶栏盾牌进站长管理)
+const standalone = () => Boolean(portal?.viaHost && portal.standalone);
+// 社区专属网址:配了根域名用子域名(沿用当前协议与端口),否则用本站的 /g/<slug>;没设前缀为空串
+const guildUrl = (slug, domain = state.baseDomain) => (!slug ? '' : domain ? `${location.protocol}//${slug}.${domain}${location.port ? `:${location.port}` : ''}` : `${location.origin}/g/${slug}`);
 const linkQuery = linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
 if (linkInvite) {
   $('#register-form').elements.invite.value = linkInvite;
@@ -1624,7 +1634,26 @@ $('#bind-code-send').onclick = async () => {
   if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
   if (await bindCode.send('/api/account/email-code', { email: email.value, lang })) notify(tr('app.email.sent', { email: email.value.trim() }));
 };
+// 从社区专属入口登录 / 打开:落到该社区;还不是成员时,社区开放加入就引导一键加入,否则提示后回到自己的社区。
+// 取目标社区不用 api()(它带的 X-Guild-Id 比 ?guild= 优先)
+const stateOf = guildId => fetch(`/api/state?guild=${encodeURIComponent(guildId)}`).then(response => response.json());
+async function enterPortal(next) {
+  if (!portal || !next.account || linkInvite) return next;
+  if (next.guild?.id !== portal.guildId) next = await stateOf(portal.guildId);
+  if (next.member) return next;
+  accept(next);
+  if (!next.guild.publicJoin) notify(tr('app.portal.private', { name: next.guild.name }));
+  else if (await confirmBox(tr('app.portal.joinConfirm', { name: next.guild.name }))) {
+    try {
+      return await api('/api/guilds/join', { number: next.guild.number });
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+  return next.guilds?.length ? stateOf(next.guilds[0].id) : next;
+}
 async function signedIn(result) {
+  result = await enterPortal(result);
   accept(result);
   // 一个社区都没加入的账号连不上实时推送(服务端回 403),停在零社区引导页
   if (result.member) connectEvents();
@@ -2224,8 +2253,10 @@ function guildTip(item) {
   return [item.name, tr(roles[item.role]?.name || 'role.member'), item.inVoice && tr('app.guilds.inVoice')].filter(Boolean).join(' · ');
 }
 function renderRail() {
-  const list = state.account ? state.guilds || [] : null;
+  const list = state.account && !standalone() ? state.guilds || [] : null;
   $('#guild-rail').hidden = !list;
+  $('#admin-top').hidden = !(standalone() && state.superAdmin);
+  setTip($('#admin-top'), tr('ui.adminTitle'));
   $('.app').classList.toggle('has-rail', Boolean(list));
   $('.app').classList.toggle('no-guild', Boolean(list && !list.length));
   if (!list) return;
@@ -2244,6 +2275,7 @@ function renderRail() {
     return { key: `guild:${item.id}`, html: `<button class="guild-icon${flags}" type="button" data-guild-id="${esc(item.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"${current ? ' aria-current="true"' : ''} style="--gc:${esc(item.accent || '#0284c7')}"><i class="gi-pill" aria-hidden="true"></i><span class="gi-face">${face}</span>${item.inVoice ? `<b class="gi-voice">${icon('speaker')}</b>` : ''}${item.mention ? `<b class="gi-badge" aria-label="${esc(tr('app.unread.mention', { count }))}">${count || '@'}</b>` : ''}</button>` };
   }));
 }
+$('#admin-top').onclick = () => openAdmin();
 $('#guild-rail').onclick = event => {
   if (event.target.closest('#guild-add-open')) return openGuildAdd();
   if (event.target.closest('#admin-open')) return openAdmin();
@@ -2682,6 +2714,30 @@ $('#theme-toggle').onclick = () => {
   if ($('#settings-dialog').open) renderSettings();
 };
 
+// 界面语言:顶栏、登录页与开服向导的一键切换和「个人设置 → 外观与语言」共用;写进本机设置,刷新界面、弹窗与私聊,同步给桌面端。
+// 按钮文字与提示走词典(data-i18n),随界面重新翻译
+function setLanguage(value) {
+  lang = value;
+  localStorage.setItem('echo-lang', lang);
+  translatedTerm = undefined;
+  hideTooltip();
+  hideNotice();
+  render();
+  if (dm) renderDm();
+  // 开服向导里用脚本拼的内容(体检行、称呼芯片、品牌预览、密码提示)不走 data-i18n,一并重画;体检结果还没回来时不画
+  if (!$('#setup').hidden) {
+    if (setupStatus) renderSetupChecks();
+    renderSetupTerms(setupTerm[0]);
+    renderSetupPreview();
+    renderSetupPassword();
+  }
+  desktop?.emit('desktop-lang', lang);
+}
+for (const button of [$('#lang-toggle'), ...document.querySelectorAll('[data-lang-toggle]')]) {
+  Object.assign(button.dataset, { i18n: 'ui.langToggle', i18nTitle: 'ui.langToggleTitle', i18nAriaLabel: 'ui.langToggleTitle' });
+  button.onclick = () => setLanguage(lang === 'en' ? 'zh-CN' : 'en');
+}
+
 // 成员列表显隐:宽屏为收起,窄屏为抽屉
 const rosterWide = matchMedia('(min-width: 1081px)');
 const rosterOpen = $('#roster-open');
@@ -2877,7 +2933,7 @@ const ctx = {
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary, memberVolume, coarse,
-    guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount, runVoiceProbe, portRange,
+    guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
@@ -2895,10 +2951,12 @@ const {
 ({ isMobile, setTab, renderMobile } = Object.assign(ctx, initMobile(ctx)));
 
 render();
-api('/api/state').then(async next => {
+api(pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => {
   hubDomain = next.hubDomain || '';
+  portal = next.portal || null;
   // 未登录又是点具体社区的链接进来的:换成目标社区的公开资料给登录页展示
   if (!next.account && linkQuery) next = await api(`/api/state?${linkQuery}`);
+  next = await enterPortal(next);
   accept(next);
   renderHub();
   if (next.member) connectEvents();

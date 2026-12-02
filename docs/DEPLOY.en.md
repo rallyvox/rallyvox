@@ -117,6 +117,40 @@ HUB_DOMAIN=example.com
 - Accounts and sessions remain strictly isolated per instance.
 - Only activates when the request `Host` matches `HUB_DOMAIN` or one of its subdomains. Invalid domain syntax causes the server to refuse startup.
 
+### Custom Community URLs (`/g/<prefix>` and Wildcard Subdomains with `BASE_DOMAIN`)
+
+The server administrator can give any community a prefix (3–24 lowercase letters, digits or hyphens, e.g. `alpha`) under **Server admin → All communities → Domain prefix**. After ticking **Let channel owners set a custom domain prefix** under **Server policy**, each community's channel owner can also change it in **Community settings → Overview**.
+
+- **Zero-config short path**: once a prefix is set, `https://ab.com/g/alpha` works right away (also on non-standard ports such as `:8443`). It opens that community's login / sign-up page, and invite links switch to this address automatically.
+- **Wildcard subdomains (optional)**: enter `ab.com` under **Server policy → Wildcard root domain** (or set `BASE_DOMAIN=ab.com` in `.env`; the panel wins). After the two steps below, every prefix gets `https://alpha.ab.com`. Session cookies are scoped to `.ab.com`, so members stay signed in across subdomains. EVE SSO callbacks keep using `PUBLIC_ORIGIN`, so there is no need to register every subdomain with CCP.
+- **Standalone portal mode**: when enabled for a community, opening its subdomain hides the community rail on the left (the server administrator still gets a shield button in the top bar).
+
+Two steps for wildcard subdomains:
+
+1. Add a wildcard DNS record `*.ab.com` → your server IP (keep the record for `ab.com` itself).
+2. With Caddy, run `sudo rallyvox` → 6 (Domain / access mode / public IP) → 4, or edit your `Caddyfile` by hand (the global options block must come first in the file; append the `*.ab.com` site block at the end), then restart Caddy:
+
+```caddyfile
+{
+	on_demand_tls {
+		ask http://echo-guild:7419/internal/tls-ask
+	}
+}
+
+*.ab.com {
+	tls {
+		on_demand
+	}
+	encode gzip
+	reverse_proxy echo-guild:7419 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}
+```
+
+`/internal/tls-ask` only answers requests sent directly from the same host or a private network (such as the Docker network) without `X-Forwarded-For` / `X-Real-IP` headers. It returns 200 for the main site domain and for existing `<prefix>.ab.com` names, and 404 for everything else, so Caddy never requests certificates for random subdomains and cannot be pushed into Let's Encrypt rate limits. If you run your own nginx, provide a `*.ab.com` wildcard certificate (certbot DNS challenge) and set `server_name ab.com *.ab.com`.
+
 ### Server Admin & Community Creation
 
 The server administrator (`superAdmin`) is the account created in the first-time setup wizard (or registered with the recovery code `OWNER_CODE`; when upgrading from `v0.2.x`, the existing owner becomes the server administrator automatically). Being the server administrator is separate from owning a community: the administrator may join no community at all, or join one as a regular member. The shield button above "+" in the community rail opens **Server admin**, visible to the server administrator only; with no community joined, the empty-community page also offers **Open server admin**:

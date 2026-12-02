@@ -379,6 +379,7 @@ network_menu() {
   if [ "$PROXY" = caddy ]; then say '  2) 改为仅本机端口(自有 Nginx / 宝塔 / 8443 反代)' '  2) Switch to a local port only (your own Nginx / panel / :8443 proxy)'
   else say '  2) 改为 Caddy 自动 HTTPS(80/443)' '  2) Switch to Caddy automatic HTTPS (80/443)'; fi
   say '  3) 更新音频转发公网 IP(SFU_PUBLIC_IP)' '  3) Update the audio relay public IP (SFU_PUBLIC_IP)'
+  say '  4) 启用 / 关闭泛子域名自动 HTTPS(Caddy On-Demand TLS)' '  4) Turn wildcard-subdomain automatic HTTPS on / off (Caddy On-Demand TLS)'
   input '选择(回车返回)' 'Choose (Enter to go back)'
   case "$ANSWER" in
     1)
@@ -424,6 +425,36 @@ network_menu() {
       wait_ready || true
       offer_firewall
       say "✔ 音频转发公网 IP:$ip" "✔ Audio relay public IP: $ip" ;;
+    4)
+      # 社区专属子域名 <前缀>.<根域名>:Caddy 按需签发证书,签发前问服务端 /internal/tls-ask(只放行真实存在的社区前缀)
+      if [ "$PROXY" != caddy ]; then say '✘ 需要 Caddy 模式;自有 Nginx 请自备 *.域名 泛证书,再到「站长管理 → 全服策略」填根域名' '✘ Caddy mode is required; with your own Nginx, provide a *.domain wildcard certificate and set the root domain in Server admin → Server policy'; return 0; fi
+      if grep -q '^# rallyvox-wildcard begin' "$DIR/Caddyfile"; then
+        confirm '关闭泛子域名自动 HTTPS?(/g/前缀 短路径不受影响)' 'Turn off wildcard-subdomain HTTPS? (/g/prefix short paths keep working)' || return 0
+        sed -i '/^# rallyvox-wildcard begin/,/^# rallyvox-wildcard end/d' "$DIR/Caddyfile"
+        env_del BASE_DOMAIN
+        dc up -d
+        dc restart caddy
+        wait_ready || true
+        say '✔ 已关闭泛子域名自动 HTTPS(站长面板里填的根域名请一并清空)' '✔ Wildcard-subdomain HTTPS is off (also clear the root domain in the server admin panel if you set one)'
+        return 0
+      fi
+      domain=$(env_get DOMAIN)
+      input "根域名(先在 DNS 添加 *.根域名 → 本机 IP)[$domain]" "Root domain (add DNS *.root → this server first) [$domain]"
+      base=$(printf '%s' "${ANSWER:-$domain}" | tr 'A-Z' 'a-z')
+      printf '%s' "$base" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$' || { say "域名格式不对:$base" "Invalid domain: $base"; return 0; }
+      cp "$DIR/Caddyfile" "$DIR/Caddyfile.bak-$(stamp)"
+      # 全局选项块须在 Caddyfile 最前面,子域站点块接在末尾;两段都带标记,关闭时整段删掉
+      {
+        printf '%s\n' '# rallyvox-wildcard begin' '{' '	on_demand_tls {' '		ask http://echo-guild:7419/internal/tls-ask' '	}' '}' '# rallyvox-wildcard end'
+        cat "$DIR/Caddyfile"
+        printf '%s\n' '# rallyvox-wildcard begin' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' '	reverse_proxy echo-guild:7419 {' '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}' '# rallyvox-wildcard end'
+      } > "$DIR/Caddyfile.tmp"
+      mv "$DIR/Caddyfile.tmp" "$DIR/Caddyfile"
+      env_set BASE_DOMAIN "$base"
+      dc up -d
+      dc restart caddy
+      wait_ready || true
+      say "✔ 已启用:设了前缀的社区可用 https://<前缀>.$base 访问(前缀在「站长管理 → 全部社区 → 域名前缀」设置)" "✔ Enabled: communities with a prefix are reachable at https://<prefix>.$base (set prefixes in Server admin → All communities → Domain prefix)" ;;
   esac
 }
 

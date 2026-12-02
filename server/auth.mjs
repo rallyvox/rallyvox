@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canKickGuild, isGlobal } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { backupStatus, banned, closeRevokedStreams, cookieDomain, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
@@ -408,10 +408,12 @@ export const early = {
 };
 
 export const routes = {
-  '/api/logout': ({ res, user, key }) => {
+  '/api/logout': ({ req, res, user, key }) => {
     const next = { ...user, sessions: user.sessions.filter(session => session.hash !== key) };
     persist({ ...data, users: data.users.map(item => item.id === user.id ? next : item) });
+    // 单域与根域名两条都清(从单域升级到根域名 Cookie 后不留残余)
     res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}`);
+    if (cookieDomain(req)) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}${cookieDomain(req)}`);
     for (const stream of streams.get(user.id) || []) stream.end();
     return reply(res, 200, { ok: true });
   },

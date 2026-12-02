@@ -7,7 +7,7 @@ import { t, termFor } from '../public/i18n.js';
 import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
-import { backupStatus, banned, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { backupStatus, banned, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 
@@ -17,6 +17,31 @@ const smtpTestAttempts = registerLimiter(new Map(), 60_000);
 const backupAttempts = registerLimiter(new Map(), 60_000);
 const downloadAttempts = registerLimiter(new Map(), 60_000);
 const publicSearches = registerLimiter(new Map(), 60_000);
+
+// 社区专属域名前缀(slug):3–24 位小写字母、数字、连字符,首尾不能是连字符;保留词与全服重名拒绝;空串表示清除
+const reservedSlugs = new Set(['www', 'api', 'app', 'admin', 'auth', 'mail', 'smtp', 'turn', 'sfu', 'ws', 'wss', 'cdn', 'static', 'assets', 'files', 'status', 'docs', 'guide', 'help', 'support',
+  'root', 'localhost', 'ns1', 'ns2', 'ftp', 'test', 'demo', 'dev', 'staging', 'default', 'public', 'internal', 'g', 'overlay', 'events']);
+function validateSlug(value, guildId) {
+  if (typeof value !== 'string') reject(400, 'err.slugInvalid');
+  const slug = value.trim().toLowerCase();
+  if (!slug) return '';
+  if (reservedSlugs.has(slug)) reject(400, 'err.slugReserved');
+  if (!/^[a-z0-9](?:[a-z0-9-]{1,22}[a-z0-9])$/.test(slug)) reject(400, 'err.slugInvalid');
+  if (data.guilds.some(item => item.id !== guildId && item.slug === slug)) reject(409, 'err.slugTaken');
+  return slug;
+}
+// 按请求改社区文档的 slug 与独立门户(standalone,须已有 slug;清空 slug 时一并关闭);返回新文档与日志明细(没变化时明细为空)
+function guildDomain(settings, input) {
+  const next = { ...settings };
+  if (input.slug !== undefined) next.slug = validateSlug(input.slug, settings.id);
+  if (input.standalone !== undefined && typeof input.standalone !== 'boolean') reject(400, 'err.params');
+  if (input.standalone === true && !next.slug) reject(400, 'err.params');
+  next.standalone = Boolean(next.slug) && (input.standalone ?? Boolean(settings.standalone));
+  const changes = [];
+  if ((next.slug || '') !== (settings.slug || '')) changes.push({ code: 'log.guildDomain', params: { value: next.slug || { code: 'log.slugCleared' } } });
+  if (next.standalone !== Boolean(settings.standalone)) changes.push({ code: next.standalone ? 'log.standaloneOn' : 'log.standaloneOff' });
+  return { next, changes };
+}
 
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
@@ -163,7 +188,7 @@ export const routes = {
     if (g.rooms.length >= 40 || g.rooms.some(room => room.name === name)) reject(409, 'err.roomLimit');
     persistGuild(g, withLog({ ...g, rooms: [...g.rooms, { id: randomUUID(), num: Math.max(1000, ...g.rooms.map(room => room.num || 0)) + 1, name, description, parent: parent?.id, mode: 'free', minRole }] }, actor, 'log.createRoom', { name }));
   },
-  '/api/guild': ({ input, actor, g }) => {
+  '/api/guild': ({ input, actor, user, g }) => {
     // 公会资料:MA 及以上可编辑
     if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
     const settings = { ...g.settings };
@@ -215,6 +240,13 @@ export const routes = {
       }
       if (timeZone !== guildZone(g)) changes.push({ code: 'log.changeTimeZone', params: { value: timeZone } });
       settings.timeZone = timeZone;
+    }
+    // 专属域名前缀与独立门户:站长随时可改;频道所有者须站长开启「允许社区自定义域名前缀」
+    if (input.slug !== undefined || input.standalone !== undefined) {
+      if (!user.superAdmin && !(actor.role === 'owner' && data.system.allowGuildSlug === true)) reject(403, 'err.slugDenied');
+      const domain = guildDomain(settings, input);
+      Object.assign(settings, domain.next);
+      changes.push(...domain.changes);
     }
     // 移除头图(上传走 /api/upload,purpose 为 banner):文件随同一事务删掉
     const droppedBanner = input.banner === null ? settings.banner : undefined;
@@ -558,8 +590,29 @@ export const routes = {
       if (typeof input.siteName !== 'string') reject(400, 'err.params');
       system.siteName = text(input.siteName, 28);
     }
+    // 泛子域名根域名:空串清掉面板配置、回落 BASE_DOMAIN
+    if (input.baseDomain !== undefined) {
+      if (typeof input.baseDomain !== 'string') reject(400, 'err.baseDomain');
+      const domain = input.baseDomain.trim().toLowerCase();
+      if (domain.length > 253 || (domain && !domainPattern.test(domain))) reject(400, 'err.baseDomain');
+      system.baseDomain = domain;
+    }
+    if (input.allowGuildSlug !== undefined) {
+      if (typeof input.allowGuildSlug !== 'boolean') reject(400, 'err.params');
+      system.allowGuildSlug = input.allowGuildSlug;
+    }
     persist({ ...data, system });
-    // 在线的人随即收到新的 canCreateGuild、emailVerify 与 siteName
+    // 在线的人随即收到新的 canCreateGuild、emailVerify、siteName、baseDomain 与 allowGuildSlug
+    notify();
+    return reply(res, 200, adminOverview(user));
+  },
+  // 站长给任意社区设置 / 清空专属域名前缀与独立门户(不要求是该社区成员;目标社区以请求体 guild 为准)
+  '/api/admin/guild-domain': ({ res, input, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    const g = guildData(text(input.guild, 64));
+    if (!g) reject(404, 'err.guildMissing');
+    const { next, changes } = guildDomain(g.settings, input);
+    if (changes.length) persistGuild(g, withLog({ ...g, settings: next }, { id: user.id, name: user.name }, 'log.guild', null, changes, termParams(next)));
     notify();
     return reply(res, 200, adminOverview(user));
   },
@@ -643,7 +696,8 @@ function adminOverview(user) {
   return {
     stats: { guilds: data.guilds.length, users: data.users.length, online: streams.size, inVoice: presence.size },
     system: { defaultGuildId: defaultGuildId(), siteName: data.system.siteName || '', allowUserCreateGuild: data.system.allowUserCreateGuild === true, envAllowUserCreateGuild: process.env.ALLOW_USER_CREATE_GUILD === '1',
-      maxGuildsPerUser: data.system.maxGuildsPerUser, requireEmailVerify: data.system.requireEmailVerify === true, envRequireEmailVerify: process.env.SMTP_REQUIRE_VERIFY === '1' },
+      maxGuildsPerUser: data.system.maxGuildsPerUser, requireEmailVerify: data.system.requireEmailVerify === true, envRequireEmailVerify: process.env.SMTP_REQUIRE_VERIFY === '1',
+      baseDomain: baseDomain(), envBaseDomain, panelBaseDomain: data.system.baseDomain || '', allowGuildSlug: data.system.allowGuildSlug === true },
     smtp: currentSmtpInfo(),
     turn: turnInfo(),
     sfu: { ...sfuStatus(), mode: sfuBin ? 'sfu' : 'mesh', slots: sfuBin ? sfuSlots : 0, localOnly: sfuLocalOnly },
@@ -654,7 +708,7 @@ function adminOverview(user) {
       const view = guildView(g);
       return { id: g.id, number: view.number, name: view.name, accent: view.accent, logo: view.logo, ownerName: userById(guild.ownerId)?.name || '',
         memberCount: g.members.length, onlineCount: g.members.filter(member => streams.has(member.id)).length, voiceCount: voice.get(g.id) || 0,
-        publicJoin: view.publicJoin, createdAt: guild.createdAt ?? null, isMember: isMemberOf(g.id, user.id) };
+        publicJoin: view.publicJoin, slug: view.slug, standalone: view.standalone, createdAt: guild.createdAt ?? null, isMember: isMemberOf(g.id, user.id) };
     }),
   };
 }

@@ -42,6 +42,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 #guild-number, #pip-toggle, #roster-toggle, #roster-open, #roster-close, #invites-open, .room-head .desc, .room-head .crumb { display: none; }
 .title-actions { gap: 0; }
 .title-actions .tb-button, #alerts-open { width: 36px; height: 38px; }
+.title-actions .tb-button.lang-toggle { width: auto; }
 .desktop-app .win-controls .tb-button { width: 32px; }
 #m-settings { display: grid; }
 #m-me { display: grid; place-items: center; width: 36px; height: 38px; padding: 0; border: 0; border-radius: 8px; background: transparent; }

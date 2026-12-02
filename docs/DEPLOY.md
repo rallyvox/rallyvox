@@ -113,6 +113,40 @@ HUB_DOMAIN=example.com
 - 只有请求的 Host 是这个主域名本身或它的子域名时才生效;写错(不是合法域名)服务端会拒绝启动。
 - 部署在 `rallyvox.app` 子域名下的实例(`HUB_DOMAIN=rallyvox.app`)还会出现在官网首屏的「已加入的社区」快捷条里。
 
+**社区专属网址(`/g/<前缀>` 与泛子域名 `BASE_DOMAIN`)**
+
+站长可在「站长管理 → 全部社区 → 域名前缀」给任意社区设一个前缀(3–24 位小写字母、数字或连字符,如 `alpha`);在「全服策略」勾选「允许社区频道所有者自定义域名前缀」后,各社区的频道所有者也能在「社区设置 → 概览与资料」里自己改。
+
+- **零配置短路径**:设好前缀后立即可用 `https://ab.com/g/alpha`(国内 `:8443` 同样可用),打开即是该社区的登录 / 注册页,邀请链接也自动改成这个地址。
+- **泛子域名(可选)**:在「全服策略 → 泛子域名根域名」填 `ab.com`(或在 `.env` 设 `BASE_DOMAIN=ab.com`,面板优先),配好下面两步后,每个前缀自动拥有 `https://alpha.ab.com`。登录 Cookie 挂在 `.ab.com` 上,各子域之间免重登;EVE SSO 回调仍走 `PUBLIC_ORIGIN`,不必为每个子域重复登记。
+- **独立门户模式**:社区勾选后,经子域名访问时隐藏左侧其他社区栏(站长在顶栏仍有盾牌入口进站长管理)。
+
+泛子域名两步:
+
+1. DNS 添加泛解析 `*.ab.com` → 服务器 IP(主域名 `ab.com` 本身照常解析)。
+2. 用 Caddy 时运行 `sudo rallyvox` → 6(修改域名 / 切换接入方式 / 更新公网 IP)→ 4 一键启用,或手动改 `Caddyfile`(第一段全局选项须放在文件最前面,`*.ab.com` 站点块接在末尾),改完重启 Caddy:
+
+```caddyfile
+{
+	on_demand_tls {
+		ask http://echo-guild:7419/internal/tls-ask
+	}
+}
+
+*.ab.com {
+	tls {
+		on_demand
+	}
+	encode gzip
+	reverse_proxy echo-guild:7419 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}
+```
+
+`/internal/tls-ask` 只回答本机或内网(Docker 同网络)直接发来、且不带 `X-Forwarded-For` / `X-Real-IP` 的询问:主站域名与真实存在的 `<前缀>.ab.com` 回 200,其余一律 404,Caddy 因此不会给随机子域名申请证书,不会被刷爆 Let's Encrypt 限额。自建 nginx 的服务器需自备 `*.ab.com` 泛证书(certbot DNS 验证),并把 `server_name` 改成 `ab.com *.ab.com`。
+
 **站长管理与社区创建**
 
 站长(`superAdmin`)是首次开服向导里创建的账号(或用会长恢复码 `OWNER_CODE` 注册的账号;从 `v0.2.x` 升级时原会长自动成为站长)。站长与社区的频道所有者是两回事:站长可以不加入任何社区,也可以只当普通成员。社区栏底部「+」上方的盾牌按钮打开「站长管理」,只有站长看得到;一个社区都没加入时,零社区页也有「打开站长管理」按钮:

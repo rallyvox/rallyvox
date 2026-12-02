@@ -89,7 +89,10 @@
       </div>
       <div class="title-actions">
         <button id="pip-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.pinnedOverlay" data-i18n-title="ui.pinnedOverlay"><svg><use href="#i-pip"/></svg></button>
+        <button id="lang-toggle" class="tb-button lang-toggle" type="button"></button>
         <button id="theme-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.toggleTheme" data-i18n-title="ui.toggleLightDark"><svg><use href="#i-moon"/></svg></button>
+        <!-- 独立门户模式下社区栏隐藏,站长从这里进站长管理 -->
+        <button id="admin-top" class="tb-button" type="button" data-i18n-aria-label="ui.adminTitle" hidden><svg aria-hidden="true"><use href="#i-badge"/></svg></button>
         <button id="alerts-open" class="tb-button" type="button" data-i18n-aria-label="ui.alerts" data-i18n-title="ui.alerts" hidden><svg><use href="#i-siren"/></svg><span class="tb-label" data-i18n="ui.alertsShort"></span><span class="count-badge" hidden></span></button>
         <button id="dm-open" class="tb-button" type="button" data-i18n-aria-label="ui.directMessages" data-i18n-title="ui.directMessages" hidden><svg><use href="#i-message"/></svg><span class="dot" hidden></span></button>
         <button id="roster-toggle" class="tb-button" type="button" aria-controls="roster" data-i18n-aria-label="ui.toggleRoster" data-i18n-title="ui.memberList"><svg><use href="#i-users"/></svg></button>
@@ -248,10 +251,19 @@
                 <small class="truncate" data-i18n="ui.termHint" data-i18n-title="ui.termHint"></small>
               </div>
               <fieldset class="swatches"><legend class="truncate" data-i18n="ui.guildAccent" data-i18n-title="ui.guildAccent"></legend><div class="accent-row" id="guild-accent-row"></div></fieldset>
+              <!-- 专属域名前缀:站长或(站长允许时的)频道所有者可编辑,实时预览专属网址;没权限但已设前缀时只读显示网址 -->
+              <div class="hub-form" id="guild-domain" hidden>
+                <label id="guild-slug-field"><span class="truncate" data-i18n="ui.guildSlug" data-i18n-title="ui.guildSlug"></span><input name="slug" maxlength="24" autocomplete="off" spellcheck="false"></label>
+                <small class="admin-hint" id="guild-slug-hint" data-i18n="ui.guildSlugHint"></small>
+                <label><span data-i18n="ui.guildUrl"></span><span class="eg-join"><input id="guild-url" readonly><button class="button" type="button" id="guild-url-copy" data-i18n="ui.copy"></button></span></label>
+                <label class="inline" id="guild-standalone-field"><input type="checkbox" name="standalone"><span data-i18n="ui.standalone"></span></label>
+                <small class="admin-hint" id="guild-standalone-hint" data-i18n="ui.standaloneHint"></small>
+              </div>
               <div class="hub-pair">
                 <label><span class="truncate" data-i18n="ui.guildLang" data-i18n-title="ui.guildLang"></span><select name="lang"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
                 <label><span class="truncate" data-i18n="ui.guildTimeZone" data-i18n-title="ui.guildTimeZone"></span><select name="timeZone"></select></label>
               </div>
+              <small class="admin-hint" data-i18n="ui.guildLangHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
             <!-- 危险操作:与「保存」分开放;非频道所有者可退出,频道所有者或站长可解散 -->
@@ -445,6 +457,7 @@
             </section>
             <section class="hub-pane" data-pane="appearance" hidden>
               <label><span data-i18n="ui.language"></span><select name="language" id="language"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
+              <small class="admin-hint" data-i18n="ui.languageHint"></small>
               <fieldset class="seg"><legend data-i18n="ui.theme"></legend>
                 <label><input type="radio" name="theme" value="light"><span data-i18n="ui.themeLight"></span></label>
                 <label><input type="radio" name="theme" value="dark"><span data-i18n="ui.themeDark"></span></label>
@@ -556,6 +569,10 @@
             <form id="admin-system-form" class="hub-form">
               <label><span data-i18n="ui.adminSiteName"></span><input name="siteName" maxlength="28" autocomplete="off"></label>
               <small class="admin-hint" data-i18n="ui.adminSiteNameHint"></small>
+              <label><span data-i18n="ui.adminBaseDomain"></span><input name="baseDomain" maxlength="253" autocomplete="off" spellcheck="false" placeholder="ab.com"></label>
+              <small class="admin-hint" data-i18n="ui.adminBaseDomainHint"></small>
+              <small class="admin-hint" id="admin-domain-env" hidden></small>
+              <label class="inline"><input type="checkbox" name="allowGuildSlug"><span data-i18n="ui.adminAllowSlug"></span></label>
               <label class="inline"><input type="checkbox" name="allowUserCreateGuild"><span data-i18n="ui.adminAllowCreate"></span></label>
               <small class="admin-hint" id="admin-create-env" data-i18n="ui.adminCreateEnv" hidden></small>
               <label><span data-i18n="ui.adminMaxGuilds"></span><input name="maxGuildsPerUser" type="number" min="1" max="20" step="1" required></label>
@@ -581,6 +598,19 @@
       <button class="button primary block" type="submit" data-i18n="ui.adminTransferSubmit"></button>
     </form>
   </dialog>
+  <!-- 站长设置社区的专属域名前缀与独立门户,实时预览最终网址 -->
+  <dialog id="admin-domain-dialog">
+    <form id="admin-domain-form" class="modal">
+      <div class="modal-title"><h2 class="truncate" data-i18n="ui.adminDomainTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <p id="admin-domain-info" class="truncate"></p>
+      <label><span data-i18n="ui.guildSlug"></span><input name="slug" maxlength="24" autocomplete="off" spellcheck="false"></label>
+      <small class="admin-hint" data-i18n="ui.guildSlugHint"></small>
+      <label><span data-i18n="ui.guildUrl"></span><input id="admin-domain-url" readonly></label>
+      <label class="inline"><input type="checkbox" name="standalone"><span data-i18n="ui.standalone"></span></label>
+      <small class="admin-hint" data-i18n="ui.standaloneHint"></small>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
+    </form>
+  </dialog>
   <div class="notice" id="notice" role="status" popover="manual" hidden></div>
   <div class="context-menu" id="context-menu" role="menu" hidden></div>
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
@@ -601,7 +631,7 @@
   <!-- 登录窗口:未登录时覆盖整个界面 -->
   <div class="auth" id="auth" hidden>
     <div class="auth-card">
-      <div class="auth-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="auth-guild"></strong><small data-i18n="ui.guildVoice"></small></div></div>
+      <div class="auth-brand"><span class="logo" id="auth-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="auth-guild"></strong><small data-i18n="ui.guildVoice"></small></div><button class="lang-switch" type="button" data-lang-toggle></button></div>
       <div class="auth-tabs" role="tablist">
         <button type="button" role="tab" data-auth-tab="login" aria-selected="true" data-i18n="ui.login"></button>
         <button type="button" role="tab" data-auth-tab="register" aria-selected="false" data-i18n="ui.register"></button>
@@ -651,7 +681,7 @@
   <!-- 首次开服向导:全新空库且未登录时代替登录窗口盖住界面;4 步 + 完成页,步骤条可点回已走过的步骤 -->
   <div class="auth setup" id="setup" hidden>
     <div class="auth-card setup-card">
-      <div class="auth-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong data-i18n="ui.setupTitle"></strong><small data-i18n="ui.setupSubtitle"></small></div></div>
+      <div class="auth-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong data-i18n="ui.setupTitle"></strong><small data-i18n="ui.setupSubtitle"></small></div><button class="lang-switch" type="button" data-lang-toggle></button></div>
       <ol class="setup-steps" id="setup-steps">
         <li><button type="button" data-setup-go="1"><b>1</b><span class="truncate" data-i18n="ui.setupStepCheck"></span></button></li>
         <li><button type="button" data-setup-go="2"><b>2</b><span class="truncate" data-i18n="ui.setupStepAdmin"></span></button></li>

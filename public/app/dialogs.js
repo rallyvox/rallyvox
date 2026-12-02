@@ -230,17 +230,36 @@ export function initDialogs(ctx) {
     const role = ctx.state.member.role;
     $('#guild-leave').hidden = role === 'owner';
     $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
+    // 专属域名前缀:站长,或站长允许时的频道所有者可编辑(禁用的输入框不随表单提交);没权限但已设前缀时只读显示网址
+    const canSlug = Boolean(ctx.state.superAdmin || (role === 'owner' && ctx.state.allowGuildSlug));
+    $('#guild-domain').hidden = !canSlug && !guild.slug;
+    for (const id of ['#guild-slug-field', '#guild-slug-hint', '#guild-standalone-field', '#guild-standalone-hint']) $(id).hidden = !canSlug;
+    form.elements.slug.disabled = form.elements.standalone.disabled = !canSlug;
+    form.elements.slug.value = guild.slug;
+    form.elements.standalone.checked = guild.standalone;
+    previewGuildUrl();
     form.elements.lang.value = guild.lang;
     // 常用时区;社区存了列表外的时区时补一项,避免保存时丢失
     const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
     form.elements.timeZone.replaceChildren(...zones.map(zone => new Option(zone === 'UTC' ? tr('app.guild.utcEve') : zone, zone)));
     form.elements.timeZone.value = guild.timeZone;
   }
+  // 专属网址实时预览(前缀按服务端规则去空白、转小写)
+  function previewGuildUrl() {
+    const url = ctx.guildUrl($('#guild-form').elements.slug.value.trim().toLowerCase());
+    $('#guild-url').value = url;
+    $('#guild-url-copy').disabled = !url;
+  }
+  $('#guild-form').elements.slug.oninput = previewGuildUrl;
+  $('#guild-url-copy').onclick = () => copyText($('#guild-url').value, tr('app.guild.urlCopied'));
   const timeZones = ['UTC', 'Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Australia/Sydney'];
   bindForm('#guild-form', async values => {
     if (logoData) await api('/api/upload', { purpose: 'logo', data: logoData });
     if (bannerData) await api('/api/upload', { purpose: 'banner', data: bannerData });
-    const { guild } = await api('/api/guild', { ...values, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
+    // 带了前缀(有权限)才提交 slug / standalone;清空前缀时独立门户一并关掉
+    const { slug, standalone, ...rest } = values;
+    const domain = slug === undefined ? {} : { slug, standalone: standalone === 'on' && Boolean(slug.trim()) };
+    const { guild } = await api('/api/guild', { ...rest, ...domain, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 准入:/api/guild 不带名称和称呼时按改资料处理、要校验名称,所以附上已保存的名称、简介、主色(不带「概览与资料」里没保存的草稿);
@@ -364,7 +383,9 @@ export function initDialogs(ctx) {
 
   // ===== 邀请链接管理(MA 及以上)=====
   const defaultInvite = { days: 7, maxUses: 10, role: 'member' };
-  const inviteUrl = code => `${location.origin}${location.pathname}#invite=${encodeURIComponent(code)}`;
+  // 社区设了前缀时邀请链接走专属网址(子域名 https://<slug>.<根域名>/ 或本站 /g/<slug>);老格式 /#invite= 照常可用
+  const inviteBase = slug => (!slug ? `${location.origin}${location.pathname}` : `${ctx.guildUrl(slug)}${ctx.state.baseDomain ? '/' : ''}`);
+  const inviteUrl = code => `${inviteBase(ctx.state.guild.slug)}#invite=${encodeURIComponent(code)}`;
   async function copyInvite(code, message) {
     try {
       await navigator.clipboard.writeText(inviteUrl(code));
@@ -668,17 +689,8 @@ export function initDialogs(ctx) {
   }
   $('#settings-form').oninput = event => {
     const { name, value } = event.target;
-    if (name === 'language') {
-      ctx.lang = value;
-      localStorage.setItem('echo-lang', ctx.lang);
-      ctx.translatedTerm = undefined;
-      hideTooltip();
-      hideNotice();
-      render();
-      if (ctx.dm) renderDm();
-      desktop?.emit('desktop-lang', ctx.lang);
-      return;
-    }
+    // 界面语言:与顶栏、登录页的一键切换共用一套
+    if (name === 'language') return ctx.setLanguage(value);
     // 明暗主题:与顶栏的切换按钮共用一份设置
     if (name === 'theme') {
       localStorage.setItem('echo-theme', value);
@@ -792,6 +804,7 @@ export function initDialogs(ctx) {
   function renderAdminDialog() {
     if ($('#admin-dialog').open && !ctx.state.superAdmin) $('#admin-dialog').close();
     if ($('#admin-transfer-dialog').open && !ctx.state.superAdmin) $('#admin-transfer-dialog').close();
+    if ($('#admin-domain-dialog').open && !ctx.state.superAdmin) $('#admin-domain-dialog').close();
   }
   const sizeText = bytes => {
     const mb = bytes >= 1_048_576;
@@ -850,6 +863,11 @@ export function initDialogs(ctx) {
     // 全服策略
     const form = $('#admin-system-form').elements;
     form.siteName.value = system.siteName;
+    // 根域名:只回填面板保存的值;面板没填而环境变量配了时另起一行提示
+    form.baseDomain.value = system.panelBaseDomain;
+    $('#admin-domain-env').hidden = !(system.envBaseDomain && !system.panelBaseDomain);
+    setText($('#admin-domain-env'), tr('app.admin.baseDomainEnv', { domain: system.envBaseDomain }));
+    form.allowGuildSlug.checked = system.allowGuildSlug;
     form.allowUserCreateGuild.checked = system.allowUserCreateGuild || system.envAllowUserCreateGuild;
     form.allowUserCreateGuild.disabled = system.envAllowUserCreateGuild;
     $('#admin-create-env').hidden = !system.envAllowUserCreateGuild;
@@ -859,16 +877,19 @@ export function initDialogs(ctx) {
     const hint = system.envRequireEmailVerify ? 'app.admin.verifyEnv' : smtp.configured ? '' : 'app.admin.verifyNeedsSmtp';
     $('#admin-verify-hint').hidden = !hint;
     setText($('#admin-verify-hint'), hint && tr(hint));
-    // 全部社区:首字 / 标志、名称、频道号与所有者、人数;已加入的可「前往」,不止一个社区时可「解散」
+    // 全部社区:首字 / 标志、名称、频道号与所有者、人数、专属网址(点击复制);已加入的可「前往」,不止一个社区时可「解散」
     setHtml($('#admin-guild-list'), guilds.map(item => {
+      const url = ctx.guildUrl(item.slug, system.baseDomain);
       const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc([...item.name.trim()][0] || '#');
       const info = `${tr('app.guild.number', { number: item.number })} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
       const counts = tr('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
       return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')}">${face}</span>`
         + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong></span>`
-        + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small></div>`
+        + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small>`
+        + `${url ? `<button class="text-button admin-url truncate" type="button" data-admin-url="${esc(url)}" title="${esc(tr('app.guild.urlCopy'))}">${esc(url)}</button>` : ''}</div>`
         + `${item.isMember ? `<button class="button" type="button" data-admin-go="${esc(item.id)}">${tr('app.admin.go')}</button>` : ''}`
         + `${item.memberCount > (item.ownerName ? 1 : 0) ? `<button class="button" type="button" data-admin-transfer="${esc(item.id)}">${tr('app.admin.transfer')}</button>` : ''}`
+        + `<button class="button" type="button" data-admin-domain="${esc(item.id)}">${tr('app.admin.domain')}</button>`
         + `${guilds.length > 1 ? `<button class="button danger" type="button" data-admin-delete="${esc(item.id)}">${tr('app.admin.delete')}</button>` : ''}</div>`;
     }).join(''));
   }
@@ -894,8 +915,8 @@ export function initDialogs(ctx) {
   // 全服策略:置灰(被环境变量强制、或没配发信)的开关不提交,服务端只改带了的项
   $('#admin-system-form').onsubmit = event => {
     event.preventDefault();
-    const { siteName, allowUserCreateGuild, maxGuildsPerUser, requireEmailVerify } = event.currentTarget.elements;
-    adminPost(event.submitter, '/api/admin/system', { siteName: siteName.value, maxGuildsPerUser: Number(maxGuildsPerUser.value),
+    const { siteName, baseDomain, allowGuildSlug, allowUserCreateGuild, maxGuildsPerUser, requireEmailVerify } = event.currentTarget.elements;
+    adminPost(event.submitter, '/api/admin/system', { siteName: siteName.value, baseDomain: baseDomain.value, allowGuildSlug: allowGuildSlug.checked, maxGuildsPerUser: Number(maxGuildsPerUser.value),
       ...(!allowUserCreateGuild.disabled && { allowUserCreateGuild: allowUserCreateGuild.checked }), ...(!requireEmailVerify.disabled && { requireEmailVerify: requireEmailVerify.checked }) }, 'app.admin.saved');
   };
   // 语音 UDP 连通性自测(与开服向导共用)
@@ -949,8 +970,12 @@ export function initDialogs(ctx) {
       $('#admin-dialog').close();
       return ctx.switchGuild(go);
     }
+    const url = event.target.closest('[data-admin-url]')?.dataset.adminUrl;
+    if (url) return copyText(url, tr('app.guild.urlCopied'));
     const moving = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-transfer]')?.dataset.adminTransfer);
     if (moving) return openTransfer(moving);
+    const naming = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-domain]')?.dataset.adminDomain);
+    if (naming) return openDomain(naming);
     const item = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-delete]')?.dataset.adminDelete);
     if (!item || !await ctx.confirmBox(tr('app.guilds.deleteConfirm', { name: item.name }), { danger: true })) return;
     try {
@@ -994,6 +1019,38 @@ export function initDialogs(ctx) {
     }
   };
 
+  // 域名前缀:站长给任意社区设置 / 清空前缀与独立门户,输入时实时预览网址;保存后关弹窗并原地刷新全部社区
+  let domainGuild = null;
+  const domainForm = $('#admin-domain-form');
+  function previewDomain() {
+    $('#admin-domain-url').value = ctx.guildUrl(domainForm.elements.slug.value.trim().toLowerCase(), adminView.system.baseDomain);
+  }
+  function openDomain(item) {
+    domainGuild = item;
+    setText($('#admin-domain-info'), `${item.name} · ${tr('app.guild.number', { number: item.number })}`);
+    domainForm.elements.slug.value = item.slug;
+    domainForm.elements.standalone.checked = item.standalone;
+    previewDomain();
+    $('#admin-domain-dialog').showModal();
+  }
+  domainForm.elements.slug.oninput = previewDomain;
+  domainForm.onsubmit = async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    const { slug, standalone } = domainForm.elements;
+    button.disabled = true;
+    try {
+      const view = await api('/api/admin/guild-domain', { guild: domainGuild.id, slug: slug.value, standalone: standalone.checked && Boolean(slug.value.trim()) });
+      $('#admin-domain-dialog').close();
+      adminRun++;
+      renderAdmin(view);
+      notify(tr('app.admin.domainSaved', { guild: domainGuild.name }));
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   return {
     renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,

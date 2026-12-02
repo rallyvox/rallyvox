@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { body, clearTalk, data, sent, deviceOf, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
+import { baseDomain, body, clearTalk, data, sent, deviceOf, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import * as rooms from './server/rooms.mjs';
@@ -21,7 +21,7 @@ const early = new Map(Object.entries({ ...auth.early, ...chat.early, ...integrat
 const open = new Map(Object.entries(auth.open));
 const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
 // 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
-const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code']);
+const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
 const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
 
@@ -65,6 +65,19 @@ const assets = {
   '/vendor/noise/rnnoise_simd.wasm': ['vendor/noise/rnnoise_simd.wasm', 'application/wasm'],
 };
 
+// CSRF:写接口只认主站 Origin;配了泛子域名时另放行真实社区的子域名(协议、端口须与主站一致,随机子域一律拒绝)
+function isAllowedOrigin(req) {
+  const reqOrigin = req.headers.origin;
+  if (reqOrigin === (origin || `http://${req.headers.host}`)) return true;
+  const hit = baseDomain() && hostGuild(req);
+  if (!hit || typeof reqOrigin !== 'string' || !URL.canParse(reqOrigin)) return false;
+  const from = new URL(reqOrigin);
+  const site = new URL(origin || `http://${req.headers.host}`);
+  return from.protocol === site.protocol && from.port === site.port && from.hostname === `${hit.slug}.${baseDomain()}`;
+}
+// 本机或内网直连(不经公网反代)才能问 TLS 签发许可:带转发头的一律拒绝
+const privateAddress = address => /^(?:::ffff:)?(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address) || address === '::1';
+
 // 静态文件按修改时间缓存字节与 ETag:文件没改就不重复读盘和算摘要,改了刷新即生效
 const assetCache = new Map();
 function assetFile(asset) {
@@ -93,6 +106,16 @@ async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   const { pathname: path, searchParams } = new URL(req.url, 'http://localhost');
+  // Caddy On-Demand TLS 签发许可:只答本机 / 内网直连的询问(带转发头说明经过了公网反代,一律 403);
+  // 主站域名与「真实社区 slug.根域名」回 200,其余 404(Caddy 收到非 2xx 就不签证书,防止随机子域刷爆证书限额)
+  if (req.method === 'GET' && path === '/internal/tls-ask') {
+    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || !privateAddress(req.socket.remoteAddress)) return res.writeHead(403).end();
+    const domain = (searchParams.get('domain') || '').trim().toLowerCase();
+    const root = baseDomain();
+    const sub = root && domain.endsWith(`.${root}`) ? domain.slice(0, -(root.length + 1)) : '';
+    const known = (origin && domain === new URL(origin).hostname) || (sub && !sub.includes('.') && guildBySlug(sub));
+    return res.writeHead(known ? 200 : 404).end();
+  }
   const key = sessionKey(req);
   const member = who(key);
   // EVE 回调由 CCP 页面跨站跳回,浏览器不带 SameSite=Strict 的设备 Cookie;用发起授权时记下的设备,不重新签发
@@ -101,8 +124,11 @@ async function handle(req, res) {
   if (member && device && !(member.devices || []).includes(device)) {
     persistUser(member.id, { devices: [...(member.devices || []).slice(-7), device] });
   }
-  if (req.method === 'GET' && Object.hasOwn(assets, path)) {
-    const [asset, type] = assets[path];
+  // 短路径 /g/<slug>:真实社区下发与 / 完全相同的页面(同一份 CSP、ETag 与响应头),不存在的 404
+  const short = req.method === 'GET' && path.match(/^\/g\/([a-z0-9-]+)\/?$/i);
+  if (short && !guildBySlug(short[1].toLowerCase())) reject(404, 'err.notFound');
+  if (req.method === 'GET' && Object.hasOwn(assets, short ? '/' : path)) {
+    const [asset, type] = assets[short ? '/' : path];
     if (type.startsWith('text/html')) {
       res.setHeader('Content-Security-Policy', htmlCsp);
       res.setHeader('X-Frame-Options', 'DENY');
@@ -114,14 +140,19 @@ async function handle(req, res) {
     res.end(bytes);
     return;
   }
-  // hubDomain 只在这里下发(可选字段,没配 HUB_DOMAIN 或 Host 对不上时不带):它只取决于访问的域名,不随推送变化
+  // hubDomain 与 portal 只在这里下发(可选字段):它们只取决于访问的域名 / 路径,不随推送变化
   if (req.method === 'GET' && path === '/api/state') {
-    // 浏览哪个社区:指定的(?guild= / X-Guild-Id,或 ?invite= 邀请码所属社区)→ 本人默认;
+    // 浏览哪个社区:指定的(?guild= / X-Guild-Id,或 ?invite= 邀请码所属社区)→ ?slug=(/g/<slug> 页面传入)→ 访问的社区子域名 → 本人默认;
     // 指定了还没加入的社区时只给它的公开资料(登录 / 注册 / 加入页展示目标社区用)
     const code = searchParams.get('invite');
-    const wanted = requestGuild(req, searchParams) || (code && data.invites.find(item => item.code === code)?.guildId) || '';
+    const bySlug = guildBySlug((searchParams.get('slug') || '').toLowerCase()) || null;
+    const byHost = hostGuild(req);
+    const hit = bySlug || byHost;
+    const wanted = requestGuild(req, searchParams) || (code && data.invites.find(item => item.code === code)?.guildId) || hit?.id || '';
     const guildId = guildData(wanted) ? wanted : pickGuild(member);
-    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host) });
+    // portal:经 slug 或子域名命中的社区(社区专属入口);viaHost 为经子域名访问
+    const portal = hit && { guildId: hit.id, slug: hit.slug, standalone: Boolean(hit.standalone), viaHost: hit === byHost };
+    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host), ...(portal && { portal }) });
   }
   if (early.has(`${req.method} ${path}`)) {
     // 请求体解析前分发的接口:g 为指定或默认的社区,self 为本人在其中的成员视图(不是成员为 undefined),member 为全局账号
@@ -208,7 +239,7 @@ async function handle(req, res) {
   }
   if (path.startsWith('/api/v1/')) return integrations.handleBot(req, res, path, searchParams);
   if (req.method !== 'POST' || !path.startsWith('/api/')) reject(404, 'err.notFound');
-  if (req.headers.origin !== (origin || `http://${req.headers.host}`)) reject(403, 'err.origin');
+  if (!isAllowedOrigin(req)) reject(403, 'err.origin');
   const input = await body(req, path === '/api/upload' ? 800_000 : 32_768);
   if (open.has(path)) return open.get(path)({ req, res, input, device, searchParams });
   const user = who(key);

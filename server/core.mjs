@@ -32,6 +32,28 @@ export function hubFor(hostHeader = '') {
   const name = hostHeader.toLowerCase().replace(/:\d+$/, '');
   return hubDomain && (name === hubDomain || name.endsWith(`.${hubDomain}`)) ? hubDomain : undefined;
 }
+// 社区泛子域名的根域名(可选):站长面板优先,BASE_DOMAIN 兜底;空串表示不启用泛子域名(/g/<slug> 短路径照常可用)
+export const domainPattern = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+export const envBaseDomain = process.env.BASE_DOMAIN || '';
+if (envBaseDomain && !domainPattern.test(envBaseDomain)) throw new Error('BASE_DOMAIN 须是小写的主域名(如 ab.com),不带协议、端口和路径。');
+export const baseDomain = () => data.system.baseDomain || envBaseDomain;
+const hostName = req => (req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
+// 按短标识找社区(精确匹配小写)
+export const guildBySlug = slug => data.guilds.find(item => item.slug && item.slug === slug);
+// 请求 Host 是「<slug>.<根域名>」(严格一级子域)且该短标识属于真实社区时返回该社区文档,否则 null
+export function hostGuild(req) {
+  const root = baseDomain();
+  const name = hostName(req);
+  if (!root || !name.endsWith(`.${root}`)) return null;
+  const sub = name.slice(0, -(root.length + 1));
+  return (!sub.includes('.') && guildBySlug(sub)) || null;
+}
+// 会话与设备 Cookie 挂到根域名上(子域之间免重登):只在请求 Host 是根域名本身或其子域时
+export function cookieDomain(req) {
+  const root = baseDomain();
+  const name = hostName(req);
+  return root && (name === root || name.endsWith(`.${root}`)) ? `; Domain=.${root}` : '';
+}
 // coturn 共享密钥模式:按成员签发 24 小时有效的临时凭据,不下发固定密码
 const envTurnUrls = (process.env.TURN_URLS || '').split(',').map(url => url.trim()).filter(Boolean);
 const envTurnSecret = process.env.TURN_SECRET || '';
@@ -77,7 +99,8 @@ data.users = data.users.map(item => ({
 data.memberships = data.memberships.map(item => ({ ...item, role: legacyRoles[item.role] || (Object.hasOwn(roles, item.role) ? item.role : 'member') }));
 // 全服设置:ALLOW_USER_CREATE_GUILD=1 把「普通用户可创建社区」的默认值设为开
 // smtp / turn:站长面板的发信与中继热配置(null 表示回落环境变量);siteName:裸域名访问登录页时展示的站点名称
-data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, siteName: '', smtp: null, turn: null, ...data.system };
+// baseDomain:泛子域名根域名(空串回落 BASE_DOMAIN);allowGuildSlug:是否允许各社区频道所有者自己设专属域名前缀
+data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, siteName: '', smtp: null, turn: null, baseDomain: '', allowGuildSlug: false, ...data.system };
 // 全新空库:建默认社区与初始频道
 if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
 if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
@@ -102,7 +125,8 @@ store.save(loaded, data, store.dropUnusedFiles);
 // 以下按社区取值的函数都接收「社区视图」g(见下方 guildData()),g.settings 即该社区文档
 export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
 // 社区资料:未登录也可见(登录窗口用)
-export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId) });
+export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId),
+  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone) });
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
 const eveDefaults = { enabled: false, clientId: '', clientSecret: '', authority: 'builtin', scopeMode: 'corp', primary: null, allowSameAlliance: false, sameAllianceRole: 'vip',
   primaryAllianceId: null, primaryAllianceName: '', rules: [], unmatched: 'deny', onLeave: 'guest', syncNickname: true, protectAdmins: true };
@@ -410,7 +434,7 @@ export function deviceOf(req, res) {
   let raw = cookie?.slice(deviceCookie.length + 1);
   if (!/^[0-9a-f]{32}$/.test(raw || '')) {
     raw = randomBytes(16).toString('hex');
-    res.appendHeader('Set-Cookie', `${deviceCookie}=${raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age=315360000${secure()}`);
+    res.appendHeader('Set-Cookie', `${deviceCookie}=${raw}; Path=/; HttpOnly; SameSite=Strict; Max-Age=315360000${secure()}${cookieDomain(req)}`);
   }
   return digest(raw);
 }
@@ -475,7 +499,7 @@ export function publicMember(member) {
 
 function sharedView(g) {
   const guild = guildView(g);
-  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly: iceRelayOnly(), sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired(), siteName: data.system.siteName || '' };
+  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly: iceRelayOnly(), sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired(), siteName: data.system.siteName || '', baseDomain: baseDomain(), allowGuildSlug: data.system.allowGuildSlug === true };
 }
 // 推送用:某社区的共享视图 + 按 id 查表(不下发),一次推送内浏览同一社区的连接共用
 export function sharedLookup(g) {
@@ -568,12 +592,12 @@ export function altGroups(g) {
 
 // 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
 export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
-  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName, needsSetup: needsSetup() };
+  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName, baseDomain: shared.baseDomain, allowGuildSlug: shared.allowGuildSlug, needsSetup: needsSetup() };
   const user = userById(id);
   const self = publicById.get(id);
   const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
   // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
-  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly: shared.iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, siteName: shared.siteName, ...personal };
+  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly: shared.iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, siteName: shared.siteName, baseDomain: shared.baseDomain, allowGuildSlug: shared.allowGuildSlug, ...personal };
   const visibleRooms = skip.messages || new Set(shared.rooms.filter(room => canEnter(self, room, shared.guild)).map(room => room.id));
   const messages = skip.messages ? undefined : g.messages.filter(item => visibleRooms.has(item.room));
   // 黑名单只给 MA 及以上看,不下发设备指纹与账号 id
@@ -597,7 +621,7 @@ export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
-export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName'];
+export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName', 'baseDomain', 'allowGuildSlug'];
 export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();
@@ -949,13 +973,16 @@ export function sweepLimiters() {
 setInterval(sweepLimiters, 60_000).unref();
 
 // 登录成功:签发会话 Cookie;remember=false 时为浏览器会话 Cookie
-// only=true(登录):单端顶号,只保留本次新签发的会话
+// only=true(登录):单端顶号,只保留本次新签发的会话;按本次请求访问的域名决定 Cookie 是否挂到根域名(res.req,见 cookieDomain)
 export function startSession(res, account, remember, device, only = false) {
   const key = randomBytes(32).toString('hex');
   const createdAt = Date.now();
   const session = { hash: digest(key), createdAt, expiresAt: createdAt + (remember === false ? 1 : 30) * sessionDay };
   const sessions = only ? [session] : [...account.sessions.filter(item => item.expiresAt > createdAt).slice(-7), session];
   const devices = account.devices || [];
-  res.appendHeader('Set-Cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict${remember === false ? '' : '; Max-Age=2592000'}${secure()}`);
+  const domain = cookieDomain(res.req);
+  // 改挂根域名时先清掉同名的老单域 Cookie:两条并存时浏览器先带旧的那条,会被当成已失效的会话
+  if (domain) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}`);
+  res.appendHeader('Set-Cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict${remember === false ? '' : '; Max-Age=2592000'}${secure()}${domain}`);
   return { ...account, sessions, devices: !device || devices.includes(device) ? devices : [...devices.slice(-7), device] };
 }
