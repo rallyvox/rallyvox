@@ -10,10 +10,10 @@ export default {
   licenseName: 'AGPL-3.0',
   licenseUrl: `${repo}/blob/main/LICENSE`,
   // Windows 客户端:换版本时只改 version 与下面两条直链
-  version: '0.5.0',
+  version: '0.5.1',
   releasesUrl: `${repo}/releases/latest`,
-  winInstallerUrl: `${repo}/releases/download/v0.5.0/RallyVox-0.5.0-windows-x64-setup.exe`,
-  winPortableUrl: `${repo}/releases/download/v0.5.0/RallyVox-0.5.0-windows-x64-portable.zip`,
+  winInstallerUrl: `${repo}/releases/download/v0.5.1/RallyVox-0.5.1-windows-x64-setup.exe`,
+  winPortableUrl: `${repo}/releases/download/v0.5.1/RallyVox-0.5.1-windows-x64-portable.zip`,
   // 一行开服脚本与独立中继脚本(site/*.sh 与 deploy/*.sh 逐字节一致)、默认镜像(只用正式版本的 :stable)
   installUrl: 'https://rallyvox.app/install.sh',
   turnInstallUrl: 'https://rallyvox.app/install-turn.sh',
