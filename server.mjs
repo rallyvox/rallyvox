@@ -20,8 +20,8 @@ if (sfuBin) startSfu();
 const early = new Map(Object.entries({ ...auth.early, ...chat.early, ...integrations.early, ...rooms.early }));
 const open = new Map(Object.entries(auth.open));
 const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
-// 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览)与站长管理面板
-const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/admin/system', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code']);
+// 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
+const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
 const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
 

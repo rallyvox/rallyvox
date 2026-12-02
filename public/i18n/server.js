@@ -248,6 +248,13 @@ export const zh = {
   'mail.bindText': '你正在为账号「{name}」绑定这个邮箱,验证码:{code}\n\n验证码 10 分钟内有效。如果不是你本人操作,请忽略这封邮件。',
   'mail.resetSubject': '{product} 重置密码验证码',
   'mail.resetText': '你正在重置账号「{name}」的登录密码,验证码:{code}\n\n验证码 10 分钟内有效。如果不是你本人操作,请忽略这封邮件,你的密码不会改变。',
+  // 转让频道所有者(任务 40h)
+  'err.transferOwner': '只有该社区的频道所有者或站长能转让频道所有者。',
+  'err.transferTarget': '只能转让给该社区的成员。',
+  'err.alreadyOwner': '对方已经是该社区的频道所有者。',
+  'log.transferOwner': '转让频道所有者给',
+  'notice.becameOwner': '{name} 已将「{guild}」的频道所有者转让给你。',
+  'notice.ownerTransferred': '「{guild}」的频道所有者已转让给 {to},你的身份已变为总管理。',
 };
 
 export const en = {
@@ -499,4 +506,10 @@ export const en = {
   'mail.bindText': 'You are linking this email to the account "{name}". Your code: {code}\n\nThe code is valid for 10 minutes. If this was not you, ignore this email.',
   'mail.resetSubject': '{product} password reset code',
   'mail.resetText': 'You are resetting the password of the account "{name}". Your code: {code}\n\nThe code is valid for 10 minutes. If this was not you, ignore this email; your password will not change.',
+  'err.transferOwner': 'Only the owner of this community or the site admin can transfer ownership.',
+  'err.transferTarget': 'Ownership can only be transferred to a member of this community.',
+  'err.alreadyOwner': 'This member already owns the community.',
+  'log.transferOwner': 'transferred ownership to',
+  'notice.becameOwner': '{name} transferred ownership of {guild} to you.',
+  'notice.ownerTransferred': 'Ownership of {guild} has been transferred to {to}. Your role is now Head Admin.',
 };

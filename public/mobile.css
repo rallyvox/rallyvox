@@ -311,6 +311,9 @@ dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
 .audit-filter [name=member] { grid-column: 1 / -1; }
 /* 站长管理统计排成 2×2;注册页「获取验证码」与旁边的输入框一样高 */
 .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* 站长「全部社区」行:按钮(前往 / 移交紫马 / 解散)整体折到标志与文字下面,文字列占满首行(标志 32px + 间距 10px 之外的宽度),不被按钮挤没 */
+#admin-guild-list .ban-row { flex-wrap: wrap; }
+#admin-guild-list .ban-row > div { flex-basis: calc(100% - 42px); }
 #register-email .button { min-height: var(--touch); }
 dialog.image-dialog { margin: auto; border-radius: 0; }
 .dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, 100dvh); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }

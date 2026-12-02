@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
 import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
-import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
+import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { backupStatus, banned, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
@@ -508,6 +508,29 @@ export const routes = {
     persistUser(user.id, { lastGuildId: id });
     for (const stream of streams.get(user.id) || []) openView(stream, user.id, id);
   },
+  // 转让频道所有者:该社区的频道所有者或站长(站长可以不是该社区成员);原所有者降为总管理(不受 VP 人数上限约束),新所有者清掉管辖频道
+  '/api/guilds/transfer': ({ res, input, user, g }) => {
+    const target = guildData(text(input.guild, 64) || g?.id);
+    if (!target) reject(404, 'err.guildMissing');
+    if (!user.superAdmin && memberIn(target.id, user.id)?.role !== 'owner') reject(403, 'err.transferOwner');
+    const subject = target.members.find(item => item.id === input.member);
+    if (!subject) reject(400, 'err.transferTarget');
+    if (subject.role === 'owner') reject(400, 'err.alreadyOwner');
+    const previous = target.members.filter(item => item.role === 'owner');
+    const members = target.members.map(item => item.id === subject.id ? { ...item, role: 'owner', scope: undefined } : item.role === 'owner' ? { ...item, role: 'vp', scope: undefined } : item);
+    persistGuild(target, withLog({ ...target, settings: { ...target.settings, ownerId: subject.id }, members }, { id: user.id, name: user.name }, 'log.transferOwner', subject));
+    // 原所有者若正在该社区语音里:收回说话态,随后按新身份核对能否留在当前频道
+    for (const item of previous) {
+      const active = presence.get(item.id);
+      if (active?.guildId === target.id) active.talking = null;
+    }
+    evictUnwelcome(target, previous.map(item => item.id));
+    const name = guildView(target).name;
+    tell(subject.id, 'notice', notice('notice.becameOwner', { guild: name, name: user.name }));
+    for (const item of previous) if (item.id !== user.id) tell(item.id, 'notice', notice('notice.ownerTransferred', { guild: name, to: subject.name }));
+    notify();
+    return reply(res, 200, { ok: true, guildId: target.id, ownerId: subject.id, ownerName: subject.name });
+  },
   // ===== 站长管理面板:只认全局账号的 superAdmin,不要求是请求社区的成员 =====
   '/api/admin/system': ({ res, input, user }) => {
     // 全服策略:只改请求里带了的项,逐项校验
@@ -642,6 +665,16 @@ export const early = {
     if (!member) reject(401, 'err.join', termParams());
     if (!member.superAdmin) reject(403, 'err.superAdminOnly');
     return reply(res, 200, adminOverview(member));
+  },
+  // 站长移交紫马用的成员清单:只给昵称、用户名与身份(不含邮箱、设备、密码哈希、会话);所有者在前,其余按身份从高到低、再按昵称
+  'GET /api/admin/guild-members': ({ res, member, searchParams }) => {
+    if (!member) reject(401, 'err.join', termParams());
+    if (!member.superAdmin) reject(403, 'err.superAdminOnly');
+    const g = guildData(text(searchParams.get('guild') || '', 64));
+    if (!g) reject(404, 'err.guildMissing');
+    const members = g.members.map(item => ({ id: item.id, name: item.name, username: item.username, role: item.role }))
+      .sort((a, b) => rank(a.role) - rank(b.role) || a.name.localeCompare(b.name));
+    return reply(res, 200, { guildId: g.id, guildName: guildView(g).name, ownerId: g.settings.ownerId || null, members });
   },
   // 下载数据库快照:VACUUM INTO 导出到系统临时目录的一次性文件,流式发出;读完、出错或客户端中断都会关掉读流并删掉临时文件
   'GET /api/admin/backup-download': ({ res, member }) => {

@@ -2082,6 +2082,8 @@ function menuItems(member) {
     // 重置密码仅频道所有者可用;已绑定外部身份的成员走外部登录,不显示
     if (self.role === 'owner' && !member.gameIdentity) items.push({ action: 'reset-password', label: tr('app.member.resetPassword'), icon: 'lock' });
   }
+  // 转让频道所有者:只有频道所有者能把它转给本社区的其他成员
+  if (self.role === 'owner') items.push({ action: 'transfer-owner', label: tr('app.member.transferOwner'), icon: 'crown', danger: true });
   return items;
 }
 
@@ -2551,6 +2553,10 @@ $('#context-menu').onclick = async event => {
   if (action === 'reset-password') {
     if (!await confirmBox(tr('app.member.resetConfirm', { name: member.name }), { danger: true })) return;
     return api('/api/reset-password', { member: id }).then(result => showResetPassword(member, result)).catch(error => notify(error.message));
+  }
+  if (action === 'transfer-owner') {
+    if (!await confirmBox(tr('app.member.transferConfirm', { guild: state.guild.name, name: member.name }), { danger: true })) return;
+    return api('/api/guilds/transfer', { guild: state.guild.id, member: id }).then(() => notify(tr('app.member.transferred', { name: member.name }))).catch(error => notify(error.message));
   }
   const item = menuItems(member).find(entry => entry.action === action);
   if (item?.confirm && !await confirmBox(item.confirm, { danger: true })) return;

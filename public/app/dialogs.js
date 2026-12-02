@@ -791,6 +791,7 @@ export function initDialogs(ctx) {
   // 每次重画都核对:站长身份没了(被收回、退出登录)立即关闭
   function renderAdminDialog() {
     if ($('#admin-dialog').open && !ctx.state.superAdmin) $('#admin-dialog').close();
+    if ($('#admin-transfer-dialog').open && !ctx.state.superAdmin) $('#admin-transfer-dialog').close();
   }
   const sizeText = bytes => {
     const mb = bytes >= 1_048_576;
@@ -867,6 +868,7 @@ export function initDialogs(ctx) {
         + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong></span>`
         + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small></div>`
         + `${item.isMember ? `<button class="button" type="button" data-admin-go="${esc(item.id)}">${tr('app.admin.go')}</button>` : ''}`
+        + `${item.memberCount > (item.ownerName ? 1 : 0) ? `<button class="button" type="button" data-admin-transfer="${esc(item.id)}">${tr('app.admin.transfer')}</button>` : ''}`
         + `${guilds.length > 1 ? `<button class="button danger" type="button" data-admin-delete="${esc(item.id)}">${tr('app.admin.delete')}</button>` : ''}</div>`;
     }).join(''));
   }
@@ -947,6 +949,8 @@ export function initDialogs(ctx) {
       $('#admin-dialog').close();
       return ctx.switchGuild(go);
     }
+    const moving = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-transfer]')?.dataset.adminTransfer);
+    if (moving) return openTransfer(moving);
     const item = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-delete]')?.dataset.adminDelete);
     if (!item || !await ctx.confirmBox(tr('app.guilds.deleteConfirm', { name: item.name }), { danger: true })) return;
     try {
@@ -955,6 +959,38 @@ export function initDialogs(ctx) {
       if ($('#admin-dialog').open) openAdmin('guilds');
     } catch (error) {
       notify(error.message);
+    }
+  };
+  // 移交紫马:拉该社区的成员清单(不走实时推送),下拉里排除当前所有者;提交前再走危险确认,成功后关弹窗并原地刷新全部社区
+  let transfer = null;
+  async function openTransfer(item) {
+    try {
+      const { members } = await api(`/api/admin/guild-members?guild=${encodeURIComponent(item.id)}`);
+      transfer = { item, members };
+      setText($('#admin-transfer-info'), `${item.name} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`);
+      $('#admin-transfer-form').elements.member.replaceChildren(...members.filter(member => member.role !== 'owner')
+        .map(member => new Option(`${member.name}${member.username ? ` (@${member.username})` : ''} · ${tr(roles[member.role].short)}`, member.id)));
+      $('#admin-transfer-dialog').showModal();
+    } catch (error) {
+      notify(error.message);
+    }
+  }
+  $('#admin-transfer-form').onsubmit = async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    const { item, members } = transfer;
+    const member = members.find(entry => entry.id === event.currentTarget.elements.member.value);
+    if (!await ctx.confirmBox(tr('app.admin.transferConfirm', { guild: item.name, name: member.name }), { danger: true })) return;
+    button.disabled = true;
+    try {
+      await api('/api/guilds/transfer', { guild: item.id, member: member.id });
+      $('#admin-transfer-dialog').close();
+      notify(tr('app.admin.transferred', { guild: item.name, name: member.name }));
+      if ($('#admin-dialog').open) openAdmin('guilds');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      button.disabled = false;
     }
   };
 
