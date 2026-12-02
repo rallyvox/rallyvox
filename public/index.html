@@ -164,6 +164,7 @@
           <input type="search" maxlength="40" autocomplete="off" data-i18n-placeholder="ui.discoverPlaceholder" data-i18n-aria-label="ui.discoverPlaceholder">
           <div class="discover-list"></div>
         </div>
+        <button class="button primary block" type="button" id="empty-admin" data-i18n="ui.setupOpenAdmin" hidden></button>
         <button class="button block" type="button" id="empty-create" data-i18n="ui.guildCreateNew" hidden></button>
         <button class="text-button" type="button" id="empty-logout" data-i18n="ui.logout"></button>
       </div>
@@ -503,6 +504,8 @@
             <div class="hub-section">
               <h3 data-i18n="ui.adminSfu"></h3>
               <div class="admin-kv" id="admin-sfu"></div>
+              <div class="admin-actions"><button class="button" type="button" id="admin-probe" data-i18n="ui.setupProbe"></button></div>
+              <small class="setup-probe" id="admin-probe-result" hidden></small>
             </div>
             <div class="hub-section">
               <h3 data-i18n="ui.adminBackup"></h3>
@@ -633,6 +636,94 @@
         <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.backToLogin"></button>
       </form>
       <div class="auth-hub" id="auth-hub" hidden></div>
+      <footer><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
+    </div>
+  </div>
+  <!-- 首次开服向导:全新空库且未登录时代替登录窗口盖住界面;4 步 + 完成页,步骤条可点回已走过的步骤 -->
+  <div class="auth setup" id="setup" hidden>
+    <div class="auth-card setup-card">
+      <div class="auth-brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong data-i18n="ui.setupTitle"></strong><small data-i18n="ui.setupSubtitle"></small></div></div>
+      <ol class="setup-steps" id="setup-steps">
+        <li><button type="button" data-setup-go="1"><b>1</b><span class="truncate" data-i18n="ui.setupStepCheck"></span></button></li>
+        <li><button type="button" data-setup-go="2"><b>2</b><span class="truncate" data-i18n="ui.setupStepAdmin"></span></button></li>
+        <li><button type="button" data-setup-go="3"><b>3</b><span class="truncate" data-i18n="ui.setupStepSite"></span></button></li>
+        <li><button type="button" data-setup-go="4"><b>4</b><span class="truncate" data-i18n="ui.setupStepMail"></span></button></li>
+      </ol>
+      <form id="setup-form" class="auth-form setup-form" novalidate>
+        <section class="setup-panel" data-setup-panel="1">
+          <p class="setup-key-ok" id="setup-key-ok" hidden><svg aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="ui.setupKeyOk"></span></p>
+          <label id="setup-key-field"><span data-i18n="ui.setupKey"></span><input name="token" type="password" maxlength="256" autocomplete="off" spellcheck="false" data-i18n-placeholder="ui.setupKeyHint"></label>
+          <div class="setup-checks" id="setup-checks"></div>
+          <div class="setup-actions"><button class="button primary" type="button" data-setup-next data-i18n="ui.setupNext"></button></div>
+        </section>
+        <section class="setup-panel" data-setup-panel="2" hidden>
+          <small class="admin-hint" data-i18n="ui.setupAdminHint"></small>
+          <div class="hub-pair">
+            <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username" data-i18n-placeholder="ui.usernameHint"></label>
+            <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
+          </div>
+          <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"><small class="setup-hint" id="setup-strength"></small></label>
+          <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"><small class="setup-hint" id="setup-match"></small></label>
+          <label><span data-i18n="ui.setupEmail"></span><input name="email" type="email" maxlength="120" autocomplete="email"></label>
+          <div class="setup-actions"><button class="button" type="button" data-setup-back data-i18n="ui.setupBack"></button><button class="button primary" type="button" data-setup-next data-i18n="ui.setupNext"></button></div>
+        </section>
+        <section class="setup-panel" data-setup-panel="3" hidden>
+          <label><span data-i18n="ui.setupSiteName"></span><input name="siteName" maxlength="28" autocomplete="off"></label>
+          <small class="admin-hint" data-i18n="ui.adminSiteNameHint"></small>
+          <fieldset class="seg setup-mode">
+            <label><input type="radio" name="mode" value="guild" checked><span class="truncate" data-i18n="ui.setupModeGuild"></span></label>
+            <label><input type="radio" name="mode" value="solo"><span class="truncate" data-i18n="ui.setupModeSolo"></span></label>
+          </fieldset>
+          <div class="setup-guild" id="setup-guild">
+            <div class="setup-preview" id="setup-preview"><span class="admin-face"></span><div><strong class="truncate"></strong><small class="truncate"></small></div></div>
+            <label><span data-i18n="ui.setupGuildName"></span><input name="guildName" maxlength="28" autocomplete="off"></label>
+            <fieldset class="setup-terms" id="setup-terms"><legend data-i18n="ui.setupTerm"></legend></fieldset>
+            <fieldset class="swatches"><legend data-i18n="ui.setupAccent"></legend><div class="accent-row" id="setup-accent"></div></fieldset>
+            <label class="inline"><input type="checkbox" name="publicJoin"><span data-i18n="ui.setupPublicJoin"></span></label>
+          </div>
+          <div class="setup-solo" id="setup-solo" hidden>
+            <small class="admin-hint" data-i18n="ui.setupSoloHint"></small>
+            <label class="inline"><input type="checkbox" name="allowUserCreateGuild" checked><span data-i18n="ui.setupAllowCreate"></span></label>
+          </div>
+          <div class="setup-actions"><button class="button" type="button" data-setup-back data-i18n="ui.setupBack"></button><button class="button primary" type="button" data-setup-next data-i18n="ui.setupNext"></button></div>
+        </section>
+        <section class="setup-panel" data-setup-panel="4" hidden>
+          <label class="inline"><input type="checkbox" name="smtpOn"><span data-i18n="ui.setupSmtpToggle"></span></label>
+          <small class="admin-hint" data-i18n="ui.setupSmtpHint"></small>
+          <div class="setup-smtp" id="setup-smtp" hidden>
+            <div class="admin-presets" id="setup-smtp-presets"><small data-i18n="ui.adminPresets"></small><button class="chip" type="button" data-smtp-preset="smtp.qq.com" data-preset-lang="zh-CN" data-i18n="ui.adminPresetQq"></button><button class="chip" type="button" data-smtp-preset="smtp.163.com" data-preset-lang="zh-CN" data-i18n="ui.adminPreset163"></button><button class="chip" type="button" data-smtp-preset="smtp.gmail.com" data-preset-lang="en">Gmail</button><button class="chip" type="button" data-smtp-preset="smtp.zoho.com" data-preset-lang="en">Zoho Mail</button><button class="chip" type="button" data-smtp-preset="smtp.resend.com">Resend</button></div>
+            <div class="hub-pair">
+              <label><span data-i18n="ui.adminSmtpHost"></span><input name="host" maxlength="120" pattern="[A-Za-z0-9.:\-]+" autocomplete="off" spellcheck="false"></label>
+              <label><span data-i18n="ui.adminSmtpPort"></span><input name="port" type="number" min="1" max="65535" step="1" value="465"></label>
+            </div>
+            <div class="hub-pair">
+              <label><span data-i18n="ui.adminSmtpSecure"></span><select name="secure"><option value="1" data-i18n="ui.adminSecureTls"></option><option value="starttls" data-i18n="ui.adminSecureStarttls"></option><option value="0" data-i18n="ui.adminSecurePlain"></option></select></label>
+              <label><span data-i18n="ui.adminSmtpFrom"></span><input name="from" type="email" maxlength="120" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="hub-pair">
+              <label><span data-i18n="ui.adminSmtpUser"></span><input name="user" maxlength="120" autocomplete="off" spellcheck="false"></label>
+              <label><span data-i18n="ui.adminSmtpPass"></span><input name="pass" type="password" maxlength="256" autocomplete="new-password"></label>
+            </div>
+          </div>
+          <div class="setup-actions"><button class="button" type="button" data-setup-back data-i18n="ui.setupBack"></button><button class="button" type="submit" value="skip" data-i18n="ui.setupSkip"></button><button class="button primary" type="submit" value="save" data-i18n="ui.setupFinish"></button></div>
+        </section>
+      </form>
+      <!-- 完成页:建了社区给邀请链接与频道号;纯站长给「打开站长管理」 -->
+      <section class="auth-form setup-done" id="setup-done" hidden>
+        <h2 class="setup-done-title"><svg aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="ui.setupDoneTitle"></span></h2>
+        <div class="setup-done-guild" id="setup-done-guild">
+          <label><span data-i18n="ui.setupInvite"></span><span class="eg-join"><input id="setup-invite" readonly><button class="button" type="button" data-setup-copy="setup-invite" data-i18n="ui.copy"></button></span></label>
+          <label><span data-i18n="ui.setupNumber"></span><span class="eg-join"><input id="setup-number" readonly><button class="button" type="button" data-setup-copy="setup-number" data-i18n="ui.copy"></button></span></label>
+          <small class="admin-hint" data-i18n="ui.setupRecovery"></small>
+          <button class="button primary block" type="button" id="setup-enter" data-i18n="ui.setupEnter"></button>
+        </div>
+        <div class="setup-done-solo" id="setup-done-solo" hidden>
+          <p data-i18n="ui.setupSoloDone"></p>
+          <small class="admin-hint" data-i18n="ui.setupRecovery"></small>
+          <button class="button primary block" type="button" id="setup-admin" data-i18n="ui.setupOpenAdmin"></button>
+          <button class="button block" type="button" id="setup-plain" data-i18n="ui.setupEnterPlain"></button>
+        </div>
+      </section>
       <footer><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
     </div>
   </div>

@@ -617,6 +617,41 @@ audio { display: none; }
 .auth-form p { color: var(--muted); font-size: var(--fs-sm); }
 .auth-form .text-button { justify-self: center; }
 .auth-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
+/* 首次开服向导:沿用登录窗口的遮罩与卡片,卡片加宽;步骤条 4 格(手机 2×2) */
+.setup-card { width: min(560px, 100%); }
+.setup-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 14px 22px 0; list-style: none; }
+.setup-steps button { width: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: var(--fs-sm); font-weight: 600; }
+.setup-steps b { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 99px; background: var(--panel-2); font-size: var(--fs-xs); }
+.setup-steps button.done { color: var(--text); }
+.setup-steps button[aria-current] { border-color: var(--green); background: var(--green-soft); color: var(--green-strong); }
+.setup-steps button[aria-current] b, .setup-steps button.done b { background: var(--green); color: #fff; }
+.setup-steps button:disabled { opacity: 1; }
+.setup-panel, .setup-guild, .setup-solo, .setup-smtp, .setup-done-guild, .setup-done-solo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.setup-panel[hidden], .setup-guild[hidden], .setup-solo[hidden], .setup-smtp[hidden], .setup-done-guild[hidden], .setup-done-solo[hidden] { display: none; }
+.setup-key-ok, .setup-done-title { display: flex; align-items: center; gap: 6px; color: var(--green-strong); font-weight: 600; }
+.setup-key-ok svg, .setup-done-title svg { flex: none; width: 16px; height: 16px; }
+.setup-done-title { font-size: var(--fs-md); }
+.setup-checks { display: grid; gap: 8px; }
+.setup-check { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.setup-check > div { display: grid; justify-items: start; gap: 4px; min-width: 0; }
+.setup-check small { color: var(--muted); font-size: var(--fs-xs); }
+.setup-check .button { margin-top: 4px; }
+.setup-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 99px; background: var(--green); }
+.setup-check.warn .setup-dot { background: var(--danger); }
+.setup-probe, .setup-hint { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.setup-probe.ok, .setup-hint.ok { color: var(--green-strong); }
+.setup-probe.fail, .setup-hint.fail, .setup-check small.admin-warn { color: var(--danger); }
+.setup-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.setup-actions .button.primary { min-width: 96px; }
+.auth-form .seg input[type=radio] { width: 1px; min-height: 0; padding: 0; border: 0; }
+.setup-mode label { min-width: 0; }
+.setup-terms { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; border: 0; }
+.setup-terms legend { margin-bottom: 6px; font-size: var(--fs-sm); font-weight: 600; }
+.setup-preview { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.setup-preview > div { display: grid; gap: 4px; min-width: 0; }
+.setup-preview small { color: var(--muted); font-size: var(--fs-xs); }
+.setup-form select { width: 100%; min-height: 38px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.setup-done .eg-join input { min-width: 0; }
 .invite-form { display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 8px; align-items: end; }
 .invite-form label { display: grid; gap: 4px; font-size: var(--fs-sm); font-weight: 600; }
 .invite-form select { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }

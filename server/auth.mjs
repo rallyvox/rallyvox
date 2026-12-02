@@ -4,7 +4,8 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canKickGuild, isGlobal } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, notice, notify, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, sendSystemMail, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
 let scryptAsync = promisify(scrypt);
@@ -55,7 +56,7 @@ export async function limit(req, key, run) {
   try {
     return await run();
   } catch (error) {
-    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword', 'err.emailCode', 'err.emailCodeInvalid'].includes(error.code);
+    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword', 'err.emailCode', 'err.emailCodeInvalid', 'err.setupToken'].includes(error.code);
     if (failed) await delay(350);
     throw error;
   } finally {
@@ -96,6 +97,20 @@ export function validEmail(value) {
   const email = text(value, 121).toLowerCase();
   if (email.length > 120 || !emailPattern.test(email)) reject(400, 'err.emailInvalid');
   return email;
+}
+// 校验面板发信配置(站长面板保存与开服向导共用):主机、端口(缺省 465)、加密方式、账号、密码(留空沿用 saved 里已存的,clearPass 清空)、发件人(缺省取账号)
+export function smtpConfig(input, saved) {
+  const host = text(input.host, 120);
+  if (!/^[A-Za-z0-9.:-]+$/.test(host)) reject(400, 'err.smtpHost');
+  const port = input.port ?? 465;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) reject(400, 'err.params');
+  if (!['1', 'starttls', '0'].includes(input.secure)) reject(400, 'err.params');
+  const user = text(input.user, 120);
+  if (/[\r\n]/.test(user) || (input.pass !== undefined && typeof input.pass !== 'string')) reject(400, 'err.params');
+  const pass = input.clearPass === true ? '' : input.pass || saved?.pass || '';
+  if (pass.length > 256 || /[\r\n]/.test(pass)) reject(400, 'err.params');
+  const from = validEmail(text(input.from, 120) || user);
+  return { host, port, secure: input.secure, user, pass, from };
 }
 const liveCode = email => {
   const entry = emailCodes.get(email);
@@ -264,10 +279,10 @@ export async function login(res, input, username, device) {
   reply(res, 200, snapshot(next.id, guildData(pickGuild(next))));
 }
 
-// 会长恢复:用 OWNER_CODE 重置默认社区频道所有者的密码
+// 站长恢复:用 OWNER_CODE 重置站长的密码(站长不一定是任何社区的频道所有者);老库没有站长时才回落默认社区的频道所有者
 export async function recover(res, input, device) {
   if (!matches(text(input.code, 256), ownerCode)) reject(403, 'err.recovery');
-  const ownerOf = () => guildData(defaultGuildId()).members.find(item => item.role === 'owner');
+  const ownerOf = () => data.users.find(item => item.superAdmin) || guildData(defaultGuildId()).members.find(item => item.role === 'owner');
   const owner = ownerOf();
   if (!owner) reject(404, 'err.noOwner');
   const passwordHash = await hashPassword(validPassword(input.password));
@@ -276,7 +291,69 @@ export async function recover(res, input, device) {
   const next = startSession(res, { ...userById(current.id), passwordHash, sessions: [] }, input.remember, device);
   persist({ ...data, users: data.users.map(item => item.id === next.id ? next : item) });
   closeRevokedStreams(next);
-  reply(res, 200, snapshot(next.id, guildData(defaultGuildId())));
+  reply(res, 200, snapshot(next.id, guildData(pickGuild(next))));
+}
+
+// ===== 首次开服向导:全新空库时凭一次性密钥(setupToken)或 OWNER_CODE 创建第一位站长,可选同时把默认社区交给他 =====
+const setupKey = value => matches(value, setupToken) || matches(value, ownerCode);
+const hostOf = req => (req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
+// 环境体检:初始化完成后只回 { needsSetup: false },不再透露任何配置
+function setupStatus(req, res) {
+  if (!needsSetup()) return reply(res, 200, { needsSetup: false });
+  const https = req.headers['x-forwarded-proto'] === 'https' || origin.startsWith('https://') || ['localhost', '127.0.0.1', '[::1]'].includes(hostOf(req));
+  const sfu = sfuStatus();
+  return reply(res, 200, { needsSetup: true, https, origin: origin || `http://${req.headers.host}`,
+    sfu: { enabled: sfu.enabled, running: sfu.running, workers: sfu.workers, port: sfu.port, localOnly: sfuLocalOnly },
+    backup: { enabled: backupStatus.enabled, intervalHours: backupStatus.intervalHours, keep: backupStatus.keep },
+    defaultGuildName: guildView(guildData(defaultGuildId())).name });
+}
+async function setup(res, input, device) {
+  if (!needsSetup()) reject(409, 'err.setupDone');
+  if (!setupKey(text(input.token, 256))) reject(403, 'err.setupToken');
+  const username = text(input.username, 20).toLowerCase();
+  if (!usernamePattern.test(username)) reject(400, 'err.username');
+  const name = text(input.name, 24) || username;
+  const password = validPassword(input.password);
+  const email = text(input.email, 121) ? validEmail(input.email) : null;
+  const siteName = text(input.siteName, 28);
+  const createGuild = input.createGuild !== false;
+  const guild = {};
+  if (createGuild) {
+    guild.name = text(input.guildName, 28);
+    const term = text(input.term, 4);
+    const termEn = text(input.termEn, 24);
+    // 称呼与新建社区同一套规则;留空不改(沿用默认称呼)
+    if (term && !/^[\p{Script=Han}A-Za-z0-9]{1,4}$/u.test(term)) reject(400, 'err.term');
+    if (termEn && !/^[A-Za-z0-9 ]{1,24}$/.test(termEn)) reject(400, 'err.termEn');
+    if (input.accent !== undefined && input.accent !== '' && !/^#[0-9a-f]{6}$/i.test(input.accent)) reject(400, 'err.params');
+    if (term) guild.term = term;
+    if (termEn) guild.termEn = termEn;
+    guild.accent = (input.accent || '').toLowerCase();
+    guild.publicJoin = input.publicJoin === true;
+  }
+  const smtp = input.smtp?.host ? smtpConfig(input.smtp, null) : null;
+  const passwordHash = await hashPassword(password);
+  // 派生期间另一次提交可能已完成初始化
+  if (!needsSetup()) reject(409, 'err.setupDone');
+  if (data.users.some(item => item.username === username)) reject(409, 'err.usernameTaken');
+  const guildId = defaultGuildId();
+  const now = Date.now();
+  const base = { id: randomUUID(), username, name, passwordHash, createdAt: now, sessions: [], superAdmin: true, ...(email && { email }), ...(createGuild && { lastGuildId: guildId }) };
+  const account = startSession(res, base, true, device, true);
+  const system = { ...data.system, siteName, ...(smtp && { smtp }), ...(!createGuild && { allowUserCreateGuild: input.allowUserCreateGuild === true }) };
+  let next = { ...data, users: [...data.users, account], system };
+  let inviteCode = null;
+  if (createGuild) {
+    // 首个社区:沿用默认社区,站长成为其频道所有者,并生成一条 7 天、最多 50 次的成员邀请
+    inviteCode = randomBytes(8).toString('base64url');
+    const entry = { id: randomUUID(), guildId, code: inviteCode, role: 'member', uses: 0, maxUses: 50, expiresAt: now + 7 * 86_400_000, by: name, at: now };
+    next = { ...next, guilds: data.guilds.map(item => item.id === guildId ? { ...item, ...guild, name: guild.name || item.name, ownerId: account.id } : item),
+      memberships: [...data.memberships, newMembership(guildId, account.id, 'owner')], invites: [...data.invites, entry] };
+  }
+  persist(next);
+  notify();
+  const g = guildData(guildId);
+  reply(res, 201, { state: snapshot(account.id, g), inviteCode, guildNumber: createGuild ? g.settings.number : null });
 }
 
 export async function changeAccount(actor, input, username, key) {
@@ -316,6 +393,18 @@ export const open = {
   // 忘记密码:邮箱验证码找回(只在邮箱验证开启时可用;站长的 /api/recover 不受影响)
   '/api/auth/reset-code': ({ req, res, input }) => limit(req, null, () => sendResetCode(req, res, input)),
   '/api/auth/reset-password': ({ req, res, input, device }) => limit(req, null, () => resetPassword(res, input, device)),
+  // 首次开服向导:提交初始化、语音 UDP 连通性自测(都只在全新空库时可用,凭一次性密钥或 OWNER_CODE)
+  '/api/setup': ({ req, res, input, device }) => limit(req, null, () => setup(res, input, device)),
+  '/api/setup/probe': ({ req, res, input }) => limit(req, null, () => {
+    if (!needsSetup()) reject(409, 'err.setupDone');
+    if (!setupKey(text(input.token, 256))) reject(403, 'err.setupToken');
+    return voiceProbe(res, input, `setup:${ipOf(req)}`);
+  }),
+};
+
+// 请求体解析前分发的接口(键为「方法 路径」)
+export const early = {
+  'GET /api/setup/status': ({ req, res }) => setupStatus(req, res),
 };
 
 export const routes = {

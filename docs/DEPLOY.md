@@ -8,7 +8,7 @@
 
 **一行开服(推荐)**
 
-在已装好 Docker 与 Docker Compose v2 的 Linux 服务器上,用 root 执行(域名已解析到本机,80 / 443 端口可用):
+在已装好 Docker 与 Docker Compose v2 的 Linux 服务器上,用 root 执行:
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
@@ -17,15 +17,48 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 脚本(即仓库里的 `deploy/install.sh`,官网上的 `site/install.sh` 与它逐字节一致)会:
 
 1. 检查 Docker 与 Compose;没装 Docker 时给出官方安装命令,问你要不要现在装;
-2. 询问域名、社区名、是否启用音频转发(启用时自动探测公网 IPv4,可改);
-3. 生成 48 位随机的会长恢复码,在 `/opt/echo-guild` 写好 `compose.yaml`(服务端 + Caddy 自动 HTTPS)、`.env`(权限 600)与 `Caddyfile`;
-4. 启用音频转发时写 `/etc/sysctl.d/90-echo-guild.conf` 调大 UDP 缓冲(见第三节);
-5. 拉取镜像并启动,等服务就绪后打印访问地址与会长恢复码。
+2. 选择接入方式:**1) 自动 HTTPS**(Caddy 占用 80/443 并自动申请证书,默认)或 **2) 仅监听本机 `127.0.0.1:7419`**(已有 Nginx / 宝塔、国内未备案改用 8443、Cloudflare 反代;访问地址可带端口,如 `voice.example.com:8443`);
+3. 询问域名、是否开启音频转发 SFU(人数超过 10 人推荐开启)、是否同时部署本机 TURN 中继(默认不装),需要时自动探测公网 IPv4(可改)。社区名、主题色、发信等不在终端里问,挪到网页初始化向导;
+4. 预检端口占用(两种方式都查本机端口,Caddy 方式另查 TCP 80/443,开 TURN 时查 3478),被占用时打印占用的进程并停下;检测到正在运行的 `ufw` / `firewalld` 且没放行所需端口时,询问是否一键放行(无人值守时只提醒,不改防火墙);
+5. 生成 48 位随机的物理恢复码 `OWNER_CODE`,在 `/opt/rallyvox` 写好 `compose.yaml`、`.env`(权限 600)、`Caddyfile`(Caddy 方式)与 `turnserver.conf`(开 TURN 时,带禁止访问内网的防跳板规则),并把安装目录记到 `/etc/rallyvox.dir`;
+6. 启用音频转发时写 `/etc/sysctl.d/90-echo-guild.conf` 调大 UDP 缓冲(见第三节);
+7. 拉取镜像并启动,装好宿主机管理命令 `/usr/local/bin/rallyvox`,最后打印**一次性网页初始化链接** `https://<域名>/?setup=<密钥>`。
 
-- 目录里已有 `.env` 时脚本拒绝覆盖,要重装请先备份并移走。
-- 可用环境变量预先回答、无人值守:`RV_DOMAIN`、`RV_NAME`、`RV_SFU`(`y` / `n`)、`RV_PUBLIC_IP`、`RV_YES=1`;`RV_DIR` 换安装目录;`RV_IMAGE` 换镜像(只接受正式版本:`:stable` 或版本号)。
-- 国内未备案的服务器 80 / 443 会被拦截,Caddy 申请不到证书,请按下面的手动部署自建 nginx。
-- 脚本不配置 TURN 中继,需要时按下面的说明加上。
+- 安装目录(或旧版默认目录 `/opt/echo-guild`)里已有 `.env` 时脚本拒绝覆盖,日常运维改用 `sudo rallyvox`。
+- 可用环境变量预先回答、无人值守:`RV_PROXY`(`caddy` / `none`)、`RV_PORT`、`RV_DOMAIN`、`RV_NAME`(可选)、`RV_SFU`(`y` / `n`)、`RV_PUBLIC_IP`、`RV_TURN`(`y` / `n`)、`RV_FIREWALL`(`y` / `n`)、`RV_YES=1`;`RV_DIR` 换安装目录;`RV_IMAGE` 换镜像(只接受正式版本:`:stable` 或版本号);`RV_CLI_URL` 换管理命令的下载地址。
+- 选「仅本机端口」时,脚本结尾会打印反代要点:转发到 `http://127.0.0.1:<端口>`、传 `X-Real-IP`、关闭缓冲 `proxy_buffering off`(实时推送必需),完整模板见 `deploy/nginx.conf`。
+- 云服务器的安全组(阿里云 / 腾讯云 / 甲骨文等)要另行放行:TCP 80/443(Caddy 方式)、UDP 3479–3486(音频转发)、UDP/TCP 3478 与 UDP 49160–50160(本机 TURN)。
+
+**首次开服网页向导**
+
+在浏览器打开安装结束时打印的链接(密钥由 `OWNER_CODE` 派生,链接里不出现恢复码本身;页面打开后立即从地址栏抹掉),4 步完成开服:
+
+1. **环境体检**:HTTPS、音频转发(或网状直连)、SQLite 与自动备份的状态;「测试语音 UDP 连通性」按钮在浏览器里实测云安全组是否放行了转发端口,不需要麦克风权限;
+2. **站长账号**:用户名、昵称、密码,邮箱可选;
+3. **站点与社区**:可选的站点名称;选「同时创建我的首个社区」(社区名、组织称呼、主题色、是否允许站内公开搜索加入),或「暂不建社区,仅当服务器站长」(可顺手允许普通用户自行创建社区);
+4. **发信与完成**:可选配置 SMTP 发信(QQ / 163 / Resend 等一键填入),也可直接跳过。
+
+完成后自动登录,初始化接口永久作废;建了社区会给出 7 天有效的成员邀请链接与 8 位频道号,没建社区则可直接打开站长管理。没点链接、直接打开域名时,第 1 步可粘贴终端打印的密钥或 `.env` 里的 `OWNER_CODE`。只有全新空库(还没有任何设了密码的账号)才会进入向导,老服务器升级不受影响;原来用 `OWNER_CODE` 在「注册」页注册频道所有者的方式照旧可用。
+
+**宿主机管理菜单 `sudo rallyvox`**
+
+安装脚本会装好 `/usr/local/bin/rallyvox`;老服务器可手动安装:`curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`。它按 `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → `/opt/echo-guild` 等旧版默认目录的顺序找到同时有 `compose.yaml` 与 `.env` 的目录(老服务器零迁移),不带参数进入数字菜单:
+
+| 编号 | 功能 |
+| --- | --- |
+| 1 | 运行状态与语音体检:镜像、容器、本机探活、音频转发与 TURN 端口监听、本机防火墙、最近备份 |
+| 2 | 实时日志(Ctrl+C 回到菜单) |
+| 3 | 一键升级到最新正式版:先热备 `pre-upgrade-<时间>.db`,再拉取镜像、重建并等待就绪 |
+| 4 | 立即在线备份(不停服):容器内导出到 `/app/data/backups`,再拷到宿主机 `<安装目录>/backups/` |
+| 5 | 从历史备份恢复:同时列出宿主机与数据卷里的快照;停服后先把当前库另存为 `before-restore-<时间>.db` 再覆盖 |
+| 6 | 更换域名 / 在 Caddy 自动 HTTPS 与仅本机端口之间切换 / 更新音频转发公网 IP |
+| 7 | TURN 中继:开关本机 coturn、查看地址与密钥、打印独立中继节点安装命令 |
+| 8 | 查看(默认脱敏)或重置物理恢复码 `OWNER_CODE` |
+| 9 | 重启服务 |
+| 10 | 只清理本产品镜像仓库里没在用的旧版本(不做全局 `docker system prune`) |
+| 11 | 卸载:仅卸载容器、配置与命令(保留数据卷与备份),或手动输入 `YES` 后彻底清除 |
+
+也可以直达子命令:`rallyvox status`、`logs`、`update`、`backup`、`restore`、`domain`、`turn`、`code`、`restart`、`clean`、`uninstall`。改写 `compose.yaml` 前会留一份 `compose.yaml.bak-<时间>`。
 
 **手动部署**
 
@@ -50,6 +83,18 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 - 在 `.env` 里填写 `TURN_URLS`、`TURN_SECRET`(用上面的命令生成)、`TURN_REALM`,云服务器还要填 `TURN_EXTERNAL_IP=公网IP/内网IP`。服务器会给每位成员签发 24 小时有效的临时凭据。
 - 跨国直连不稳定时,设 `ICE_RELAY_ONLY=1`,所有语音强制走中继;中继放在国内带宽较小的服务器上时只作兜底,不要开。
 - 玩家开着代理 TUN 或全局模式时,语音会先绕到代理节点再回中继,延迟大增,UDP 也可能不通。请让玩家把中继服务器 IP 设为直连。
+- **面板热配置优先**:中继地址、共享密钥与强制中继开关都可以在「站长管理 → 网络与发信 → TURN 中继」里填写并立即生效,不用改 `.env`、不用重启;面板里保存的优先于 `TURN_URLS` / `TURN_SECRET` / `ICE_RELAY_ONLY`,点「恢复环境变量」即回落到 `.env`。
+- 主服同机的中继:一行开服时回答「是」即可,或之后用 `sudo rallyvox` 菜单 7 开关本机 coturn。
+
+**独立中继节点(`install-turn.sh`)**
+
+主服在海外或高配机、另拿一台香港 / 日本 / 新加坡 / 国内中转机专跑中继时,在中继机上用 root 执行:
+
+```sh
+curl -fsSL https://rallyvox.app/install-turn.sh | sudo sh
+```
+
+脚本(`deploy/install-turn.sh`,与 `site/install-turn.sh` 逐字节一致)会自动探测公网与内网 IPv4(云厂商 NAT 下写好 `external-ip=公网/内网` 与 `allowed-peer-ip`)、生成 48 位随机共享密钥、写出与 `deploy/turnserver.conf` 同一安全基线的配置(`use-auth-secret`、3478、中继端口 49160–50160、禁止访问内网防跳板、单用户 12 / 总计 600 配额);优先用 Docker 启动 `coturn/coturn:4.6`(目录 `/opt/rallyvox-turn`),没有 Docker 或拉不动 Docker Hub 时改用系统包(`apt` / `dnf` 安装 `coturn` + systemd);检测 `ufw` / `firewalld` 并询问是否放行。跑完打印两行——`TURN 地址:turn:<公网IP>:3478` 与 `共享密钥`——直接贴进主服「站长管理 → 网络与发信 → TURN 中继」保存即可,无需重启。云安全组须放行 UDP/TCP 3478 与 UDP 49160–50160。可用 `RV_TURN_IP`、`RV_TURN_LOCAL_IP`、`RV_TURN_REALM`、`RV_TURN_SECRET`、`RV_TURN_METHOD=docker|native`、`RV_YES=1` 无人值守。
 
 **镜像标签**
 
@@ -70,17 +115,20 @@ HUB_DOMAIN=example.com
 
 **站长管理与社区创建**
 
-站长是用会长恢复码 `OWNER_CODE` 注册的账号(从 `v0.2.x` 升级时原会长自动成为站长)。社区栏底部「+」上方的盾牌按钮打开「站长管理」,只有站长看得到:
+站长(`superAdmin`)是首次开服向导里创建的账号(或用会长恢复码 `OWNER_CODE` 注册的账号;从 `v0.2.x` 升级时原会长自动成为站长)。站长与社区的频道所有者是两回事:站长可以不加入任何社区,也可以只当普通成员。社区栏底部「+」上方的盾牌按钮打开「站长管理」,只有站长看得到;一个社区都没加入时,零社区页也有「打开站长管理」按钮:
 
-- 全服概览:社区数、注册账号、当前在线、语音中;
-- 全服策略:默认社区(未登录访客看到的社区,也是会长恢复码注册与 `INVITE_CODE` 所属的社区)、是否允许普通用户创建社区、每人最多创建几个(1–20,默认 3)、注册是否须验证邮箱;
+- 概览与运维:社区数、注册账号、当前在线、语音中;音频转发运行状态与「测试语音 UDP 连通性」;立即备份 / 下载快照;最近运行异常;
+- 网络与发信:SMTP 发信与 TURN 中继热配置(见下);
+- 全服策略:站点名称(裸域名访问时登录页显示的名称)、是否允许普通用户创建社区、每人最多创建几个(1–20,默认 3)、注册是否须验证邮箱;
 - 全部社区:列出本服所有社区(含站长没加入的),可前往或解散。
+
+忘记站长密码时,在登录页「频道所有者找回密码」用 `OWNER_CODE` 重设:优先重置站长账号,老库里没有站长时才回落默认社区的频道所有者。
 
 默认只有站长能建社区,由站长在面板里开关;`.env` 里设 `ALLOW_USER_CREATE_GUILD=1` 则强制允许(面板里该项显示为已开启且不能关)。
 
 **注册邮箱验证(SMTP,可选)**
 
-不配 `SMTP_HOST` 时发信与邮箱验证整体关闭,注册流程不变。要启用,先在 `.env` 配好发信(服务器能连出到邮件服务器的 SMTP 端口即可,无需额外组件):
+最省事的做法是在首次开服向导第 4 步,或之后在「站长管理 → 网络与发信」里填写发信配置:保存立即生效,不用改 `.env`、不用重启;**面板里保存的配置优先于下面的环境变量**,点「恢复环境变量」即回落到 `.env`。两处都没配时发信与邮箱验证整体关闭,注册流程不变。也可以在 `.env` 配好发信(服务器能连出到邮件服务器的 SMTP 端口即可,无需额外组件):
 
 ```ini
 SMTP_HOST=smtp.example.com
@@ -92,7 +140,7 @@ SMTP_FROM=noreply@example.com
 
 - `SMTP_SECURE`:`1` 直连 TLS、`starttls` 明文连上后升级 TLS、`0` 明文(仅限内网 relay);省略时按端口,465 → `1`、587 → `starttls`、其余 → `0`。证书按系统根证书严格校验。
 - `SMTP_USER` 与 `SMTP_PASS` 都填才认证,都留空则不认证;`SMTP_FROM` 留空时用 `SMTP_USER`,两者都空视为未配置。
-- 重启后在「站长管理 → 全服概览与配置」查看发信状态,先发一封测试邮件确认,再勾选「注册须验证邮箱」并保存。也可以在 `.env` 设 `SMTP_REQUIRE_VERIFY=1` 强制开启(同样要先配好 SMTP,没配时不生效,免得锁死注册)。
+- 在「站长管理 → 网络与发信」查看发信状态并先发一封测试邮件确认,再到「全服策略」勾选「开启邮箱验证」并保存。也可以在 `.env` 设 `SMTP_REQUIRE_VERIFY=1` 强制开启(同样要先配好 SMTP,没配时不生效,免得锁死注册)。
 - 开启后,凭邀请注册的新账号须填邮箱和发到该邮箱的 6 位验证码:10 分钟有效,错 5 次作废;必须先填有效邀请码才会发信,同一邮箱 60 秒内不重发,同一 IP 每小时最多 10 次。一个邮箱只能注册一个账号。会长恢复码注册不需要验证,EVE 登录建号不受影响。
 - 邮箱只有本人能在「个人设置 → 账号与安全」里看到,不出现在成员列表中。验证码只存在内存里,重启服务后需重新获取。
 - 云服务器常封禁 25 端口出站,建议用邮件服务商的 465 或 587 端口。
@@ -268,6 +316,7 @@ net.core.rmem_default=2097152
   docker compose exec echo-guild node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
   ```
 
+- **Docker 一键备份与恢复**:`sudo rallyvox` 菜单 4 在线热备并拷到宿主机 `<安装目录>/backups/`,菜单 5 选快照一键恢复(自动停服、另存当前库、删掉旧的 `-wal` / `-shm` 后再启动),等同于下面的手动步骤。
 - **发版备份**:自动更新脚本每次部署前先做一次在线备份,存到 `/var/backups/echo-guild/guild-<时间>.db`,保留 5 份。
 - **异地存放**:备份默认和数据库在同一块盘上,请用 rsync / scp / 对象存储定期拷走。
 - 不要在服务运行时直接复制 `guild.db`:最近的写入还在 `guild.db-wal` 里,单独复制主文件得到的可能是旧数据甚至损坏的库。

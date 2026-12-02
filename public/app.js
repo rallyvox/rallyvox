@@ -1,8 +1,8 @@
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
-import { termPresets } from './i18n/html.js';
-import { Voice, voiceDebug } from './voice.js';
+import { setupTerms, termPresets } from './i18n/html.js';
+import { Voice, probeVoice, voiceDebug } from './voice.js';
 import { avatarInitial, avatarStyle, gameName, overlayHtml, setHtml } from './overlay-view.js';
 import { initDialogs } from './app/dialogs.js';
 import { initComposer } from './app/composer.js';
@@ -539,8 +539,9 @@ function render() {
   // 桌面布局下状态只显示成一个小圆点(见 styles.css 的 .has-card),文字放进悬停提示
   setTip($('#status'), statusText);
   $('#status').classList.toggle('online', Boolean(self && connected));
-  // 未登录时显示登录窗口;已登录但一个社区都没加入时显示零社区引导页(不弹登录窗)
-  $('#auth').toggleAttribute('hidden', Boolean(self || state.account));
+  // 未登录时显示登录窗口(全新空库时换成首次开服向导);已登录但一个社区都没加入时显示零社区引导页(不弹登录窗)
+  $('#auth').toggleAttribute('hidden', Boolean(self || state.account || setupOpen()));
+  renderSetup();
   renderRegisterEmail();
   renderResetEntry();
   renderBindEmail();
@@ -1725,6 +1726,222 @@ bindForm('#account-form', async values => {
   bindCode.reset();
   notify(tr('app.account.saved'));
 });
+
+// ===== 语音 UDP 连通性自测(开服向导第 1 步与站长面板共用):payload 随 Offer 一起提交,ports 为排障提示里的端口段 =====
+async function runVoiceProbe(button, out, path, payload, ports) {
+  button.disabled = true;
+  out.hidden = false;
+  out.className = 'setup-probe';
+  setText(out, tr('app.probe.testing'));
+  try {
+    const result = await probeVoice(sdp => api(path, { ...payload, sdp }));
+    if (result.mode === 'mesh') setText(out, tr('app.probe.mesh'));
+    else {
+      out.classList.add(result.ok ? 'ok' : 'fail');
+      setText(out, result.ok ? tr('app.probe.ok', { path: tr(result.relay ? 'app.probe.relay' : 'app.probe.direct'), ms: result.ms }) : tr('app.probe.fail', { ports }));
+    }
+  } catch (error) {
+    out.classList.add('fail');
+    setText(out, error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+const portRange = sfu => (sfu?.port ? `${sfu.port}–${sfu.port + Math.max(1, sfu.workers) - 1}` : '3479–3486');
+
+// ===== 首次开服向导:全新空库且未登录时代替登录窗口。?setup=<密钥> 进来时读进内存并立即从地址栏抹掉 =====
+let setupKey = new URLSearchParams(location.search).get('setup') || '';
+if (setupKey) history.replaceState(null, '', location.pathname);
+let setupStep = 1;
+let setupReached = 1;
+let setupStatus = null;
+// 完成页:提交成功后保留到点「进入」为止(此时已登录,界面在下面渲染好)
+let setupResult = null;
+const setupForm = $('#setup-form');
+const setupOpen = () => Boolean(setupResult || (state.needsSetup && !state.account));
+function renderSetup() {
+  const open = setupOpen();
+  if (open && $('#setup').hidden) startSetup();
+  $('#setup').hidden = !open;
+}
+function startSetup() {
+  $('#setup-key-ok').hidden = !setupKey;
+  $('#setup-key-field').hidden = Boolean(setupKey);
+  renderAccents($('#setup-accent'), '#0284c7', 'setup-accent-custom');
+  // 默认选中最后一项(与默认称呼一致)
+  renderSetupTerms(setupTerms.at(-1)[0]);
+  renderSetupPreview();
+  showSetupStep(1);
+  api('/api/setup/status').then(status => {
+    setupStatus = status;
+    renderSetupChecks();
+  }).catch(error => notify(error.message));
+}
+function showSetupStep(step) {
+  setupStep = step;
+  setupReached = Math.max(setupReached, step);
+  for (const panel of setupForm.querySelectorAll('[data-setup-panel]')) panel.hidden = Number(panel.dataset.setupPanel) !== step;
+  for (const button of $('#setup-steps').querySelectorAll('[data-setup-go]')) {
+    const index = Number(button.dataset.setupGo);
+    button.disabled = Boolean(setupResult) || index > setupReached;
+    button.toggleAttribute('aria-current', !setupResult && index === step);
+    button.classList.toggle('done', Boolean(setupResult) || index < setupReached);
+  }
+}
+$('#setup-steps').onclick = event => {
+  const step = Number(event.target.closest('[data-setup-go]')?.dataset.setupGo);
+  if (step) showSetupStep(step);
+};
+// 第 1 步:3 行体检(HTTPS / 语音转发 / 数据与备份),语音转发行内置连通性自测
+function renderSetupChecks() {
+  const { https, sfu, backup } = setupStatus;
+  const row = (title, value, warn, extra = '') => `<div class="setup-check${warn ? ' warn' : ''}"><span class="setup-dot" aria-hidden="true"></span><div><strong>${esc(tr(title))}</strong><small>${esc(value)}</small>${extra}</div></div>`;
+  const sfuText = !sfu.enabled ? tr('app.setup.mesh') : sfu.running ? tr('app.setup.sfuRunning', { workers: sfu.workers, ports: portRange(sfu) }) : tr('app.setup.sfuDown');
+  const probe = `${sfu.localOnly ? `<small class="admin-warn">${esc(tr('app.admin.sfu.localOnly'))}</small>` : ''}<button class="button" type="button" id="setup-probe">${tr('ui.setupProbe')}</button><small class="setup-probe" id="setup-probe-result" hidden></small>`;
+  setHtml($('#setup-checks'), row('app.setup.httpsTitle', tr(https ? 'app.setup.httpsOk' : 'app.setup.httpsOff'), !https)
+    + row('app.setup.sfuTitle', sfuText, sfu.localOnly || (sfu.enabled && !sfu.running), probe)
+    + row('app.setup.dataTitle', backup.enabled ? tr('app.setup.backupOn', { hours: backup.intervalHours, keep: backup.keep }) : tr('app.setup.backupOff'), !backup.enabled));
+}
+const setupToken = () => setupKey || setupForm.elements.token.value.trim();
+$('#setup-checks').onclick = event => {
+  const button = event.target.closest('#setup-probe');
+  if (!button) return;
+  if (!setupToken()) return notify(tr('app.setup.needKey'));
+  runVoiceProbe(button, $('#setup-probe-result'), '/api/setup/probe', { token: setupToken() }, portRange(setupStatus.sfu));
+};
+// 第 3 步:称呼快捷芯片(选中即同步中英文称呼)、主题色、实时品牌预览
+let setupTerm = setupTerms.at(-1);
+function renderSetupTerms(value) {
+  setupTerm = setupTerms.find(([term]) => term === value);
+  const box = $('#setup-terms');
+  box.querySelectorAll('.chip').forEach(chip => chip.remove());
+  box.insertAdjacentHTML('beforeend', setupTerms.map(([term, termEn]) => `<button class="chip${term === value ? ' primary' : ''}" type="button" data-setup-term="${esc(term)}" aria-pressed="${term === value}">${esc(lang === 'en' ? termEn : term)}</button>`).join(''));
+}
+$('#setup-terms').onclick = event => {
+  const term = event.target.closest('[data-setup-term]')?.dataset.setupTerm;
+  if (!term) return;
+  renderSetupTerms(term);
+  renderSetupPreview();
+};
+const setupAccent = () => setupForm.querySelector('#setup-accent [name=accent]:checked')?.value || $('#setup-accent-custom').value;
+function renderSetupPreview() {
+  const name = setupForm.elements.guildName.value.trim() || setupStatus?.defaultGuildName || tr('guild.defaultName');
+  const preview = $('#setup-preview');
+  preview.querySelector('.admin-face').style.setProperty('--gc', setupAccent());
+  setText(preview.querySelector('.admin-face'), [...name][0]);
+  setText(preview.querySelector('strong'), name);
+  setText(preview.querySelector('small'), termFor(lang, { term: setupTerm[0], termEn: setupTerm[1] }));
+}
+$('#setup-accent').addEventListener('input', renderSetupPreview);
+setupForm.addEventListener('input', event => {
+  const { name } = event.target;
+  if (name === 'guildName') renderSetupPreview();
+  if (name === 'mode') {
+    $('#setup-guild').hidden = event.target.value !== 'guild';
+    $('#setup-solo').hidden = event.target.value === 'guild';
+  }
+  if (name === 'smtpOn') $('#setup-smtp').hidden = !event.target.checked;
+  if (name === 'password' || name === 'confirm') renderSetupPassword();
+});
+// 第 2 步:密码强度与两次一致性实时提示(只作提示,规则以服务端为准)
+function renderSetupPassword() {
+  const { password, confirm } = setupForm.elements;
+  const value = password.value;
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(pattern => pattern.test(value)).length;
+  const level = value.length < 8 ? 'Short' : kinds >= 3 && value.length >= 12 ? 'Strong' : kinds >= 2 ? 'Fair' : 'Weak';
+  setText($('#setup-strength'), value ? tr(`app.setup.strength${level}`) : '');
+  $('#setup-strength').className = `setup-hint ${level === 'Strong' ? 'ok' : level === 'Fair' ? '' : 'fail'}`;
+  const same = confirm.value && confirm.value === value;
+  setText($('#setup-match'), confirm.value ? tr(same ? 'app.setup.match' : 'app.account.passwordMismatch') : '');
+  $('#setup-match').className = `setup-hint ${same ? 'ok' : 'fail'}`;
+}
+// 下一步:只校验当前这一步的输入
+const validFields = names => names.every(name => setupForm.elements[name].reportValidity());
+function checkSetupStep() {
+  const { password, confirm } = setupForm.elements;
+  if (setupStep === 1 && !setupToken()) {
+    notify(tr('app.setup.needKey'));
+    setupForm.elements.token.focus();
+    return false;
+  }
+  if (setupStep === 2) {
+    if (!validFields(['username', 'name', 'password', 'confirm', 'email'])) return false;
+    if (password.value !== confirm.value) {
+      notify(tr('app.account.passwordMismatch'));
+      confirm.focus();
+      return false;
+    }
+  }
+  return true;
+}
+setupForm.addEventListener('click', event => {
+  if (event.target.closest('[data-setup-back]')) showSetupStep(setupStep - 1);
+  if (event.target.closest('[data-setup-next]') && checkSetupStep()) showSetupStep(setupStep + 1);
+});
+// 发信预设:与站长面板一致,只填主机、端口与加密方式
+$('#setup-smtp-presets').onclick = event => {
+  const host = event.target.closest('[data-smtp-preset]')?.dataset.smtpPreset;
+  if (!host) return;
+  const mail = setupForm.elements;
+  mail.host.value = host;
+  mail.port.value = 465;
+  mail.secure.value = '1';
+  mail.user.focus();
+  notify(tr('app.admin.presetFilled', { host }));
+};
+// 提交:「跳过发信」不带 SMTP;「保存并完成」在勾选了发信时一并提交 SMTP
+setupForm.onsubmit = async event => {
+  event.preventDefault();
+  const f = setupForm.elements;
+  const smtp = event.submitter.value === 'save' && f.smtpOn.checked;
+  f.host.required = smtp;
+  if (smtp && !validFields(['host', 'port', 'from'])) return;
+  const createGuild = f.mode.value === 'guild';
+  const payload = { token: setupToken(), username: f.username.value, name: f.name.value, password: f.password.value, email: f.email.value, siteName: f.siteName.value, createGuild,
+    ...(createGuild ? { guildName: f.guildName.value, term: setupTerm[0], termEn: setupTerm[1], accent: setupAccent(), publicJoin: f.publicJoin.checked } : { allowUserCreateGuild: f.allowUserCreateGuild.checked }),
+    ...(smtp && { smtp: { host: f.host.value, port: Number(f.port.value), secure: f.secure.value, user: f.user.value, pass: f.pass.value, from: f.from.value } }) };
+  for (const button of setupForm.querySelectorAll('[type=submit]')) button.disabled = true;
+  try {
+    const result = await api('/api/setup', payload);
+    setupResult = result;
+    setupKey = '';
+    setupForm.reset();
+    showSetupDone();
+    accept(result.state);
+    if (result.state.member) connectEvents();
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    for (const button of setupForm.querySelectorAll('[type=submit]')) button.disabled = false;
+  }
+};
+// 完成页:建了社区给 7 天邀请链接与频道号,纯站长给「打开站长管理」
+function showSetupDone() {
+  const { inviteCode, guildNumber } = setupResult;
+  setupForm.hidden = true;
+  $('#setup-done').hidden = false;
+  $('#setup-done-guild').hidden = !inviteCode;
+  $('#setup-done-solo').hidden = Boolean(inviteCode);
+  if (inviteCode) {
+    $('#setup-invite').value = `${location.origin}${location.pathname}#invite=${encodeURIComponent(inviteCode)}`;
+    $('#setup-number').value = String(guildNumber);
+  }
+  showSetupStep(4);
+}
+function closeSetup() {
+  setupResult = null;
+  render();
+}
+$('#setup-done').onclick = event => {
+  const copy = event.target.closest('[data-setup-copy]')?.dataset.setupCopy;
+  if (copy) copyText($(`#${copy}`).value, tr('app.setup.copied'));
+};
+$('#setup-enter').onclick = closeSetup;
+$('#setup-plain').onclick = closeSetup;
+$('#setup-admin').onclick = () => {
+  closeSetup();
+  openAdmin();
+};
 $('#room-heading').onclick = event => {
   if (event.target.closest('[data-share]')) return openShare();
   if (event.target.closest('[data-room-settings]')) openRoomSettings(rooms().find(item => item.id === selected));
@@ -2172,7 +2389,10 @@ function renderEmptyGuild() {
   setText($('#empty-guild-name'), who);
   setTip($('#empty-guild-name'), who);
   $('#empty-create').hidden = !state.canCreateGuild;
+  // 零社区的站长:社区栏没有图标可点,在这里直达站长管理
+  $('#empty-admin').hidden = !state.superAdmin;
 }
+$('#empty-admin').onclick = () => openAdmin();
 bindForm('#empty-join-form', values => joinGuild(values.code), false);
 $('#empty-create').onclick = () => openGuildAdd('create');
 $('#empty-logout').onclick = logout;
@@ -2651,7 +2871,7 @@ const ctx = {
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary, memberVolume, coarse,
-    guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount,
+    guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount, runVoiceProbe, portRange,
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,

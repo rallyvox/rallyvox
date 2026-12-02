@@ -1,8 +1,9 @@
 // 音频转发服务:Rust 子进程的生命周期与语音槽位路由
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank } from '../public/model.js';
-import { guildData, origin, presence, recordError, roomView, sfuBin, sfuSlots, tell } from './core.mjs';
+import { guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, roomView, sfuBin, sfuSlots, tell } from './core.mjs';
 
 // 成员 id → 收听槽位 [说话者 id | null, ...]
 export const voiceSlots = new Map();
@@ -100,6 +101,21 @@ export function dropVoice(memberId) {
   voiceSlots.delete(memberId);
   voiceRouteKeys.delete(memberId);
   sfuSend({ op: 'drop', peer: memberId });
+}
+
+// 语音 UDP 连通性自测(开服向导与站长面板共用):用一次性的探针 id 换转发服务的 Answer,不进任何房间、不参与路由;
+// 12 秒后无论连没连上都释放这个连接。key 为限流键(向导按 IP、站长按账号),每分钟 6 次
+const probeAttempts = registerLimiter(new Map(), 60_000);
+export async function voiceProbe(res, input, key) {
+  limitMember(probeAttempts, key, 60_000, 6, 'err.attempts');
+  if (!sfuBin) return reply(res, 200, { mode: 'mesh' });
+  if (typeof input.sdp !== 'string' || !input.sdp.startsWith('v=0')) reject(400, 'err.signal');
+  const id = `probe:${randomUUID()}`;
+  const pending = sfuOffer(id, input.sdp);
+  setTimeout(() => dropVoice(id), 12_000).unref();
+  const answer = await pending;
+  if (answer?.op !== 'answer') reject(503, 'err.voiceServer');
+  return reply(res, 200, { mode: 'sfu', answer: answer.sdp, iceServers: iceFor(id), iceRelayOnly: iceRelayOnly(), localOnly: sfuLocalOnly });
 }
 
 // 槽位粘滞的到期回收:只留一个定时器,对准最早到期的那位,向上取整到整秒(同一秒内到期的合并成一次);

@@ -6,9 +6,9 @@ import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
 import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
-import { findInvite, newMembership, useInvite, validEmail } from './auth.mjs';
+import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { backupStatus, banned, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
-import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceRouteKeys, voiceSlots } from './sfu.mjs';
+import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 
 const signalAttempts = registerLimiter(new Map(), 10_000);
@@ -548,18 +548,8 @@ export const routes = {
       system.smtp = null;
       if (system.requireEmailVerify === true && !smtpInfo(null).configured) system.requireEmailVerify = false;
     } else {
-      const host = text(input.host, 120);
-      if (!/^[A-Za-z0-9.:-]+$/.test(host)) reject(400, 'err.smtpHost');
-      const port = input.port ?? 465;
-      if (!Number.isInteger(port) || port < 1 || port > 65535) reject(400, 'err.params');
-      if (!['1', 'starttls', '0'].includes(input.secure)) reject(400, 'err.params');
-      const smtpUser = text(input.user, 120);
-      if (/[\r\n]/.test(smtpUser) || (input.pass !== undefined && typeof input.pass !== 'string')) reject(400, 'err.params');
       // 密码留空不改(改端口、发件人时不用重填);clearPass 显式清空
-      const pass = input.clearPass === true ? '' : input.pass || data.system.smtp?.pass || '';
-      if (pass.length > 256 || /[\r\n]/.test(pass)) reject(400, 'err.params');
-      const from = validEmail(text(input.from, 120) || smtpUser);
-      system.smtp = { host, port, secure: input.secure, user: smtpUser, pass, from };
+      system.smtp = smtpConfig(input, data.system.smtp);
     }
     persist({ ...data, system });
     // 发信可用与否会改变 emailVerify
@@ -600,6 +590,11 @@ export const routes = {
       reject(500, 'err.backupFailed');
     }
     return reply(res, 200, { ok: true, file: basename(result.file), size: result.size, at: result.at, backup: { ...backupStatus } });
+  },
+  // 语音 UDP 连通性自测(与开服向导共用同一个探针)
+  '/api/admin/voice-probe': ({ res, input, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    return voiceProbe(res, input, `admin:${user.id}`);
   },
   '/api/admin/smtp-test': async ({ res, input, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');

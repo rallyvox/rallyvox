@@ -8,7 +8,7 @@ Choose either **Docker** (Section 1, recommended) or **Linux Bare-Metal** (Secti
 
 ### One-Line Installer (Recommended)
 
-On a Linux server with Docker and Docker Compose v2 (your domain already points to this server and ports 80 / 443 are free), run as `root`:
+On a Linux server with Docker and Docker Compose v2, run as `root`:
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
@@ -17,15 +17,48 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 The script (`deploy/install.sh`, byte-identical to `site/install.sh`) will:
 
 1. Check Docker and Docker Compose v2; if Docker is missing, offer to install it via the official `get.docker.com` script.
-2. Prompt for your domain, community name, and whether to enable the audio relay (auto-detecting public IPv4 when enabled, editable).
-3. Generate a 48-hex-character owner recovery code and write `compose.yaml` (server + Caddy automatic HTTPS), `.env` (`0600`), and `Caddyfile` into `/opt/echo-guild`.
-4. Write `/etc/sysctl.d/90-echo-guild.conf` to increase UDP socket buffers when SFU is enabled (see Section 3).
-5. Pull the image, start the stack, wait until healthy, and print the access URL and owner recovery code.
+2. Ask how people reach the server: **1) automatic HTTPS** (Caddy takes ports 80 / 443 and gets a certificate; default) or **2) local port `127.0.0.1:7419` only** (you already run Nginx or a hosting panel, use a non-standard port such as `:8443`, or sit behind Cloudflare; the address may include a port, e.g. `voice.example.com:8443`).
+3. Ask for the domain, whether to enable the audio relay SFU (recommended for more than 10 users), and whether to also run a TURN relay on this server (off by default), detecting the public IPv4 when needed (editable). Community name, accent color and email are no longer asked in the terminal; they moved to the web setup wizard.
+4. Check for port conflicts (the local port in both modes, TCP 80 / 443 for Caddy, 3478 with TURN) and stop with the owning process if one is taken; when an active `ufw` / `firewalld` does not allow the needed ports, offer to open them (unattended runs only print a reminder and never change the firewall).
+5. Generate a 48-hex-character recovery code `OWNER_CODE` and write `compose.yaml`, `.env` (`0600`), `Caddyfile` (Caddy mode) and `turnserver.conf` (with TURN, including the anti-pivot private-range deny list) into `/opt/rallyvox`, recording the directory in `/etc/rallyvox.dir`.
+6. Write `/etc/sysctl.d/90-echo-guild.conf` to increase UDP socket buffers when SFU is enabled (see Section 3).
+7. Pull the image, start the stack, install the host command `/usr/local/bin/rallyvox`, and print a **one-time web setup link** `https://<domain>/?setup=<key>`.
 
-- If `.env` already exists in the target directory, the script refuses to overwrite it. Back up and move it aside before reinstalling.
-- Unattended / CI environment variables: `RV_DOMAIN`, `RV_NAME`, `RV_SFU` (`y` / `n`), `RV_PUBLIC_IP`, `RV_YES=1`; `RV_DIR` overrides the install directory; `RV_IMAGE` overrides the image (official release tags only: `:stable` or semantic versions like `:0.1.0`).
-- If ports 80 / 443 are unavailable on your host, use Manual Deployment below with your own nginx reverse proxy.
-- The installer does not configure a TURN relay; see the TURN section below if needed.
+- If `.env` already exists in the install directory (or in the legacy default `/opt/echo-guild`), the script refuses to overwrite it; use `sudo rallyvox` to manage the existing install.
+- Unattended / CI environment variables: `RV_PROXY` (`caddy` / `none`), `RV_PORT`, `RV_DOMAIN`, `RV_NAME` (optional), `RV_SFU` (`y` / `n`), `RV_PUBLIC_IP`, `RV_TURN` (`y` / `n`), `RV_FIREWALL` (`y` / `n`), `RV_YES=1`; `RV_DIR` overrides the install directory; `RV_IMAGE` overrides the image (official release tags only: `:stable` or semantic versions like `:0.1.0`); `RV_CLI_URL` overrides where the host command is downloaded from.
+- In local-port mode the script ends with the key reverse-proxy settings: proxy to `http://127.0.0.1:<port>`, forward `X-Real-IP`, and disable buffering with `proxy_buffering off` (required for live updates); see `deploy/nginx.conf` for a full template.
+- Open the same ports in your cloud security group: TCP 80 / 443 (Caddy mode), UDP 3479–3486 (audio relay), UDP/TCP 3478 and UDP 49160–50160 (local TURN).
+
+### First-Time Web Setup Wizard
+
+Open the link printed at the end of the install (the key is derived from `OWNER_CODE` and never contains the code itself; it is wiped from the address bar as soon as the page loads) and finish in 4 steps:
+
+1. **Health check**: HTTPS, audio relay (or mesh mode), SQLite and automatic backups. **Test voice UDP connectivity** checks from your browser whether your cloud security group lets the relay ports through, without asking for microphone access.
+2. **Admin account**: username, display name, password, optional email.
+3. **Site & community**: an optional site name; then either **Also create my first community** (name, what members call the group, accent color, whether people on this server can find and join it via public search) or **No community yet, admin only** (optionally letting regular users create communities).
+4. **Email & finish**: optionally set up SMTP (one-click presets such as Gmail, Zoho Mail and Resend), or skip it.
+
+You are signed in afterwards and the setup endpoint is closed for good. With a community you get a 7-day member invite link and the 8-digit channel ID; without one, open the server admin panel directly. If you open the bare domain instead of the link, paste the printed key or `OWNER_CODE` from `.env` in step 1. Only a brand-new database (no account with a password yet) shows the wizard; upgraded servers are unaffected, and registering the owner with `OWNER_CODE` on the **Register** tab still works.
+
+### Host Management Menu (`sudo rallyvox`)
+
+The installer puts `/usr/local/bin/rallyvox` in place; on older servers install it with `curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`. It finds the install directory (the first of `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → `/opt/echo-guild` and other legacy default directories that has both `compose.yaml` and `.env`, so older servers need no migration) and opens a numbered menu when run without arguments:
+
+| # | Action |
+| --- | --- |
+| 1 | Status and voice health check: image, containers, local health probe, relay / TURN port listeners, local firewall, recent backups |
+| 2 | Live logs (Ctrl+C returns to the menu) |
+| 3 | Upgrade to the latest release: hot backup `pre-upgrade-<time>.db`, pull, recreate, wait until ready |
+| 4 | Back up now without downtime: export inside the container to `/app/data/backups`, then copy to `<install dir>/backups/` on the host |
+| 5 | Restore from a backup: lists host and volume snapshots; stops the server and saves the current database as `before-restore-<time>.db` first |
+| 6 | Change the domain / switch between Caddy HTTPS and local port only / update the relay public IP |
+| 7 | TURN relay: toggle a local coturn, show its address and secret, print the standalone relay installer |
+| 8 | Show (masked by default) or reset the recovery code `OWNER_CODE` |
+| 9 | Restart |
+| 10 | Remove unused old images of this product only (never a global `docker system prune`) |
+| 11 | Uninstall: containers, config and the command only (data volume and backups kept), or wipe everything after typing `YES` |
+
+Subcommands work too: `rallyvox status`, `logs`, `update`, `backup`, `restore`, `domain`, `turn`, `code`, `restart`, `clean`, `uninstall`. Before rewriting `compose.yaml` it keeps a copy as `compose.yaml.bak-<time>`.
 
 ### Manual Deployment
 
@@ -55,6 +88,18 @@ Cross-region and strict-NAT voice connectivity depends on WebRTC reachability. D
 - Set `TURN_URLS`, `TURN_SECRET`, `TURN_REALM`, and (on NAT cloud VMs) `TURN_EXTERNAL_IP=<public-ip>/<private-ip>` in `.env`. The server mints 24-hour ephemeral credentials per user.
 - Set `ICE_RELAY_ONLY=1` only if you want to force all traffic through TURN (not recommended on low-bandwidth VMs; leave `0` so TURN acts as a fallback).
 - Players running full-tunnel VPN / TUN proxies should bypass the voice / TURN server IP to avoid extra latency or dropped UDP.
+- **The admin panel takes precedence**: relay URLs, the shared secret and the relay-only switch can be set under **Server admin → Network & email → TURN relay** and apply immediately, without editing `.env` or restarting. Values saved in the panel override `TURN_URLS` / `TURN_SECRET` / `ICE_RELAY_ONLY`; **Use environment** falls back to `.env`.
+- For a relay on the same server, answer yes in the one-line installer, or toggle the local coturn later with `sudo rallyvox` (menu 7).
+
+### Standalone Relay Server (`install-turn.sh`)
+
+When the main server runs elsewhere and a separate machine (e.g. in Hong Kong, Japan or Singapore) should only relay, run as `root` on that machine:
+
+```sh
+curl -fsSL https://rallyvox.app/install-turn.sh | sudo sh
+```
+
+The script (`deploy/install-turn.sh`, byte-identical to `site/install-turn.sh`) detects the public and private IPv4 (writing `external-ip=<public>/<private>` and `allowed-peer-ip` behind cloud NAT), generates a 48-character random shared secret and writes a config with the same security baseline as `deploy/turnserver.conf` (`use-auth-secret`, port 3478, relay ports 49160–50160, private ranges denied to prevent pivoting, per-user 12 / total 600 quotas). It prefers Docker (`coturn/coturn:4.6` in `/opt/rallyvox-turn`) and falls back to the system package (`apt` / `dnf` install of `coturn` plus systemd) when Docker is missing or Docker Hub is unreachable, then offers to open `ufw` / `firewalld`. It ends with two lines — the TURN URL `turn:<public-ip>:3478` and the shared secret — to paste into **Server admin → Network & email → TURN relay** on the main server; no restart needed. Your cloud security group must allow UDP/TCP 3478 and UDP 49160–50160. Unattended variables: `RV_TURN_IP`, `RV_TURN_LOCAL_IP`, `RV_TURN_REALM`, `RV_TURN_SECRET`, `RV_TURN_METHOD=docker|native`, `RV_YES=1`.
 
 ### Image Tags
 
@@ -74,17 +119,20 @@ HUB_DOMAIN=example.com
 
 ### Server Admin & Community Creation
 
-The server administrator is the account registered with the owner recovery code `OWNER_CODE` (when upgrading from `v0.2.x`, the existing owner becomes the server administrator automatically). The shield button above "+" in the community rail opens **Server admin**, visible to the server administrator only:
+The server administrator (`superAdmin`) is the account created in the first-time setup wizard (or registered with the recovery code `OWNER_CODE`; when upgrading from `v0.2.x`, the existing owner becomes the server administrator automatically). Being the server administrator is separate from owning a community: the administrator may join no community at all, or join one as a regular member. The shield button above "+" in the community rail opens **Server admin**, visible to the server administrator only; with no community joined, the empty-community page also offers **Open server admin**:
 
-- Overview: communities, accounts, online, in voice.
-- Server policy: default community (shown to signed-out visitors; also the community that `OWNER_CODE` sign-up and `INVITE_CODE` belong to), whether regular users may create communities, the per-user limit (1–20, default 3), and whether sign-up requires email verification.
+- Overview & operations: communities, accounts, online, in voice; audio relay status and **Test voice UDP connectivity**; back up now / download snapshot; recent runtime errors.
+- Network & email: hot configuration of SMTP and the TURN relay (see below).
+- Server policy: site name (shown on the sign-in page of the bare domain), whether regular users may create communities, the per-user limit (1–20, default 3), and whether sign-up requires email verification.
 - All communities: every community on the server, including ones the administrator has not joined, with open / delete actions.
+
+If you forget the administrator password, use `OWNER_CODE` under **Recover owner account** on the sign-in page: it resets the server administrator first, and only falls back to the default community's owner on old databases without one.
 
 By default only the server administrator can create communities and toggles this in the panel. Setting `ALLOW_USER_CREATE_GUILD=1` in `.env` forces it on (the panel shows it as on and locked).
 
 ### Sign-up Email Verification (SMTP, Optional)
 
-Without `SMTP_HOST`, outgoing mail and email verification are off and sign-up is unchanged. To enable it, configure outgoing mail in `.env` (the server only needs outbound access to your mail provider's SMTP port; no extra components):
+The easiest way is step 4 of the setup wizard, or later **Server admin → Network & email**: saving applies immediately, without editing `.env` or restarting. **Settings saved in the panel take precedence over the environment variables below**; **Use environment** falls back to `.env`. With neither configured, outgoing mail and email verification are off and sign-up is unchanged. You can also configure outgoing mail in `.env` (the server only needs outbound access to your mail provider's SMTP port; no extra components):
 
 ```ini
 SMTP_HOST=smtp.example.com
@@ -96,7 +144,7 @@ SMTP_FROM=noreply@example.com
 
 - `SMTP_SECURE`: `1` for implicit TLS, `starttls` to upgrade a plain connection, `0` for plain text (internal relays only). When omitted it follows the port: 465 → `1`, 587 → `starttls`, anything else → `0`. Certificates are verified strictly against the system roots.
 - Authentication runs only when both `SMTP_USER` and `SMTP_PASS` are set; leave both empty to skip it. `SMTP_FROM` defaults to `SMTP_USER`; with neither set, SMTP counts as not configured.
-- After restarting, check the mail status under **Server admin → Overview & policy**, send a test email, then tick **Require email verification to sign up** and save. Alternatively set `SMTP_REQUIRE_VERIFY=1` in `.env` to force it on (it also requires a working SMTP setup and has no effect without one, so sign-up cannot be locked by mistake).
+- Check the mail status under **Server admin → Network & email** and send a test email, then tick the email verification option under **Server policy** and save. Alternatively set `SMTP_REQUIRE_VERIFY=1` in `.env` to force it on (it also requires a working SMTP setup and has no effect without one, so sign-up cannot be locked by mistake).
 - Once on, new accounts that sign up with an invite must enter an email address and the 6-digit code sent to it: valid for 10 minutes, void after 5 wrong tries. A code is only sent after a valid invite code is entered; one email gets at most one code per 60 seconds, and one IP at most 10 per hour. Each email can register only one account. Sign-up with `OWNER_CODE` needs no verification, and EVE sign-in is unaffected.
 - The email address is visible only to its owner under **Personal settings → Account**, never in member lists. Codes live in memory only; after a restart users request a new one.
 - Many cloud providers block outbound port 25; use your mail provider's port 465 or 587.
@@ -267,6 +315,7 @@ All persistent data (accounts, channels, chat history, uploaded images) lives in
 
 - **Never copy `guild.db` directly while the server is running** — recent writes reside in `guild.db-wal` and a raw copy can yield stale or corrupted data.
 - Sync backups off-host via `rsync`, `scp`, or object storage.
+- **One-step Docker backup and restore**: `sudo rallyvox` menu 4 makes a hot backup and copies it to `<install dir>/backups/` on the host; menu 5 restores a chosen snapshot (stops the server, saves the current database, removes stale `-wal` / `-shm`, then starts again), equivalent to the manual steps below.
 
 ### Restore
 

@@ -18,6 +18,8 @@ export const ownerCode = process.env.OWNER_CODE || (local ? randomBytes(18).toSt
 if (ownerCode.length < 12 || (invite && (invite.length < 12 || invite === ownerCode))) {
   throw new Error('请设置至少 12 字符的 OWNER_CODE;如设置 INVITE_CODE,需至少 12 字符且与 OWNER_CODE 不同。');
 }
+// 首次开服的一次性初始化密钥:由 OWNER_CODE 派生(install.sh 用 sha256sum 算出同一个值),链接里不出现恢复码本身;初始化完成后随 needsSetup() 永久失效
+export const setupToken = createHash('sha256').update(`rallyvox-setup-v1:${ownerCode}`).digest('hex').slice(0, 32);
 const iceServers = JSON.parse(process.env.ICE_SERVERS || '[]');
 export const trustProxy = process.env.TRUST_PROXY === '1';
 // 强制所有语音走 TURN 中继,适合跨国或严格防火墙(站长面板可覆盖,见下方 turnConfig)
@@ -46,8 +48,8 @@ export function turnInfo() {
   const { source, urls, secret, relayOnly } = turnConfig();
   return { configured: Boolean(urls.length && secret), partial: Boolean(urls.length) !== Boolean(secret), source, urls, hasSecret: Boolean(secret), relayOnly, envRelayOnly };
 }
-const iceRelayOnly = () => turnConfig().relayOnly;
-function iceFor(id) {
+export const iceRelayOnly = () => turnConfig().relayOnly;
+export function iceFor(id) {
   const { urls, secret } = turnConfig();
   if (!urls.length || !secret) return iceServers;
   const username = `${Math.floor(Date.now() / 1000) + 86_400}:${id}`;
@@ -119,6 +121,8 @@ export function persist(next, write) {
 // 成员 = 全局账号 + 本社区的成员关系,id 仍是账号 id;reads 合并了本社区的频道已读与本人的私聊已读。
 // 切片按数据源引用缓存:数据没变,同一个社区拿到的列表与成员对象引用不变(存储层按引用比较、推送按引用缓存序列化)
 export const defaultGuildId = () => (data.guilds.some(guild => guild.id === data.system.defaultGuildId) ? data.system.defaultGuildId : data.guilds[0]?.id);
+// 全新空库(还没有任何设了密码的账号,也没有站长)才进首次开服向导;老库升级、或已用 OWNER_CODE 注册过会长的一律为 false
+export const needsSetup = () => !data.users.some(item => item.passwordHash || item.superAdmin);
 export const allowUserCreateGuild = () => process.env.ALLOW_USER_CREATE_GUILD === '1' || data.system.allowUserCreateGuild === true;
 // 当前生效的发信配置(站长面板优先,回落环境变量)与按它发信;smtp.mjs 不导入 core,由这里把面板配置传进去
 export const currentSmtpInfo = () => smtpInfo(data.system.smtp);
@@ -564,7 +568,7 @@ export function altGroups(g) {
 
 // 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
 export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
-  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName };
+  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName, needsSetup: needsSetup() };
   const user = userById(id);
   const self = publicById.get(id);
   const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };

@@ -785,6 +785,7 @@ export function initDialogs(ctx) {
     adminRun++;
     adminView = null;
     for (const id of ['#admin-stats', '#admin-sfu', '#admin-backup', '#admin-errors', '#admin-guild-list']) setHtml($(id), '');
+    $('#admin-probe-result').hidden = true;
   }
   $('#admin-dialog').addEventListener('close', clearAdmin);
   // 每次重画都核对:站长身份没了(被收回、退出登录)立即关闭
@@ -895,6 +896,8 @@ export function initDialogs(ctx) {
     adminPost(event.submitter, '/api/admin/system', { siteName: siteName.value, maxGuildsPerUser: Number(maxGuildsPerUser.value),
       ...(!allowUserCreateGuild.disabled && { allowUserCreateGuild: allowUserCreateGuild.checked }), ...(!requireEmailVerify.disabled && { requireEmailVerify: requireEmailVerify.checked }) }, 'app.admin.saved');
   };
+  // 语音 UDP 连通性自测(与开服向导共用)
+  $('#admin-probe').onclick = event => ctx.runVoiceProbe(event.currentTarget, $('#admin-probe-result'), '/api/admin/voice-probe', {}, ctx.portRange(adminView?.sfu));
   // 发信预设:只填主机、端口与加密方式,账号与授权码由站长自己填
   $('#admin-smtp-presets').onclick = event => {
     const host = event.target.closest('[data-smtp-preset]')?.dataset.smtpPreset;

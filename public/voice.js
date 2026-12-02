@@ -27,6 +27,46 @@ function tuneOpus(sdp) {
   });
 }
 
+// 语音 UDP 连通性自测(开服向导与站长面板共用):只建一个只收不发的音频段(不弹麦克风授权),连上转发服务立即关闭,不进任何频道。
+// post(sdp):把 Offer 交给服务端,返回 { mode, answer, iceServers, iceRelayOnly }。服务端开着强制中继时,按返回的中继凭据只走中继重测一次。
+// 结果:{ mode: 'mesh' } 或 { mode: 'sfu', ok, relay, ms }
+export async function probeVoice(post, config = {}) {
+  const started = performance.now();
+  const pc = new RTCPeerConnection(config);
+  try {
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    await pc.setLocalDescription(await pc.createOffer());
+    const result = await post(pc.localDescription.sdp);
+    if (result.mode !== 'sfu') return { mode: result.mode };
+    if (result.iceRelayOnly && config.iceTransportPolicy !== 'relay') {
+      pc.close();
+      return probeVoice(post, { iceServers: result.iceServers, iceTransportPolicy: 'relay' });
+    }
+    // 最多等 6 秒
+    const connected = new Promise(resolve => {
+      pc.oniceconnectionstatechange = () => {
+        if (['connected', 'completed'].includes(pc.iceConnectionState)) resolve(true);
+        if (pc.iceConnectionState === 'failed') resolve(false);
+      };
+      setTimeout(() => resolve(false), 6000);
+    });
+    await pc.setRemoteDescription({ type: 'answer', sdp: result.answer });
+    const ok = await connected;
+    const ms = Math.round(performance.now() - started);
+    let relay = false;
+    if (ok) {
+      const stats = await pc.getStats();
+      let pair;
+      for (const report of stats.values()) if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
+      pair ??= [...stats.values()].find(report => report.type === 'candidate-pair' && report.nominated && report.state === 'succeeded');
+      relay = stats.get(pair?.localCandidateId)?.candidateType === 'relay';
+    }
+    return { mode: 'sfu', ok, relay, ms };
+  } finally {
+    pc.close();
+  }
+}
+
 export class Voice {
   constructor(send, update) {
     this.send = send;
