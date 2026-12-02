@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
 import { isGlobal, roles } from '../public/model.js';
-import { backupStatus, banned, body, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, memberIn, notice, notify, origin, overlays, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, streams, termParams, text, trustProxy, turnPartial, userById, withLog } from './core.mjs';
+import { backupStatus, banned, body, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, memberIn, notice, notify, origin, overlays, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, streams, termParams, text, trustProxy, turnInfo, userById, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { publishAlert } from './alerts.mjs';
 
@@ -197,7 +197,7 @@ function diagnostics(g) {
     sfuBin && !sfu.running && { id: 'sfu_down', level: 'error', detail: 'SFU_BIN is set but the forwarder process is not running' },
     origin.startsWith('https://') && !trustProxy && { id: 'trust_proxy', level: 'warn', detail: 'PUBLIC_ORIGIN is https but TRUST_PROXY is not 1; rate limits see the proxy address' },
     backupStatus.enabled && backupStatus.lastError && { id: 'backup_failed', level: 'warn', detail: 'the last scheduled backup failed' },
-    turnPartial && { id: 'turn_partial', level: 'warn', detail: 'only one of TURN_URLS and TURN_SECRET is set; relay is disabled' },
+    turnInfo().partial && { id: 'turn_partial', level: 'warn', detail: 'only one of TURN_URLS and TURN_SECRET is set; relay is disabled' },
   ].filter(Boolean);
   return {
     version, node: process.version, uptimeSec: Math.floor(process.uptime()),

@@ -512,10 +512,13 @@ function fillMicTime() {
 setInterval(fillMicTime, 1000);
 
 let translatedTerm;
+// 上次写进 document.title 的标题:只在变了时写(作战通知闪烁标题时不被每次重画打断);重新翻译页面会把 <title> 换回产品名,需重写
+let shownTitle;
 function render() {
   const term = termFor(lang, state.guild);
   if (term !== translatedTerm) {
     translatedTerm = term;
+    shownTitle = undefined;
     time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     joinedDate = new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'numeric', day: 'numeric' });
     document.documentElement.lang = lang;
@@ -539,8 +542,14 @@ function render() {
   // 未登录时显示登录窗口;已登录但一个社区都没加入时显示零社区引导页(不弹登录窗)
   $('#auth').toggleAttribute('hidden', Boolean(self || state.account));
   renderRegisterEmail();
+  renderResetEntry();
+  renderBindEmail();
   renderEmptyGuild();
-  setText($('#auth-guild'), state.guild?.name || tr('product.name'));
+  // 登录页:点具体社区的链接进来展示目标社区,裸域名访问优先展示站点名称;页面标题未登录时同此,登录后为正在看的社区
+  const authName = (!linkQuery && state.siteName) || state.guild?.name || tr('product.name');
+  setText($('#auth-guild'), authName);
+  const title = state.account ? (state.member ? state.guild.name : tr('product.name')) : authName;
+  if (title !== shownTitle) document.title = shownTitle = title;
   $('#dm-open').toggleAttribute('hidden', !self);
   $('#invites-open').toggleAttribute('hidden', !state.invites);
   $('#sidebar-invite').toggleAttribute('hidden', !state.invites);
@@ -1507,6 +1516,9 @@ $('#auth').onclick = event => {
 };
 // 邀请链接:#invite=邀请码,自动切到注册并填好
 let linkInvite = new URLSearchParams(location.hash.slice(1)).get('invite') || new URLSearchParams(location.search).get('invite');
+// 点具体社区的邀请链接或社区链接(?guild=)进来:未登录时登录页展示目标社区(见文末首次取状态),而不是站点名称
+const pageGuild = new URLSearchParams(location.search).get('guild');
+const linkQuery = linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
 if (linkInvite) {
   $('#register-form').elements.invite.value = linkInvite;
   $('#register-note').hidden = true;
@@ -1548,6 +1560,69 @@ $('#email-code-send').onclick = async () => {
   }
   renderEmailButton();
 };
+// 忘记密码与改密补绑的「获取验证码」按钮:发码成功后按服务端回的冷却秒数倒计时,倒计时内不能重发
+function codeButton(button) {
+  let until = 0;
+  let timer = null;
+  const show = () => {
+    const left = Math.ceil((until - Date.now()) / 1000);
+    button.disabled = left > 0;
+    setText(button, left > 0 ? tr('app.email.resend', { seconds: left }) : tr('ui.emailCodeSend'));
+    if (left <= 0) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+  // send:请求发码;成功返回 true
+  const send = async (path, payload) => {
+    button.disabled = true;
+    try {
+      const { cooldown } = await api(path, payload);
+      until = Date.now() + cooldown * 1000;
+      timer ??= setInterval(show, 1000);
+      return true;
+    } catch (error) {
+      notify(error.message);
+      verifyOff(error);
+      return false;
+    } finally {
+      show();
+    }
+  };
+  return { send, reset() { until = 0; show(); } };
+}
+// 未登录时没有实时推送:找回接口回「邮箱验证已关闭」就重取一次状态,停在找回页的随之切回登录(见 renderResetEntry)
+function verifyOff(error) {
+  if (error.code === 'err.emailVerifyOff' && !state.account) api(`/api/state${linkQuery ? `?${linkQuery}` : ''}`).then(accept).catch(failure => notify(failure.message));
+}
+// 忘记密码(邮箱验证开启时才有入口):防枚举,不论邮箱是否注册过都提示同一句;关掉邮箱验证时停在找回页的切回登录
+const resetCode = codeButton($('#reset-code-send'));
+function renderResetEntry() {
+  $('#reset-open').hidden = !state.emailVerify;
+  if (!state.emailVerify && !state.account && !$('#reset-form').hidden) showAuth('login');
+}
+$('#reset-code-send').onclick = async () => {
+  const { email } = $('#reset-form').elements;
+  if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
+  if (await resetCode.send('/api/auth/reset-code', { email: email.value, lang })) notify(tr('app.reset.sent', { email: email.value.trim() }));
+};
+// 改密补绑邮箱:站长开启邮箱验证、本账号还没绑邮箱时显示邮箱 + 获取验证码 + 验证码;否则整块隐藏、输入框禁用(不进提交的数据)。
+// 已绑定的邮箱只读展示;随推送重画,绑好后自动换成已绑定状态
+const bindCode = codeButton($('#bind-code-send'));
+function renderBindEmail() {
+  const email = state.account?.email;
+  $('#account-email').hidden = !email;
+  setText($('#account-email'), email ? tr('app.account.email', { email }) : '');
+  const on = Boolean(state.emailVerify && state.account && !email);
+  const form = $('#account-form').elements;
+  $('#account-bind-note').hidden = $('#account-bind-email').hidden = $('#account-bind-code').hidden = !on;
+  form.email.disabled = form.emailCode.disabled = !on;
+}
+$('#bind-code-send').onclick = async () => {
+  const { email } = $('#account-form').elements;
+  if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
+  if (await bindCode.send('/api/account/email-code', { email: email.value, lang })) notify(tr('app.email.sent', { email: email.value.trim() }));
+};
 async function signedIn(result) {
   accept(result);
   // 一个社区都没加入的账号连不上实时推送(服务端回 403),停在零社区引导页
@@ -1563,10 +1638,8 @@ function fillAccount() {
   $('#account-title').textContent = has ? tr('app.account.security') : tr('app.account.setup');
   $('#account-hint').textContent = has ? tr('app.account.signInAgain') : tr('app.account.setupHint');
   form.elements.username.value = state.account?.username || '';
-  // 注册时验证过的邮箱:只读展示
-  const email = state.account?.email;
-  $('#account-email').hidden = !email;
-  setText($('#account-email'), email ? tr('app.account.email', { email }) : '');
+  // 已绑定的邮箱只读展示,没绑时按需显示补绑区块
+  renderBindEmail();
   $('#old-password-field').hidden = !has;
   form.elements.oldPassword.required = Boolean(has);
   renderAccountEve();
@@ -1636,9 +1709,20 @@ bindForm('#register-form', async values => {
   await signedIn(await api('/api/register', { ...values, remember: true }));
 });
 bindForm('#recover-form', async values => signedIn(await api('/api/recover', { ...values, remember: true })));
+bindForm('#reset-form', async values => {
+  if (values.password !== values.confirm) throw new Error(tr('app.account.passwordMismatch'));
+  const result = await api('/api/auth/reset-password', { email: values.email, code: values.code, password: values.password, remember: true }).catch(error => {
+    verifyOff(error);
+    throw error;
+  });
+  await signedIn(result);
+  resetCode.reset();
+  notify(tr('app.reset.done'));
+});
 bindForm('#account-form', async values => {
-  // 已连接时变化由实时补丁送达,不用接口返回的快照覆盖,避免旧快照覆盖新补丁
+  // 已连接时变化由实时补丁送达,不用接口返回的快照覆盖,避免旧快照覆盖新补丁(补绑的邮箱也随补丁到达,区块随之换成已绑定)
   await api('/api/account', values);
+  bindCode.reset();
   notify(tr('app.account.saved'));
 });
 $('#room-heading').onclick = event => {
@@ -2003,9 +2087,64 @@ function showGuildTab(tab) {
   for (const panel of guildAddDialog.querySelectorAll('[data-guild-panel]')) panel.hidden = panel.dataset.guildPanel !== tab;
   guildAddDialog.querySelector(`[data-guild-panel="${tab}"] input`)?.focus();
 }
+// 发现公开社区(「加入社区」弹窗与零社区引导页各一份,共用这一套):打开时拉一次默认列表,输入后 200ms 防抖搜索,序号让迟到的旧结果作废。
+// 未加入的「加入」走凭频道号加入,已加入的「前往」直接切过去;成功后关掉弹窗
+function discover(box) {
+  const input = box.querySelector('input');
+  const list = box.querySelector('.discover-list');
+  let run = 0;
+  let timer;
+  async function load() {
+    const mine = ++run;
+    const q = input.value.trim();
+    try {
+      const { guilds } = await api(`/api/guilds/public?q=${encodeURIComponent(q)}`);
+      if (mine !== run) return;
+      setHtml(list, guilds.length ? guilds.map(item => {
+        const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc(guildInitial(item));
+        const meta = `${tr('app.guild.number', { number: item.number })} · ${tr('app.discover.members', { count: item.memberCount })}`;
+        const action = item.joined ? `<button class="button" type="button" data-discover-go="${esc(item.id)}">${tr('app.discover.go')}</button>`
+          : `<button class="button primary" type="button" data-discover-join="${item.number}">${tr('app.discover.join')}</button>`;
+        return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')}">${face}</span><div><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong>`
+          + `<small class="truncate">${esc(meta)}</small>${item.intro ? `<small class="truncate" title="${esc(item.intro)}">${esc(item.intro)}</small>` : ''}</div>${action}</div>`;
+      }).join('') : `<p class="empty">${tr(q ? 'app.discover.noMatch' : 'app.discover.none')}</p>`);
+    } catch (error) {
+      if (mine === run) notify(error.message);
+    }
+  }
+  input.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(load, 200);
+  };
+  list.onclick = async event => {
+    const go = event.target.closest('[data-discover-go]')?.dataset.discoverGo;
+    const join = event.target.closest('[data-discover-join]');
+    if (go) {
+      guildAddDialog.close();
+      return switchGuild(go);
+    }
+    if (!join) return;
+    join.disabled = true;
+    try {
+      await joinGuild(join.dataset.discoverJoin);
+      guildAddDialog.close();
+    } catch (error) {
+      notify(error.message);
+      join.disabled = false;
+    }
+  };
+  return () => {
+    clearTimeout(timer);
+    input.value = '';
+    load();
+  };
+}
+const refreshDiscover = discover($('#guild-discover'));
+const refreshEmptyDiscover = discover($('#empty-discover'));
 function openGuildAdd(tab = 'join') {
   // 不能建社区时只有「加入」
   $('#guild-add-tabs').hidden = !state.canCreateGuild;
+  refreshDiscover();
   const create = $('#guild-create-form');
   create.elements.lang.value = lang === 'en' ? 'en' : 'zh-CN';
   renderAccents($('#guild-create-accent'), '#0284c7', 'guild-create-accent-custom');
@@ -2025,6 +2164,8 @@ bindForm('#guild-create-form', async values => {
 // 零社区引导页:登录用户名 / 昵称、内嵌加入框、能建社区时的「新建」、退出登录
 function renderEmptyGuild() {
   const empty = Boolean(state.account && !state.guilds?.length);
+  // 引导页刚出现时拉一次公开社区列表
+  if (empty && $('#empty-guild').hidden) refreshEmptyDiscover();
   $('#empty-guild').hidden = !empty;
   if (!empty) return;
   const who = state.account.username ? `${state.account.name} (@${state.account.username})` : state.account.name;
@@ -2528,8 +2669,10 @@ const {
 ({ isMobile, setTab, renderMobile } = Object.assign(ctx, initMobile(ctx)));
 
 render();
-api('/api/state').then(next => {
+api('/api/state').then(async next => {
   hubDomain = next.hubDomain || '';
+  // 未登录又是点具体社区的链接进来的:换成目标社区的公开资料给登录页展示
+  if (!next.account && linkQuery) next = await api(`/api/state?${linkQuery}`);
   accept(next);
   renderHub();
   if (next.member) connectEvents();

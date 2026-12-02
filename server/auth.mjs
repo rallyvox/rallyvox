@@ -4,8 +4,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canKickGuild, isGlobal } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { sendMail } from './smtp.mjs';
-import { banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, notice, notify, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, notice, notify, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, secure, sendSystemMail, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
 let scryptAsync = promisify(scrypt);
@@ -56,7 +55,7 @@ export async function limit(req, key, run) {
   try {
     return await run();
   } catch (error) {
-    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword', 'err.emailCode'].includes(error.code);
+    failed = ['err.credentials', 'err.invite', 'err.recovery', 'err.oldPassword', 'err.emailCode', 'err.emailCodeInvalid'].includes(error.code);
     if (failed) await delay(350);
     throw error;
   } finally {
@@ -81,10 +80,17 @@ export function findInvite(code) {
 const emailCodes = new Map();
 const emailSends = registerLimiter(new Map(), 3_600_000);
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// 改密补绑邮箱(键 `${账号 id}:${邮箱}`)与忘记密码找回(键为邮箱,另记 userId)的验证码各用独立的表,不与注册验证码混用;
+// 同一邮箱 60 秒冷却单独记(找回时没有这个邮箱也照记,免得借冷却与否探测邮箱是否注册过)
+const bindEmailCodes = new Map();
+const resetEmailCodes = new Map();
+const mailCooldowns = registerLimiter(new Map(), 60_000);
+const bindSends = registerLimiter(new Map(), 60_000);
 setInterval(() => {
   const now = Date.now();
-  for (const [email, entry] of emailCodes) if (entry.expiresAt <= now) emailCodes.delete(email);
+  for (const codes of [emailCodes, bindEmailCodes, resetEmailCodes]) for (const [key, entry] of codes) if (entry.expiresAt <= now) codes.delete(key);
 }, 600_000).unref();
+const ipOf = req => (trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress;
 // 去首尾空白、转小写后存;最长 120 字符
 export function validEmail(value) {
   const email = text(value, 121).toLowerCase();
@@ -120,7 +126,7 @@ async function sendEmailCode(req, res, input) {
   const g = guildData(entry.guildId);
   const lang = ['zh-CN', 'en'].includes(input.lang) ? input.lang : guildLang(g);
   try {
-    await sendMail({ to: email, subject: t(lang, 'mail.codeSubject', { product: t(lang, 'product.name') }), text: t(lang, 'mail.codeText', { guild: guildView(g).name, code }) });
+    await sendSystemMail({ to: email, subject: t(lang, 'mail.codeSubject', { product: t(lang, 'product.name') }), text: t(lang, 'mail.codeText', { guild: guildView(g).name, code }) });
   } catch (error) {
     // 发信失败:撤回这次的验证码与冷却(IP 限额照算),原因只记日志
     if (emailCodes.get(email) === record) {
@@ -131,6 +137,70 @@ async function sendEmailCode(req, res, input) {
     reject(502, 'err.emailSendFailed');
   }
   return reply(res, 200, { ok: true, cooldown: 60 });
+}
+
+// ===== 改密补绑邮箱与忘记密码找回的验证码(只在邮箱验证开启时可用):10 分钟有效,错满 5 次立即作废 =====
+const mailLang = input => (['zh-CN', 'en'].includes(input.lang) ? input.lang : 'zh-CN');
+// 生成 6 位码存进 codes 并发信(kind:bind 补绑 / reset 找回);发信失败撤回这条码,原因只记日志
+async function mailCode(codes, key, { email, userId, name, lang, kind }) {
+  const code = String(randomInt(100000, 1_000_000));
+  const now = Date.now();
+  const record = { hash: digest(code), userId, expiresAt: now + 600_000, attempts: 0, sentAt: now };
+  codes.set(key, record);
+  try {
+    await sendSystemMail({ to: email, subject: t(lang, `mail.${kind}Subject`, { product: t(lang, 'product.name') }), text: t(lang, `mail.${kind}Text`, { name, code }) });
+  } catch (error) {
+    if (codes.get(key) === record) codes.delete(key);
+    console.warn('验证码邮件发送失败', error.message);
+    reject(502, 'err.emailSendFailed');
+  }
+}
+// 核对验证码:不存在、过期或不匹配统一 400 err.emailCodeInvalid(不暴露邮箱是否存在);不匹配记一次,满 5 次立即删掉
+function checkCode(codes, key, value) {
+  const entry = codes.get(key);
+  if (!entry || entry.expiresAt <= Date.now()) reject(400, 'err.emailCodeInvalid');
+  if (typeof value === 'string' && /^\d{6}$/.test(value) && timingSafeEqual(Buffer.from(digest(value)), Buffer.from(entry.hash))) return entry;
+  if (entry.attempts + 1 >= 5) codes.delete(key);
+  else codes.set(key, { ...entry, attempts: entry.attempts + 1 });
+  reject(400, 'err.emailCodeInvalid');
+}
+// 改密补绑:已登录、还没绑邮箱的账号获取绑定验证码。每账号每分钟 3 次、同邮箱 60 秒冷却、每 IP 每小时 10 次(与注册发码共用 IP 额度)
+async function sendBindCode(req, res, input, user) {
+  if (!emailVerifyRequired()) reject(400, 'err.emailVerifyOff');
+  if (user.email) reject(409, 'err.emailAlreadyBound');
+  const email = validEmail(input.email);
+  if (data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
+  limitMember(bindSends, user.id, 60_000, 3, 'err.attempts');
+  limitMember(mailCooldowns, `bind:${email}`, 60_000, 1, 'err.emailCooldown');
+  limitMember(emailSends, ipOf(req), 3_600_000, 10, 'err.attempts');
+  await mailCode(bindEmailCodes, `${user.id}:${email}`, { email, userId: user.id, name: user.username || user.name, lang: mailLang(input), kind: 'bind' });
+  return reply(res, 200, { ok: true, cooldown: 60 });
+}
+// 忘记密码:不论邮箱是否注册过都记冷却、都回同样的 200;注册过才真的发信(发信失败 502)
+async function sendResetCode(req, res, input) {
+  if (!emailVerifyRequired()) reject(400, 'err.emailVerifyOff');
+  const email = validEmail(input.email);
+  limitMember(mailCooldowns, `reset:${email}`, 60_000, 1, 'err.emailCooldown');
+  limitMember(emailSends, ipOf(req), 3_600_000, 10, 'err.attempts');
+  const account = data.users.find(item => item.email === email);
+  if (account) await mailCode(resetEmailCodes, email, { email, userId: account.id, name: account.username || account.name, lang: mailLang(input), kind: 'reset' });
+  return reply(res, 200, { ok: true, cooldown: 60 });
+}
+// 凭邮箱 + 重置码重设密码:作废全部旧会话(踢掉旧设备),签发新会话并登录
+async function resetPassword(res, input, device) {
+  if (!emailVerifyRequired()) reject(400, 'err.emailVerifyOff');
+  const email = validEmail(input.email);
+  const password = validPassword(input.password);
+  const entry = checkCode(resetEmailCodes, email, input.code);
+  const passwordHash = await hashPassword(password);
+  // 派生期间账号可能换了邮箱、被删,或这条码已被并发的另一次请求用掉
+  const current = userById(entry.userId);
+  if (!current || current.email !== email || resetEmailCodes.get(email)?.hash !== entry.hash) reject(400, 'err.emailCodeInvalid');
+  const next = startSession(res, { ...current, passwordHash, sessions: [] }, input.remember, device, true);
+  persist({ ...data, users: data.users.map(item => item.id === next.id ? next : item) });
+  resetEmailCodes.delete(email);
+  closeRevokedStreams(next);
+  reply(res, 200, snapshot(next.id, guildData(pickGuild(next))));
 }
 
 // 邀请用掉一次(固定邀请码不计次)
@@ -212,14 +282,22 @@ export async function recover(res, input, device) {
 export async function changeAccount(actor, input, username, key) {
   if (!usernamePattern.test(username || '')) reject(400, 'err.username');
   if (data.users.some(item => item.username === username && item.id !== actor.id)) reject(409, 'err.usernameTaken');
+  // 开启邮箱验证后,还没绑邮箱的账号改密须同时验证并绑定邮箱;已绑或没开启时不读 email / emailCode
+  const email = emailVerifyRequired() && !actor.email ? validEmail(input.email) : null;
+  if (email && data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
   if (actor.passwordHash && !(await checkPassword(String(input.oldPassword || ''), actor.passwordHash))) reject(403, 'err.oldPassword');
+  if (email) checkCode(bindEmailCodes, `${actor.id}:${email}`, input.emailCode);
   const passwordHash = await hashPassword(validPassword(input.password));
   const current = who(key);
   if (!current || current.id !== actor.id) reject(401, 'err.join', termParams());
   if (current.passwordHash !== actor.passwordHash) reject(403, 'err.oldPassword');
   if (data.users.some(item => item.username === username && item.id !== current.id)) reject(409, 'err.usernameTaken');
-  const next = { ...current, username, passwordHash, sessions: current.sessions.filter(session => session.hash === key) };
+  // 派生期间邮箱被别人抢先注册 / 绑定,或本账号已绑上了别的邮箱
+  if (email && current.email) reject(409, 'err.emailAlreadyBound');
+  if (email && data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
+  const next = { ...current, username, passwordHash, sessions: current.sessions.filter(session => session.hash === key), ...(email && { email }) };
   persist({ ...data, users: data.users.map(item => item.id === current.id ? next : item) });
+  if (email) bindEmailCodes.delete(`${actor.id}:${email}`);
   closeRevokedStreams(next);
 }
 
@@ -235,6 +313,9 @@ export const open = {
   },
   '/api/recover': ({ req, res, input, device }) => limit(req, null, () => recover(res, input, device)),
   '/api/auth/email-code': ({ req, res, input }) => limit(req, null, () => sendEmailCode(req, res, input)),
+  // 忘记密码:邮箱验证码找回(只在邮箱验证开启时可用;站长的 /api/recover 不受影响)
+  '/api/auth/reset-code': ({ req, res, input }) => limit(req, null, () => sendResetCode(req, res, input)),
+  '/api/auth/reset-password': ({ req, res, input, device }) => limit(req, null, () => resetPassword(res, input, device)),
 };
 
 export const routes = {
@@ -250,6 +331,8 @@ export const routes = {
     const username = text(input.username, 20).toLowerCase() || user.username;
     await limit(req, user.username || username, () => changeAccount(user, input, username, key));
   },
+  // 改密补绑邮箱:获取绑定验证码
+  '/api/account/email-code': ({ req, res, input, user }) => sendBindCode(req, res, input, user),
   '/api/invites': ({ res, input, actor, g }) => {
     // 邀请链接(属于本社区):MA 及以上可创建,可设有效天数、次数和默认身份
     if (!isGlobal(actor.role)) reject(403, 'err.createInvite');

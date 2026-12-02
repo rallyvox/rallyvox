@@ -1,22 +1,25 @@
 // 零依赖 SMTP 发信:基于 node:net / node:tls 的最小会话(EHLO、STARTTLS、AUTH PLAIN / LOGIN、MAIL、RCPT、DATA、QUIT)。
-// 全部配置来自环境变量,未配 SMTP_HOST 即整体关闭;不依赖 core.mjs
+// 配置优先用站长面板保存的(由 core.mjs 传入 panel,即 data.system.smtp),没有 host 时回落环境变量,都没配即整体关闭;不依赖 core.mjs
 import { randomUUID } from 'node:crypto';
 import { connect as plainConnect } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 
-const host = process.env.SMTP_HOST || '';
-const port = Number(process.env.SMTP_PORT) || 465;
+const envPort = Number(process.env.SMTP_PORT) || 465;
+const envUser = process.env.SMTP_USER || '';
 // '1' 直连 TLS、'starttls' 明文握手后升级、'0' 明文(内网 relay / 本地测试);省略时按端口:465 → '1',587 → 'starttls',其余 → '0'
-const secure = ['1', 'starttls', '0'].includes(process.env.SMTP_SECURE) ? process.env.SMTP_SECURE : port === 465 ? '1' : port === 587 ? 'starttls' : '0';
-const user = process.env.SMTP_USER || '';
-const pass = process.env.SMTP_PASS || '';
-const from = process.env.SMTP_FROM || user;
+const env = { host: process.env.SMTP_HOST || '', port: envPort, user: envUser, pass: process.env.SMTP_PASS || '', from: process.env.SMTP_FROM || envUser,
+  secure: ['1', 'starttls', '0'].includes(process.env.SMTP_SECURE) ? process.env.SMTP_SECURE : envPort === 465 ? '1' : envPort === 587 ? 'starttls' : '0' };
+// 当前生效的配置:面板填了 host 用面板的,否则用环境变量的
+const config = panel => (panel?.host ? { ...panel, source: 'panel' } : { ...env, source: env.host && env.from ? 'env' : 'none' });
 
-// 给站长面板与注册判断用:不含账号与密码
-export const smtpInfo = () => ({ configured: Boolean(host && from), host, port, from, secure });
+// 给站长面板与注册判断用:不含密码,只告知是否已设置
+export function smtpInfo(panel) {
+  const { host, port, from, secure, user, pass, source } = config(panel);
+  return { configured: Boolean(host && from), source, host, port, from, secure, user, hasPass: Boolean(pass) };
+}
 
 // 读一条完整响应(多行 250-… 直到「250 …」),10 秒没读完即超时
-function reader(socket) {
+function reader(socket, host) {
   let buffer = '';
   let waiter = null;
   let failure = null;
@@ -71,10 +74,11 @@ function reader(socket) {
 // 中文主题按 RFC 2047 编成 =?UTF-8?B?…?=
 const encodeHeader = value => (/^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value).toString('base64')}?=`);
 
-export async function sendMail({ to, subject, text }) {
+export async function sendMail({ to, subject, text }, panel) {
+  const { host, port, secure, user, pass, from } = config(panel);
   if ([to, from, subject].some(value => /[\r\n]/.test(value))) throw new Error('邮件头不能含换行');
   const domain = from.split('@')[1] || 'localhost';
-  const session = reader(secure === '1' ? tlsConnect({ host, port, servername: host }) : plainConnect({ host, port }));
+  const session = reader(secure === '1' ? tlsConnect({ host, port, servername: host }) : plainConnect({ host, port }), host);
   // 发一行命令(可不发)并核对响应码;出错只报步骤与响应码,不带命令本身(AUTH 命令里有密码)
   const step = async (name, line, codes) => {
     if (line !== undefined) session.socket.write(`${line}\r\n`);

@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { dirname, join, resolve } from 'node:path';
 import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
-import { smtpInfo } from './smtp.mjs';
+import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
 import { canEnter, canHear, canPersonalListen, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles } from '../public/model.js';
@@ -20,8 +20,8 @@ if (ownerCode.length < 12 || (invite && (invite.length < 12 || invite === ownerC
 }
 const iceServers = JSON.parse(process.env.ICE_SERVERS || '[]');
 export const trustProxy = process.env.TRUST_PROXY === '1';
-// 强制所有语音走 TURN 中继,适合跨国或严格防火墙
-const iceRelayOnly = process.env.ICE_RELAY_ONLY === '1';
+// 强制所有语音走 TURN 中继,适合跨国或严格防火墙(站长面板可覆盖,见下方 turnConfig)
+const envRelayOnly = process.env.ICE_RELAY_ONLY === '1';
 // 同主域多频道切换(可选,默认关闭):几个实例部署在同一主域的不同子域名下时,前端据此写跨子域名的书签 Cookie(rv_guilds)。
 // 只有请求的 Host 是 HUB_DOMAIN 本身或其子域名时才告诉前端
 const hubDomain = process.env.HUB_DOMAIN || '';
@@ -31,15 +31,28 @@ export function hubFor(hostHeader = '') {
   return hubDomain && (name === hubDomain || name.endsWith(`.${hubDomain}`)) ? hubDomain : undefined;
 }
 // coturn 共享密钥模式:按成员签发 24 小时有效的临时凭据,不下发固定密码
-const turnUrls = (process.env.TURN_URLS || '').split(',').map(url => url.trim()).filter(Boolean);
-const turnSecret = process.env.TURN_SECRET || '';
-// TURN_URLS 与 TURN_SECRET 只配了一个:中继不会生效(诊断接口据此告警)
-export const turnPartial = Boolean(turnUrls.length) !== Boolean(turnSecret);
+const envTurnUrls = (process.env.TURN_URLS || '').split(',').map(url => url.trim()).filter(Boolean);
+const envTurnSecret = process.env.TURN_SECRET || '';
+// 当前生效的中继:站长面板(data.system.turn)填了地址或密钥就整组用面板的,否则回落 TURN_URLS / TURN_SECRET;
+// 强制中继开关单独回落:面板存了布尔值用面板的,否则看 ICE_RELAY_ONLY(只切开关不会冲掉环境变量里的中继)
+function turnConfig() {
+  const panel = data.system.turn;
+  const fromPanel = Boolean(panel?.urls?.length || panel?.secret);
+  return { source: fromPanel ? 'panel' : envTurnUrls.length || envTurnSecret ? 'env' : 'none', urls: fromPanel ? panel.urls : envTurnUrls, secret: fromPanel ? panel.secret : envTurnSecret,
+    relayOnly: typeof panel?.relayOnly === 'boolean' ? panel.relayOnly : envRelayOnly };
+}
+// 给站长面板与诊断用:不含密钥。partial:地址与密钥只配了一个,中继不会生效
+export function turnInfo() {
+  const { source, urls, secret, relayOnly } = turnConfig();
+  return { configured: Boolean(urls.length && secret), partial: Boolean(urls.length) !== Boolean(secret), source, urls, hasSecret: Boolean(secret), relayOnly, envRelayOnly };
+}
+const iceRelayOnly = () => turnConfig().relayOnly;
 function iceFor(id) {
-  if (!turnUrls.length || !turnSecret) return iceServers;
+  const { urls, secret } = turnConfig();
+  if (!urls.length || !secret) return iceServers;
   const username = `${Math.floor(Date.now() / 1000) + 86_400}:${id}`;
-  const credential = createHmac('sha1', turnSecret).update(username).digest('base64');
-  return [...iceServers, { urls: turnUrls, username, credential }];
+  const credential = createHmac('sha1', secret).update(username).digest('base64');
+  return [...iceServers, { urls, username, credential }];
 }
 // 数据目录:SQLite 数据库 guild.db;旧版 DATA_FILE(guild.json)首次启动时自动迁移
 const dataDir = resolve(process.env.DATA_DIR || (process.env.DATA_FILE ? dirname(process.env.DATA_FILE) : 'data'));
@@ -61,7 +74,8 @@ data.users = data.users.map(item => ({
 }));
 data.memberships = data.memberships.map(item => ({ ...item, role: legacyRoles[item.role] || (Object.hasOwn(roles, item.role) ? item.role : 'member') }));
 // 全服设置:ALLOW_USER_CREATE_GUILD=1 把「普通用户可创建社区」的默认值设为开
-data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, ...data.system };
+// smtp / turn:站长面板的发信与中继热配置(null 表示回落环境变量);siteName:裸域名访问登录页时展示的站点名称
+data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, siteName: '', smtp: null, turn: null, ...data.system };
 // 全新空库:建默认社区与初始频道
 if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
 if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
@@ -106,8 +120,11 @@ export function persist(next, write) {
 // 切片按数据源引用缓存:数据没变,同一个社区拿到的列表与成员对象引用不变(存储层按引用比较、推送按引用缓存序列化)
 export const defaultGuildId = () => (data.guilds.some(guild => guild.id === data.system.defaultGuildId) ? data.system.defaultGuildId : data.guilds[0]?.id);
 export const allowUserCreateGuild = () => process.env.ALLOW_USER_CREATE_GUILD === '1' || data.system.allowUserCreateGuild === true;
+// 当前生效的发信配置(站长面板优先,回落环境变量)与按它发信;smtp.mjs 不导入 core,由这里把面板配置传进去
+export const currentSmtpInfo = () => smtpInfo(data.system.smtp);
+export const sendSystemMail = mail => sendMail(mail, data.system.smtp);
 // 注册邮箱验证:SMTP_REQUIRE_VERIFY=1 或站长开启,且须已配好 SMTP(没配时一律不要求,免得误配锁死注册)
-export const emailVerifyRequired = () => smtpInfo().configured && (process.env.SMTP_REQUIRE_VERIFY === '1' || data.system.requireEmailVerify === true);
+export const emailVerifyRequired = () => currentSmtpInfo().configured && (process.env.SMTP_REQUIRE_VERIFY === '1' || data.system.requireEmailVerify === true);
 const mergedMembers = new WeakMap();
 function mergeMember(user, membership) {
   const hit = mergedMembers.get(membership);
@@ -352,14 +369,23 @@ const backupMs = Math.min(2_147_483_647, Number(process.env.BACKUP_INTERVAL_MS) 
 const backupKeep = Math.min(90, Math.max(1, Number(process.env.BACKUP_KEEP) || 7));
 // 给诊断接口的状态,不含目录路径
 export const backupStatus = { enabled: backupMs > 0, intervalHours: backupHours, keep: backupKeep, lastAt: null, lastSize: null, lastError: null };
-if (backupStatus.enabled) setInterval(guarded('在线备份', () => {
+// 立即备份一次(定时任务与站长面板「立即备份」共用,导出到同一目录、按同一份数滚动保留);失败记进状态与最近错误后照旧抛出
+export function runBackupNow() {
   try {
-    const { size, at } = runOnlineBackup(store, backupDir, backupKeep);
-    Object.assign(backupStatus, { lastAt: at, lastSize: size, lastError: null });
+    const result = runOnlineBackup(store, backupDir, backupKeep);
+    Object.assign(backupStatus, { lastAt: result.at, lastSize: result.size, lastError: null });
+    return result;
   } catch (error) {
-    console.error('在线备份失败', error.message);
     backupStatus.lastError = scrub(error.message);
     recordError('backup', error.message);
+    throw error;
+  }
+}
+if (backupStatus.enabled) setInterval(guarded('在线备份', () => {
+  try {
+    runBackupNow();
+  } catch (error) {
+    console.error('在线备份失败', error.message);
   }
 }), backupMs).unref();
 
@@ -445,7 +471,7 @@ export function publicMember(member) {
 
 function sharedView(g) {
   const guild = guildView(g);
-  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly, sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired() };
+  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly: iceRelayOnly(), sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired(), siteName: data.system.siteName || '' };
 }
 // 推送用:某社区的共享视图 + 按 id 查表(不下发),一次推送内浏览同一社区的连接共用
 export function sharedLookup(g) {
@@ -538,12 +564,12 @@ export function altGroups(g) {
 
 // 快照:g 是正在浏览的社区。skip:推送时数据源没变的个人列表不再计算(调用方沿用上次的指纹)
 export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g), skip = {}) {
-  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify };
+  if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName };
   const user = userById(id);
   const self = publicById.get(id);
   const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
   // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
-  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, ...personal };
+  if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly: shared.iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, siteName: shared.siteName, ...personal };
   const visibleRooms = skip.messages || new Set(shared.rooms.filter(room => canEnter(self, room, shared.guild)).map(room => room.id));
   const messages = skip.messages ? undefined : g.messages.filter(item => visibleRooms.has(item.room));
   // 黑名单只给 MA 及以上看,不下发设备指纹与账号 id
@@ -567,7 +593,7 @@ export function snapshot(id, g, { shared, publicById, ownById } = sharedLookup(g
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
-export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify'];
+export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName'];
 export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();

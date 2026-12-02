@@ -159,6 +159,11 @@
         <p class="eg-who"><span data-i18n="ui.emptyGuildSigned"></span><strong id="empty-guild-name" class="truncate"></strong></p>
         <p class="eg-hint" data-i18n="ui.emptyGuildHint"></p>
         <form id="empty-join-form" class="eg-join"><input name="code" required maxlength="300" autocomplete="off" data-i18n-placeholder="ui.guildJoinPlaceholder" data-i18n-aria-label="ui.guildJoinCode"><button class="button primary" type="submit" data-i18n="ui.guildJoin"></button></form>
+        <div class="guild-discover" id="empty-discover">
+          <h3 data-i18n="ui.discoverTitle"></h3>
+          <input type="search" maxlength="40" autocomplete="off" data-i18n-placeholder="ui.discoverPlaceholder" data-i18n-aria-label="ui.discoverPlaceholder">
+          <div class="discover-list"></div>
+        </div>
         <button class="button block" type="button" id="empty-create" data-i18n="ui.guildCreateNew" hidden></button>
         <button class="text-button" type="button" id="empty-logout" data-i18n="ui.logout"></button>
       </div>
@@ -460,6 +465,10 @@
               <p id="account-hint"></p>
               <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username"></label>
               <p id="account-email" hidden></p>
+              <!-- 改密补绑邮箱:邮箱验证开启且还没绑邮箱时才显示;否则整块隐藏、输入框禁用,提交的数据与原来一致 -->
+              <p id="account-bind-note" data-i18n="ui.bindEmailNote" hidden></p>
+              <label id="account-bind-email" hidden><span data-i18n="ui.email"></span><span class="eg-join"><input name="email" type="email" required maxlength="120" autocomplete="email" disabled><button class="button" type="button" id="bind-code-send" data-i18n="ui.emailCodeSend"></button></span></label>
+              <label id="account-bind-code" hidden><span data-i18n="ui.emailCode"></span><input name="emailCode" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" disabled data-i18n-placeholder="ui.emailCodeHint"></label>
               <label id="old-password-field"><span data-i18n="ui.currentPassword"></span><input name="oldPassword" type="password" maxlength="128" autocomplete="current-password"></label>
               <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
@@ -482,30 +491,76 @@
       <div class="modal-title"><h2 class="truncate" data-i18n="ui.adminTitle" data-i18n-title="ui.adminTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
       <div class="hub admin-hub">
         <nav class="hub-nav" id="admin-nav" data-i18n-aria-label="ui.adminTitle">
-          <button type="button" data-section="system"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="truncate" data-i18n="ui.adminSystem"></span></button>
+          <button type="button" data-section="overview"><svg aria-hidden="true"><use href="#i-signal"/></svg><span class="truncate" data-i18n="ui.adminOverview"></span></button>
+          <button type="button" data-section="infra"><svg aria-hidden="true"><use href="#i-radio"/></svg><span class="truncate" data-i18n="ui.adminInfra"></span></button>
+          <button type="button" data-section="policy"><svg aria-hidden="true"><use href="#i-gear"/></svg><span class="truncate" data-i18n="ui.adminPolicy"></span></button>
           <button type="button" data-section="guilds"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="truncate" data-i18n="ui.adminGuilds"></span></button>
         </nav>
         <div class="hub-body">
-          <section class="hub-pane" data-pane="system">
+          <!-- 概览与运维:统计、音频转发运行状态、在线备份(立即备份 / 下载快照)、最近运行异常 -->
+          <section class="hub-pane" data-pane="overview">
             <div class="admin-stats" id="admin-stats"></div>
-            <form id="admin-system-form" class="hub-form">
-              <h3 data-i18n="ui.adminPolicy"></h3>
-              <label><span data-i18n="ui.adminDefaultGuild"></span><select name="defaultGuildId"></select></label>
-              <label class="inline"><input type="checkbox" name="allowUserCreateGuild"><span data-i18n="ui.adminAllowCreate"></span></label>
-              <small class="admin-hint" id="admin-create-env" data-i18n="ui.adminCreateEnv" hidden></small>
-              <label><span data-i18n="ui.adminMaxGuilds"></span><input name="maxGuildsPerUser" type="number" min="1" max="20" step="1" required></label>
-              <label class="inline"><input type="checkbox" name="requireEmailVerify"><span data-i18n="ui.adminEmailVerify"></span></label>
-              <small class="admin-hint" id="admin-verify-hint" hidden></small>
-              <button class="button primary" type="submit" data-i18n="ui.save"></button>
-            </form>
             <div class="hub-section">
-              <h3 data-i18n="ui.adminSmtp"></h3>
-              <p id="admin-smtp-status"></p>
+              <h3 data-i18n="ui.adminSfu"></h3>
+              <div class="admin-kv" id="admin-sfu"></div>
+            </div>
+            <div class="hub-section">
+              <h3 data-i18n="ui.adminBackup"></h3>
+              <div class="admin-kv" id="admin-backup"></div>
+              <div class="admin-actions"><button class="button" type="button" id="admin-backup-now" data-i18n="ui.adminBackupNow"></button><a class="button" href="/api/admin/backup-download" download data-i18n="ui.adminBackupDownload"></a></div>
+            </div>
+            <div class="hub-section">
+              <h3 data-i18n="ui.adminErrors"></h3>
+              <div id="admin-errors" class="ban-list"></div>
+            </div>
+          </section>
+          <!-- 网络与发信:SMTP 与 TURN 中继热配置(密码、密钥不回显,留空不改);面板配置生效时可一键恢复环境变量 -->
+          <section class="hub-pane" data-pane="infra" hidden>
+            <div class="hub-section">
+              <div class="admin-head"><h3 class="truncate" data-i18n="ui.adminSmtp"></h3><span class="badge" id="admin-smtp-badge"></span></div>
+              <div class="admin-presets" id="admin-smtp-presets"><small data-i18n="ui.adminPresets"></small><button class="chip" type="button" data-smtp-preset="smtp.qq.com" data-preset-lang="zh-CN" data-i18n="ui.adminPresetQq"></button><button class="chip" type="button" data-smtp-preset="smtp.163.com" data-preset-lang="zh-CN" data-i18n="ui.adminPreset163"></button><button class="chip" type="button" data-smtp-preset="smtp.gmail.com" data-preset-lang="en">Gmail</button><button class="chip" type="button" data-smtp-preset="smtp.zoho.com" data-preset-lang="en">Zoho Mail</button><button class="chip" type="button" data-smtp-preset="smtp.resend.com">Resend</button></div>
+              <form id="admin-smtp-config" class="hub-form">
+                <div class="hub-pair">
+                  <label><span data-i18n="ui.adminSmtpHost"></span><input name="host" required maxlength="120" pattern="[A-Za-z0-9.:\-]+" autocomplete="off" spellcheck="false"></label>
+                  <label><span data-i18n="ui.adminSmtpPort"></span><input name="port" type="number" min="1" max="65535" step="1" required></label>
+                </div>
+                <div class="hub-pair">
+                  <label><span data-i18n="ui.adminSmtpSecure"></span><select name="secure"><option value="1" data-i18n="ui.adminSecureTls"></option><option value="starttls" data-i18n="ui.adminSecureStarttls"></option><option value="0" data-i18n="ui.adminSecurePlain"></option></select></label>
+                  <label><span data-i18n="ui.adminSmtpFrom"></span><input name="from" type="email" maxlength="120" autocomplete="off" spellcheck="false"></label>
+                </div>
+                <div class="hub-pair">
+                  <label><span data-i18n="ui.adminSmtpUser"></span><input name="user" maxlength="120" autocomplete="off" spellcheck="false"></label>
+                  <label><span data-i18n="ui.adminSmtpPass"></span><input name="pass" type="password" maxlength="256" autocomplete="new-password"></label>
+                </div>
+                <div class="admin-actions"><button class="button primary" type="submit" data-i18n="ui.save"></button><button class="button" type="button" id="admin-smtp-clear" data-i18n="ui.adminUseEnv" hidden></button></div>
+              </form>
               <form id="admin-smtp-form" class="eg-join" hidden>
                 <input name="to" type="email" required maxlength="120" autocomplete="email" data-i18n-placeholder="ui.adminSmtpTo" data-i18n-aria-label="ui.adminSmtpTo">
                 <button class="button" type="submit" data-i18n="ui.adminSmtpSend"></button>
               </form>
             </div>
+            <form id="admin-turn-form" class="hub-section">
+              <div class="admin-head"><h3 class="truncate" data-i18n="ui.adminTurn"></h3><span class="badge" id="admin-turn-badge"></span></div>
+              <label><span data-i18n="ui.adminTurnUrls"></span><textarea name="urls" rows="3" maxlength="1800" spellcheck="false" data-i18n-placeholder="ui.adminTurnUrlsHint"></textarea></label>
+              <label><span data-i18n="ui.adminTurnSecret"></span><input name="secret" type="password" maxlength="256" autocomplete="new-password"></label>
+              <label class="inline"><input type="checkbox" name="relayOnly"><span data-i18n="ui.adminRelayOnly"></span></label>
+              <small class="admin-hint" data-i18n="ui.adminRelayOnlyHint"></small>
+              <div class="admin-actions"><button class="button primary" type="submit" data-i18n="ui.save"></button><button class="button" type="button" id="admin-turn-clear" data-i18n="ui.adminUseEnv" hidden></button></div>
+            </form>
+          </section>
+          <!-- 全服策略:站点名称、普通用户建社区、每人上限、邮箱验证 -->
+          <section class="hub-pane" data-pane="policy" hidden>
+            <form id="admin-system-form" class="hub-form">
+              <label><span data-i18n="ui.adminSiteName"></span><input name="siteName" maxlength="28" autocomplete="off"></label>
+              <small class="admin-hint" data-i18n="ui.adminSiteNameHint"></small>
+              <label class="inline"><input type="checkbox" name="allowUserCreateGuild"><span data-i18n="ui.adminAllowCreate"></span></label>
+              <small class="admin-hint" id="admin-create-env" data-i18n="ui.adminCreateEnv" hidden></small>
+              <label><span data-i18n="ui.adminMaxGuilds"></span><input name="maxGuildsPerUser" type="number" min="1" max="20" step="1" required></label>
+              <label class="inline"><input type="checkbox" name="requireEmailVerify"><span data-i18n="ui.adminEmailVerify"></span></label>
+              <small class="admin-hint" data-i18n="ui.adminEmailVerifyHint"></small>
+              <small class="admin-hint" id="admin-verify-hint" hidden></small>
+              <button class="button primary" type="submit" data-i18n="ui.save"></button>
+            </form>
           </section>
           <section class="hub-pane" data-pane="guilds" hidden>
             <div id="admin-guild-list" class="ban-list"></div>
@@ -545,7 +600,17 @@
         <label class="inline"><input type="checkbox" name="remember" checked><span data-i18n="ui.rememberMe"></span></label>
         <button class="button primary block" type="submit" data-i18n="ui.login"></button>
         <a class="button block eve-login" href="/api/auth/eve/start?intent=login" hidden data-i18n="ui.eveLogin"></a>
-        <button class="text-button" type="button" data-auth-tab="recover" data-i18n="ui.ownerRecovery"></button>
+        <p class="auth-links"><button class="text-button" type="button" data-auth-tab="reset" id="reset-open" data-i18n="ui.forgotPassword" hidden></button><button class="text-button" type="button" data-auth-tab="recover" data-i18n="ui.ownerRecovery"></button></p>
+      </form>
+      <!-- 忘记密码:邮箱验证开启时才有入口;凭已绑邮箱的验证码重设密码并登录(频道所有者另有恢复码,不受影响) -->
+      <form id="reset-form" class="auth-form" data-auth-panel="reset" hidden>
+        <p data-i18n="ui.resetHelp"></p>
+        <label><span data-i18n="ui.email"></span><span class="eg-join"><input name="email" type="email" required maxlength="120" autocomplete="email"><button class="button" type="button" id="reset-code-send" data-i18n="ui.emailCodeSend"></button></span></label>
+        <label><span data-i18n="ui.emailCode"></span><input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="ui.emailCodeHint"></label>
+        <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+        <button class="button primary block" type="submit" data-i18n="ui.resetLogin"></button>
+        <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.backToLogin"></button>
       </form>
       <form id="register-form" class="auth-form" data-auth-panel="register" hidden>
         <p class="auth-note" id="register-note"><span data-i18n="ui.registerNote"></span> <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.haveAccount"></button></p>
@@ -629,6 +694,12 @@
         <small data-i18n="ui.guildJoinHint"></small>
         <button class="button primary block" type="submit" data-i18n="ui.guildJoin"></button>
       </form>
+      <!-- 发现公开社区:与零社区引导页共用同一套搜索与渲染 -->
+      <div class="guild-discover" id="guild-discover" data-guild-panel="join">
+        <h3 data-i18n="ui.discoverTitle"></h3>
+        <input type="search" maxlength="40" autocomplete="off" data-i18n-placeholder="ui.discoverPlaceholder" data-i18n-aria-label="ui.discoverPlaceholder">
+        <div class="discover-list"></div>
+      </div>
       <form id="guild-create-form" class="guild-add-form" data-guild-panel="create" hidden>
         <label><span data-i18n="ui.newGuildName"></span><input name="name" maxlength="28" required></label>
         <label><span data-i18n="ui.newGuildIntro"></span><textarea name="intro" maxlength="500" rows="3"></textarea></label>

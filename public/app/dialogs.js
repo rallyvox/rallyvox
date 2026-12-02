@@ -764,11 +764,11 @@ export function initDialogs(ctx) {
   navigator.mediaDevices?.addEventListener('devicechange', () => { if ($('#settings-dialog').open) renderDevices(); });
 
   // ===== 站长管理(社区栏「+」上方的盾牌进入,只有站长看得到):打开或切分区时拉取全服概览,不走实时推送;关闭或失去站长身份时清空 =====
-  // 每次重新拉取或清空都让 adminRun 加一,之前还在路上的结果作废
-  let adminSection = 'system';
+  // 4 个分区:概览与运维 / 网络与发信 / 全服策略 / 全部社区。每次重新拉取或清空都让 adminRun 加一,之前还在路上的结果作废
+  let adminSection = 'overview';
   let adminRun = 0;
   let adminView = null;
-  async function openAdmin(section = 'system') {
+  async function openAdmin(section = 'overview') {
     if (!ctx.state.superAdmin) return;
     adminSection = section;
     if (!$('#admin-dialog').open) $('#admin-dialog').showModal();
@@ -784,23 +784,70 @@ export function initDialogs(ctx) {
   function clearAdmin() {
     adminRun++;
     adminView = null;
-    setHtml($('#admin-stats'), '');
-    setHtml($('#admin-guild-list'), '');
-    setText($('#admin-smtp-status'), '');
+    for (const id of ['#admin-stats', '#admin-sfu', '#admin-backup', '#admin-errors', '#admin-guild-list']) setHtml($(id), '');
   }
   $('#admin-dialog').addEventListener('close', clearAdmin);
   // 每次重画都核对:站长身份没了(被收回、退出登录)立即关闭
   function renderAdminDialog() {
     if ($('#admin-dialog').open && !ctx.state.superAdmin) $('#admin-dialog').close();
   }
-  // 环境变量强制开启的开关:显示为勾选并置灰;邮箱验证在没配发信时置灰(已开着的仍可关掉)
+  const sizeText = bytes => {
+    const mb = bytes >= 1_048_576;
+    return new Intl.NumberFormat(ctx.lang, { style: 'unit', unit: mb ? 'megabyte' : 'kilobyte', maximumFractionDigits: 1 }).format(bytes / (mb ? 1_048_576 : 1024));
+  };
+  // 键值行:[词条, 值, 是否告警色];整行说明用 <small>
+  const kvHtml = rows => rows.map(([key, value, warn]) => `<span>${esc(tr(key))}</span><strong class="${warn ? 'admin-warn' : ''}">${esc(value)}</strong>`).join('');
+  // 状态徽标:面板配置生效为主色,环境变量 / 未配置为灰,配置不完整为红
+  function setBadge(el, info) {
+    const key = info.partial ? 'app.admin.src.partial' : info.configured ? `app.admin.src.${info.source}` : 'app.admin.src.none';
+    setText(el, tr(key));
+    el.style.setProperty('--badge', info.partial ? 'var(--danger)' : info.configured && info.source === 'panel' ? 'var(--green)' : 'var(--muted)');
+  }
+  // 环境变量强制开启的开关:显示为勾选并置灰;邮箱验证在没配发信时置灰(已开着的仍可关掉)。
+  // 发信与中继表单只回填面板保存的值(密码、密钥不回显,已保存时占位提示「留空不修改」);环境变量生效时表单留空,免得一保存就把环境变量的地址抄进面板
   function renderAdmin(view) {
     adminView = view;
-    const { stats, system, smtp, guilds } = view;
+    const { stats, system, smtp, turn, sfu, backup, errors, guilds } = view;
+    const time = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     setHtml($('#admin-stats'), [['guilds', stats.guilds], ['users', stats.users], ['online', stats.online], ['inVoice', stats.inVoice]]
       .map(([key, value]) => `<div class="admin-stat"><strong>${value}</strong><small class="truncate">${tr(`app.admin.stat.${key}`)}</small></div>`).join(''));
+    const sfuRows = [['app.admin.sfu.mode', tr(sfu.mode === 'sfu' ? 'app.admin.sfu.modeSfu' : 'app.admin.sfu.modeMesh')]];
+    if (sfu.mode === 'sfu') sfuRows.push(['app.admin.sfu.status', sfu.running ? tr('app.admin.sfu.running') : tr('app.admin.sfu.down', { count: sfu.restarts }), !sfu.running],
+      ['app.admin.sfu.workers', sfu.workers], ['app.admin.sfu.port', sfu.port], ['app.admin.sfu.slots', sfu.slots]);
+    if (sfu.stats) sfuRows.push(['app.admin.sfu.traffic', tr('app.admin.sfu.trafficValue', { in: sfu.stats.inPps, out: sfu.stats.outPps, peers: sfu.stats.peers })]);
+    setHtml($('#admin-sfu'), kvHtml(sfuRows) + (sfu.mode === 'mesh' ? `<small>${esc(tr('app.admin.sfu.meshHint'))}</small>` : '')
+      + (sfu.localOnly ? `<small class="admin-warn">${esc(tr('app.admin.sfu.localOnly'))}</small>` : ''));
+    const backupRows = [['app.admin.backup.policy', backup.enabled ? tr('app.admin.backup.every', { hours: backup.intervalHours, keep: backup.keep }) : tr('app.admin.backup.off')],
+      ['app.admin.backup.last', backup.lastAt ? `${time.format(backup.lastAt)} · ${sizeText(backup.lastSize)}` : tr('app.admin.backup.never')]];
+    if (backup.lastError) backupRows.push(['app.admin.backup.error', backup.lastError, true]);
+    setHtml($('#admin-backup'), kvHtml(backupRows));
+    setHtml($('#admin-errors'), errors.length ? errors.map(item => `<div class="ban-row"><div><strong class="truncate">${esc(tr(`app.admin.source.${item.source}`))} · ${time.format(item.at)}</strong><small>${esc(item.message)}</small></div></div>`).join('')
+      : `<p class="empty">${tr('app.admin.errorsEmpty')}</p>`);
+    // 网络与发信
+    setBadge($('#admin-smtp-badge'), smtp);
+    setTip($('#admin-smtp-badge'), smtp.configured ? `${smtp.host}:${smtp.port} · ${smtp.from}` : '');
+    const mail = $('#admin-smtp-config').elements;
+    const mine = smtp.source === 'panel';
+    mail.host.value = mine ? smtp.host : '';
+    mail.port.value = mine ? smtp.port : 465;
+    mail.secure.value = mine ? smtp.secure : '1';
+    mail.user.value = mine ? smtp.user : '';
+    mail.from.value = mine ? smtp.from : '';
+    mail.pass.value = '';
+    mail.pass.placeholder = mine && smtp.hasPass ? tr('app.admin.secretSaved') : '';
+    $('#admin-smtp-clear').hidden = !mine;
+    $('#admin-smtp-form').hidden = !smtp.configured;
+    setBadge($('#admin-turn-badge'), turn);
+    const relay = $('#admin-turn-form').elements;
+    relay.urls.value = turn.source === 'panel' ? turn.urls.join('\n') : '';
+    relay.urls.placeholder = turn.source === 'env' ? turn.urls.join('\n') : tr('ui.adminTurnUrlsHint');
+    relay.secret.value = '';
+    relay.secret.placeholder = turn.source === 'panel' && turn.hasSecret ? tr('app.admin.secretSaved') : '';
+    relay.relayOnly.checked = turn.relayOnly;
+    $('#admin-turn-clear').hidden = turn.source !== 'panel' && turn.relayOnly === turn.envRelayOnly;
+    // 全服策略
     const form = $('#admin-system-form').elements;
-    form.defaultGuildId.replaceChildren(...guilds.map(item => new Option(`${item.name} · ${item.number}`, item.id, false, item.id === system.defaultGuildId)));
+    form.siteName.value = system.siteName;
     form.allowUserCreateGuild.checked = system.allowUserCreateGuild || system.envAllowUserCreateGuild;
     form.allowUserCreateGuild.disabled = system.envAllowUserCreateGuild;
     $('#admin-create-env').hidden = !system.envAllowUserCreateGuild;
@@ -810,15 +857,13 @@ export function initDialogs(ctx) {
     const hint = system.envRequireEmailVerify ? 'app.admin.verifyEnv' : smtp.configured ? '' : 'app.admin.verifyNeedsSmtp';
     $('#admin-verify-hint').hidden = !hint;
     setText($('#admin-verify-hint'), hint && tr(hint));
-    setText($('#admin-smtp-status'), smtp.configured ? tr('app.admin.smtpOn', { host: smtp.host, port: smtp.port, from: smtp.from }) : tr('app.admin.smtpOff'));
-    $('#admin-smtp-form').hidden = !smtp.configured;
-    // 全部社区:首字 / 标志、名称(默认社区带标签)、频道号与所有者、人数;已加入的可「前往」,不止一个社区时可「解散」
+    // 全部社区:首字 / 标志、名称、频道号与所有者、人数;已加入的可「前往」,不止一个社区时可「解散」
     setHtml($('#admin-guild-list'), guilds.map(item => {
       const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc([...item.name.trim()][0] || '#');
       const info = `${tr('app.guild.number', { number: item.number })} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
       const counts = tr('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
       return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')}">${face}</span>`
-        + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong>${item.id === system.defaultGuildId ? `<span class="badge" style="--badge:var(--green)">${tr('app.admin.default')}</span>` : ''}</span>`
+        + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong></span>`
         + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small></div>`
         + `${item.isMember ? `<button class="button" type="button" data-admin-go="${esc(item.id)}">${tr('app.admin.go')}</button>` : ''}`
         + `${guilds.length > 1 ? `<button class="button danger" type="button" data-admin-delete="${esc(item.id)}">${tr('app.admin.delete')}</button>` : ''}</div>`;
@@ -828,30 +873,70 @@ export function initDialogs(ctx) {
     const section = event.target.closest('[data-section]')?.dataset.section;
     if (section) openAdmin(section);
   };
-  // 全服策略:置灰(被环境变量强制、或没配发信)的开关不提交,服务端只改带了的项。
+  // 站长面板的保存类请求:禁用按钮 → 请求 → 用回来的概览重画并提示。
   // 不用 bindForm:它在成功后 reset 表单,会把刚回填的已保存值清掉
-  $('#admin-system-form').onsubmit = async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const { defaultGuildId, allowUserCreateGuild, maxGuildsPerUser, requireEmailVerify } = form.elements;
-    const submit = form.querySelector('[type=submit]');
-    submit.disabled = true;
+  async function adminPost(button, path, payload, done) {
+    button.disabled = true;
     try {
-      const view = await api('/api/admin/system', { defaultGuildId: defaultGuildId.value, maxGuildsPerUser: Number(maxGuildsPerUser.value),
-        ...(!allowUserCreateGuild.disabled && { allowUserCreateGuild: allowUserCreateGuild.checked }), ...(!requireEmailVerify.disabled && { requireEmailVerify: requireEmailVerify.checked }) });
+      const view = await api(path, payload);
       adminRun++;
       renderAdmin(view);
-      notify(tr('app.admin.saved'));
+      notify(tr(done));
     } catch (error) {
       notify(error.message);
     } finally {
-      submit.disabled = false;
+      button.disabled = false;
     }
+  }
+  // 全服策略:置灰(被环境变量强制、或没配发信)的开关不提交,服务端只改带了的项
+  $('#admin-system-form').onsubmit = event => {
+    event.preventDefault();
+    const { siteName, allowUserCreateGuild, maxGuildsPerUser, requireEmailVerify } = event.currentTarget.elements;
+    adminPost(event.submitter, '/api/admin/system', { siteName: siteName.value, maxGuildsPerUser: Number(maxGuildsPerUser.value),
+      ...(!allowUserCreateGuild.disabled && { allowUserCreateGuild: allowUserCreateGuild.checked }), ...(!requireEmailVerify.disabled && { requireEmailVerify: requireEmailVerify.checked }) }, 'app.admin.saved');
   };
+  // 发信预设:只填主机、端口与加密方式,账号与授权码由站长自己填
+  $('#admin-smtp-presets').onclick = event => {
+    const host = event.target.closest('[data-smtp-preset]')?.dataset.smtpPreset;
+    if (!host) return;
+    const mail = $('#admin-smtp-config').elements;
+    mail.host.value = host;
+    mail.port.value = 465;
+    mail.secure.value = '1';
+    mail.user.focus();
+    notify(tr('app.admin.presetFilled', { host }));
+  };
+  // 密码 / 密钥留空不提交(服务端沿用已保存的)
+  $('#admin-smtp-config').onsubmit = event => {
+    event.preventDefault();
+    const { host, port, secure, user, pass, from } = event.currentTarget.elements;
+    adminPost(event.submitter, '/api/admin/smtp', { host: host.value, port: Number(port.value), secure: secure.value, user: user.value, from: from.value, ...(pass.value && { pass: pass.value }) }, 'app.admin.smtpSaved');
+  };
+  $('#admin-smtp-clear').onclick = event => adminPost(event.currentTarget, '/api/admin/smtp', { clear: true }, 'app.admin.envRestored');
+  $('#admin-turn-form').onsubmit = event => {
+    event.preventDefault();
+    const { urls, secret, relayOnly } = event.currentTarget.elements;
+    adminPost(event.submitter, '/api/admin/turn', { urls: urls.value, ...(secret.value && { secret: secret.value }), relayOnly: relayOnly.checked }, 'app.admin.turnSaved');
+  };
+  $('#admin-turn-clear').onclick = event => adminPost(event.currentTarget, '/api/admin/turn', { clear: true }, 'app.admin.envRestored');
   bindForm('#admin-smtp-form', async values => {
     await api('/api/admin/smtp-test', { to: values.to, lang: ctx.lang });
     notify(tr('app.admin.testSent', { email: values.to }));
   }, false);
+  // 立即备份:成功后提示文件名与大小,重拉概览刷新备份卡片;下载快照是普通的下载链接,不离开页面
+  $('#admin-backup-now').onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await api('/api/admin/backup-now', {});
+      notify(tr('app.admin.backup.done', { file: result.file, size: sizeText(result.size) }));
+      openAdmin('overview');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
   // 前往:关掉站长管理、切到该社区;解散:走共用危险确认框,成功后原地刷新全服列表
   $('#admin-guild-list').onclick = async event => {
     const go = event.target.closest('[data-admin-go]')?.dataset.adminGo;

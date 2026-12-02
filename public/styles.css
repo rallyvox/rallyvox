@@ -348,8 +348,8 @@ a.button.block { display: flex; }
 .invite-card { display: grid; justify-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .invite-card h3 { color: var(--text); font-size: var(--fs-md); }
 .composer { flex: none; display: flex; gap: 8px; padding: 8px 16px 12px; }
-.composer input, .modal input, .modal select, .eg-join input { width: 100%; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.composer input:focus, .modal input:focus, .modal select:focus, .eg-join input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
+.composer input, .modal input, .modal select, .eg-join input, .guild-discover input { width: 100%; min-width: 0; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.composer input:focus, .modal input:focus, .modal select:focus, .eg-join input:focus, .guild-discover input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 
 /* 底部按住说话栏 */
 /* 用网格固定比例 + 容器查询,按钮文字不换行、不被挤变形 */
@@ -446,8 +446,26 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .admin-face img { width: 100%; height: 100%; object-fit: cover; }
 .admin-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* 社区行里是不折行的截断文字:列宽限定为内容区宽,免得网格列被最长的一行撑开 */
-#admin-guild-list { grid-template-columns: minmax(0, 1fr); }
+#admin-guild-list, #admin-errors { grid-template-columns: minmax(0, 1fr); }
 .admin-counts { font-variant-numeric: tabular-nums; }
+/* 概览与运维:键值行(左键名右值;整行说明用 small,告警用 --danger);网络与发信:标题 + 状态徽标、发信预设、按钮行 */
+.admin-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; font-size: var(--fs-sm); }
+.admin-kv > span { color: var(--muted); }
+.admin-kv > strong { min-width: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.admin-kv > small { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-xs); }
+.admin-kv .admin-warn { color: var(--danger); }
+.admin-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.admin-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin-presets small { color: var(--muted); font-size: var(--fs-xs); }
+/* 发信预设按界面语言给:中文 QQ 邮箱 / 163 邮箱,英文 Gmail / Zoho Mail,Resend 两边都有 */
+:root:lang(en) [data-preset-lang='zh-CN'], :root:not(:lang(en)) [data-preset-lang='en'] { display: none; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-actions .button.primary { min-width: 96px; }
+#admin-errors .empty, .discover-list .empty { margin: 12px auto; }
+/* 发现公开社区:标题 + 搜索框 + 限高滚动的列表(「加入社区」弹窗与零社区引导页共用) */
+.guild-discover { width: 100%; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
+.guild-discover h3 { font-size: var(--fs-md); }
+.discover-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 240px; overflow-y: auto; }
 dialog::backdrop { background: #0b1a1166; backdrop-filter: blur(2px); }
 .dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 36px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 36px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }
@@ -598,6 +616,7 @@ audio { display: none; }
 .auth-form input[type=checkbox] { accent-color: var(--green); }
 .auth-form p { color: var(--muted); font-size: var(--fs-sm); }
 .auth-form .text-button { justify-self: center; }
+.auth-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; }
 .invite-form { display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 8px; align-items: end; }
 .invite-form label { display: grid; gap: 4px; font-size: var(--fs-sm); font-weight: 600; }
 .invite-form select { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }

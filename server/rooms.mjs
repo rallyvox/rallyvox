@@ -1,16 +1,22 @@
 // 频道与语音:成员资料、进出频道、说话、马甲、频道管理、社区资料、麦序、管理操作、转发接入与直连信令;单服多社区管理与站长管理面板
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream, statSync, unlink } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
 import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, roles } from '../public/model.js';
 import { findInvite, newMembership, useInvite, validEmail } from './auth.mjs';
-import { sendMail, smtpInfo } from './smtp.mjs';
-import { banned, canCreateGuild, clearTalk, data, defaultGuildId, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
-import { routeVoice, sfuOffer, sfuSend, voiceRouteKeys, voiceSlots } from './sfu.mjs';
+import { backupStatus, banned, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceRouteKeys, voiceSlots } from './sfu.mjs';
+import { smtpInfo } from './smtp.mjs';
 
 const signalAttempts = registerLimiter(new Map(), 10_000);
 const voiceOfferAttempts = registerLimiter(new Map(), 60_000);
 const smtpTestAttempts = registerLimiter(new Map(), 60_000);
+const backupAttempts = registerLimiter(new Map(), 60_000);
+const downloadAttempts = registerLimiter(new Map(), 60_000);
+const publicSearches = registerLimiter(new Map(), 60_000);
 
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
@@ -521,23 +527,89 @@ export const routes = {
     }
     if (input.requireEmailVerify !== undefined) {
       if (typeof input.requireEmailVerify !== 'boolean') reject(400, 'err.params');
-      if (input.requireEmailVerify && !smtpInfo().configured) reject(400, 'err.smtpNotConfigured');
+      if (input.requireEmailVerify && !currentSmtpInfo().configured) reject(400, 'err.smtpNotConfigured');
       system.requireEmailVerify = input.requireEmailVerify;
     }
+    // 站点名称:裸域名访问登录页时展示,留空则显示社区名
+    if (input.siteName !== undefined) {
+      if (typeof input.siteName !== 'string') reject(400, 'err.params');
+      system.siteName = text(input.siteName, 28);
+    }
     persist({ ...data, system });
-    // 在线的人随即收到新的 canCreateGuild 与 emailVerify
+    // 在线的人随即收到新的 canCreateGuild、emailVerify 与 siteName
     notify();
     return reply(res, 200, adminOverview(user));
   },
+  // 发信热配置:保存后立即用于验证码与测试邮件;{ clear: true } 清掉面板配置回落环境变量(回落后没有可用发信就顺带关掉邮箱验证)
+  '/api/admin/smtp': ({ res, input, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    const system = { ...data.system };
+    if (input.clear === true) {
+      system.smtp = null;
+      if (system.requireEmailVerify === true && !smtpInfo(null).configured) system.requireEmailVerify = false;
+    } else {
+      const host = text(input.host, 120);
+      if (!/^[A-Za-z0-9.:-]+$/.test(host)) reject(400, 'err.smtpHost');
+      const port = input.port ?? 465;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) reject(400, 'err.params');
+      if (!['1', 'starttls', '0'].includes(input.secure)) reject(400, 'err.params');
+      const smtpUser = text(input.user, 120);
+      if (/[\r\n]/.test(smtpUser) || (input.pass !== undefined && typeof input.pass !== 'string')) reject(400, 'err.params');
+      // 密码留空不改(改端口、发件人时不用重填);clearPass 显式清空
+      const pass = input.clearPass === true ? '' : input.pass || data.system.smtp?.pass || '';
+      if (pass.length > 256 || /[\r\n]/.test(pass)) reject(400, 'err.params');
+      const from = validEmail(text(input.from, 120) || smtpUser);
+      system.smtp = { host, port, secure: input.secure, user: smtpUser, pass, from };
+    }
+    persist({ ...data, system });
+    // 发信可用与否会改变 emailVerify
+    notify();
+    return reply(res, 200, adminOverview(user));
+  },
+  // 中继热配置:地址与密钥、强制中继开关;在线的人随推送收到新的 iceRelayOnly,下次建连 / 重连起用新凭据(已在语音里的不踢断)
+  '/api/admin/turn': ({ res, input, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    const old = data.system.turn;
+    let turn = null;
+    if (input.clear !== true) {
+      // 地址:逗号或换行分隔的字符串,或字符串数组;没传则沿用面板已存的
+      const raw = input.urls === undefined ? old?.urls || [] : typeof input.urls === 'string' ? input.urls.split(/[,\n]/) : input.urls;
+      if (!Array.isArray(raw) || raw.some(url => typeof url !== 'string')) reject(400, 'err.turnUrls');
+      const urls = raw.map(url => url.trim()).filter(Boolean);
+      if (urls.length > 8 || urls.some(url => url.length > 200 || !/^(?:turns?|stuns?):[^\s]+$/i.test(url))) reject(400, 'err.turnUrls');
+      if (input.secret !== undefined && typeof input.secret !== 'string') reject(400, 'err.params');
+      // 密钥留空不改;clearSecret 显式清空。地址与密钥都空时这一组回落环境变量
+      const secret = input.clearSecret === true ? '' : input.secret || old?.secret || '';
+      if (secret.length > 256) reject(400, 'err.params');
+      if (input.relayOnly !== undefined && typeof input.relayOnly !== 'boolean') reject(400, 'err.params');
+      turn = { urls, secret, relayOnly: input.relayOnly ?? old?.relayOnly ?? null };
+    }
+    persist({ ...data, system: { ...data.system, turn } });
+    notify();
+    return reply(res, 200, adminOverview(user));
+  },
+  // 立即在线备份:与定时备份同一目录、同一份数滚动保留;只回文件名,不回服务器路径
+  '/api/admin/backup-now': ({ res, user }) => {
+    if (!user.superAdmin) reject(403, 'err.superAdminOnly');
+    limitMember(backupAttempts, user.id, 60_000, 2, 'err.attempts');
+    let result;
+    try {
+      result = runBackupNow();
+    } catch (error) {
+      console.error('立即备份失败', error.message);
+      reject(500, 'err.backupFailed');
+    }
+    return reply(res, 200, { ok: true, file: basename(result.file), size: result.size, at: result.at, backup: { ...backupStatus } });
+  },
   '/api/admin/smtp-test': async ({ res, input, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');
-    if (!smtpInfo().configured) reject(400, 'err.smtpNotConfigured');
+    if (!currentSmtpInfo().configured) reject(400, 'err.smtpNotConfigured');
     const to = validEmail(input.to);
     limitMember(smtpTestAttempts, user.id, 60_000, 3, 'err.attempts');
     const lang = input.lang === 'en' ? 'en' : 'zh-CN';
     const product = t(lang, 'product.name');
     try {
-      await sendMail({ to, subject: t(lang, 'mail.testSubject', { product }), text: t(lang, 'mail.testText', { product }) });
+      await sendSystemMail({ to, subject: t(lang, 'mail.testSubject', { product }), text: t(lang, 'mail.testText', { product }) });
     } catch (error) {
       console.warn('测试邮件发送失败', error.message);
       reject(502, 'err.emailSendFailed');
@@ -546,15 +618,19 @@ export const routes = {
   },
 };
 
-// 站长面板的全服概览:统计、全服策略(含环境变量是否强制开启)、发信配置(不含账号密码)、全部社区(含站长没加入的)
+// 站长面板的全服概览:统计、全服策略(含环境变量是否强制开启)、发信与中继配置(不含密码与密钥)、转发服务与备份状态、最近运行错误(已抹掉路径)、全部社区(含站长没加入的)
 function adminOverview(user) {
   const voice = new Map();
   for (const spot of presence.values()) voice.set(spot.guildId, (voice.get(spot.guildId) || 0) + 1);
   return {
     stats: { guilds: data.guilds.length, users: data.users.length, online: streams.size, inVoice: presence.size },
-    system: { defaultGuildId: defaultGuildId(), allowUserCreateGuild: data.system.allowUserCreateGuild === true, envAllowUserCreateGuild: process.env.ALLOW_USER_CREATE_GUILD === '1',
+    system: { defaultGuildId: defaultGuildId(), siteName: data.system.siteName || '', allowUserCreateGuild: data.system.allowUserCreateGuild === true, envAllowUserCreateGuild: process.env.ALLOW_USER_CREATE_GUILD === '1',
       maxGuildsPerUser: data.system.maxGuildsPerUser, requireEmailVerify: data.system.requireEmailVerify === true, envRequireEmailVerify: process.env.SMTP_REQUIRE_VERIFY === '1' },
-    smtp: smtpInfo(),
+    smtp: currentSmtpInfo(),
+    turn: turnInfo(),
+    sfu: { ...sfuStatus(), mode: sfuBin ? 'sfu' : 'mesh', slots: sfuBin ? sfuSlots : 0, localOnly: sfuLocalOnly },
+    backup: { ...backupStatus },
+    errors: recentErrors.slice(-30).reverse(),
     guilds: data.guilds.map(guild => {
       const g = guildData(guild.id);
       const view = guildView(g);
@@ -571,5 +647,40 @@ export const early = {
     if (!member) reject(401, 'err.join', termParams());
     if (!member.superAdmin) reject(403, 'err.superAdminOnly');
     return reply(res, 200, adminOverview(member));
+  },
+  // 下载数据库快照:VACUUM INTO 导出到系统临时目录的一次性文件,流式发出;读完、出错或客户端中断都会关掉读流并删掉临时文件
+  'GET /api/admin/backup-download': ({ res, member }) => {
+    if (!member) reject(401, 'err.join', termParams());
+    if (!member.superAdmin) reject(403, 'err.superAdminOnly');
+    limitMember(downloadAttempts, member.id, 60_000, 3, 'err.attempts');
+    const file = join(tmpdir(), `rallyvox-snap-${Date.now()}-${randomBytes(4).toString('hex')}.db`);
+    store.backup(file);
+    const now = new Date();
+    const pad = value => String(value).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="rallyvox-${stamp}.db"`, 'Cache-Control': 'no-store', 'Content-Length': statSync(file).size });
+    const stream = createReadStream(file);
+    // 读流关闭(文件句柄已释放)后再删:Windows 上句柄没关时删不掉
+    stream.on('close', () => unlink(file, () => {}));
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  },
+  // 发现公开社区:只列开启了「凭频道号加入」(publicJoin)的社区,私密社区哪怕精确搜频道号也不出现。
+  // q 为空列默认列表;去掉首尾空白与开头的 # 后,纯数字按频道号前缀(也匹配名称),其余按名称包含;按人数多到少、创建早到晚,最多 20 条
+  'GET /api/guilds/public': ({ res, member, searchParams }) => {
+    if (!member) reject(401, 'err.join', termParams());
+    limitMember(publicSearches, member.id, 60_000, 30, 'err.attempts');
+    const q = text(searchParams.get('q') || '', 40).replace(/^#/, '').trim().toLowerCase();
+    const digits = /^\d+$/.test(q.replace(/\s/g, '')) ? q.replace(/\s/g, '') : '';
+    const mine = new Set(guildIdsOf(member.id));
+    const guilds = data.guilds.filter(guild => guild.publicJoin === true).map(guild => {
+      const g = guildData(guild.id);
+      const view = guildView(g);
+      return { id: g.id, number: view.number, name: view.name, intro: view.intro, accent: view.accent, logo: view.logo, memberCount: g.members.length, joined: mine.has(g.id), createdAt: guild.createdAt || 0 };
+    }).filter(item => !q || item.name.toLowerCase().includes(q) || (digits && String(item.number).startsWith(digits)))
+      .sort((a, b) => b.memberCount - a.memberCount || a.createdAt - b.createdAt).slice(0, 20)
+      .map(({ createdAt, ...item }) => item);
+    return reply(res, 200, { guilds });
   },
 };
