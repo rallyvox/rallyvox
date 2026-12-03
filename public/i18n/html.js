@@ -213,7 +213,7 @@ export const zh = {
   'ui.groupName': '权限组名称',
   'ui.accessGroupsHint': '权限组只管频道准入,与马甲身份互不影响;一人可属于多个组。在频道设置里选「仅限指定权限组进入」后,还可以把频道对组外的人隐藏。',
   'ui.memberGroups': '设置权限组',
-  'ui.memberGroupsHint': '密室组(被隐藏频道限定的组)只能由频道所有者、或自己也在该组的总管理分配。',
+  'ui.memberGroupsHint': '私密频道组(被隐藏频道限定的组)只能由频道所有者、或自己也在该组的总管理分配。',
   'ui.botTokenOnce': '令牌只显示这一次,请立即复制保存。',
   'ui.eveTitle': '游戏集成(EVE Online)',
   'ui.eveEnabled': '启用 EVE Online 登录',

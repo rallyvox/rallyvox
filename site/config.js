@@ -20,6 +20,11 @@ export default {
   image: 'ghcr.io/rallyvox/rallyvox:stable',
   // 内测反馈:Issues 必填;Discussions 需要先在仓库设置里开启,没开就留空
   issuesUrl: `${repo}/issues`,
+  // 插件与集成页(plugins.html):官方插件仓库与 Bot API 中英文档;仓库留空则不显示对应的 GitHub 按钮
+  seatPluginRepo: 'https://github.com/rallyvox/seat-connector-rallyvox',
+  aaPluginRepo: 'https://github.com/rallyvox/aa-rallyvox',
+  botApiZh: `${repo}/blob/main/docs/BOT-API.md`,
+  botApiEn: `${repo}/blob/main/docs/BOT-API.en.md`,
   discussionsUrl: `${repo}/discussions`,
   // 可选入口:体验服地址、交流群链接、反馈邮箱
   demoUrl: 'https://us.rallyvox.app/#invite=44i4WM2kU-I',

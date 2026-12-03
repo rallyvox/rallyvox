@@ -392,7 +392,7 @@ docker compose up -d
 
 ## 五、运行状态与排查
 
-- 在「社区资料 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
+- 在「社区设置 → 外部对接与推送 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
 - `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志。
 - 日志:`journalctl -u echo-guild`;自动更新记录:`journalctl -u echo-guild-pull`。
 

@@ -61,6 +61,7 @@ function render() {
   $('#deploy-foot').textContent = fill(t('deploy.foot'));
   // 教程链接带上当前语言;部署文档按语言指向中文或英文版
   for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}${el.dataset.guide ? '#' + el.dataset.guide : ''}`;
+  for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
   for (const el of $$('[data-href="docs"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'docsEn' : 'docsZh'];
   const toggle = $('#theme-toggle');
   toggle.innerHTML = icon(theme === 'dark' ? 'i-sun' : 'i-moon');

@@ -390,7 +390,7 @@ docker compose up -d
 
 ## 5. Monitoring & Troubleshooting
 
-- Create a read-only Bot API token with only `ops:read` under **Community Settings → Bot API Tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
+- Create a read-only Bot API token with only `ops:read` under **Community settings → Integrations → API tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
 - Set `SFU_STATS=1` to log SFU packet rates every 5 seconds.
 - Systemd logs: `journalctl -u echo-guild` and `journalctl -u echo-guild-docker-pull`.
 

@@ -6,7 +6,7 @@
 
 ## 1. 令牌
 
-- 在「社区资料 → 外部接口令牌」创建(仅 MA 及以上)。每个实例最多 10 个。
+- 在「社区设置 → 外部对接与推送 → 外部接口令牌」创建(仅 MA 及以上)。每个实例最多 10 个。
 - 明文格式 `rvx_bot_<43 位>`,**只在创建时显示一次**;服务端只存 SHA-256 摘要,列表里只显示前 12 位。
 - 权限范围(至少选一项):
 
@@ -43,6 +43,7 @@ Content-Type: application/json
 | 401 | `err.botToken` | 令牌缺失、无效或已吊销 |
 | 403 | `err.botScope` | 令牌没有该权限范围 |
 | 403 | `err.botProtectedRole` | 目标是 OW / VP / MA |
+| 403 | `err.botCrossGuild` | 签发激活链接时,对方还加入了其他社区(或是站长),见 3.4 |
 | 403 | `err.banned` | 同步的账号、昵称或外部身份在本社区黑名单里(防止定时同步把已拉黑的人拉回来) |
 | 404 | `err.banMissing` | 黑名单条目不存在 |
 | 404 | `err.memberMissing` | 成员不存在 |
@@ -122,7 +123,7 @@ Content-Type: application/json
 ```
 
 - 链接 **15 分钟内有效、只能用一次**;仅存在服务端内存,服务重启后作废。
-- 频道所有者、总管理、全频道管理员(OW / VP / MA)不能被激活,返回 `403 err.botProtectedRole`;其余成员(含已设本地密码的)都可以。
+- 频道所有者、总管理、全频道管理员(OW / VP / MA)不能被激活,返回 `403 err.botProtectedRole`;还加入了其他社区(或是站长)的账号也不能,返回 `403 err.botCrossGuild`(一个社区的令牌不能签发可登录其他社区的链接,请本人用自己的账号密码登录);其余成员(含已设本地密码的)都可以。
 - 浏览器打开链接先看到一个**确认页**(`GET`,不消费令牌,所以聊天软件的链接预览不会把它用掉);玩家点「确认登录」后由页面提交 `POST /api/auth/activate`(表单字段 `token`,校验同源),这时才消费令牌、签发登录 Cookie 并跳到首页(同账号其他已登录页面会被顶下线)。
 - 提交后:失效 / 已用过跳 `/#eve_err=state`;昵称或设备在黑名单中跳 `/#eve_err=banned`。
 - 请通过私信等私密渠道发给本人,**不要发到公开频道**。
@@ -257,7 +258,7 @@ Content-Type: application/json
    - **`delete_user`**(退团、失去资格):`DELETE /members/:id`;进了黑名单的用 `DELETE /members/:id?ban=1&reason=...`,还没进过语音的黑名单角色用 `POST /bans` 预拉黑。成员 id 可用 `GET /members?provider=eve&externalId=<角色 ID>` 查到。
 3. 作战通知:在 AA 的 Fleet Operations 等插件里调用 `POST /alerts`;记语音 PAP 时用 `GET /members?room=<作战频道 id>` 抓实时花名册。
 
-### SeAT 5(`eveseat/web: ^5.0` + `warlof/seat-connector`)
+### SeAT 5(`eveseat/web: ^5.0` + `warlof/seat-connector: ^3.0`;2.x 只支持 SeAT 4)
 
 1. 创建令牌(同上)。
 2. 实现一个 connector 驱动,在其 Client 中:

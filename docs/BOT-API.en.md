@@ -6,7 +6,7 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 
 ## 1. Tokens
 
-- Created under **Community Settings → Bot API Tokens** (Server Admin `MA` and above). Up to 10 tokens per instance.
+- Created under **Community settings → Integrations → API tokens** (Server Admin `MA` and above). Up to 10 tokens per instance.
 - Plaintext format: `rvx_bot_<43 chars>`, **shown once at creation time**. The server stores only the SHA-256 digest and displays the first 12 characters in the token list.
 - Scopes (at least one required):
 
@@ -43,6 +43,7 @@ Content-Type: application/json
 | 401 | `err.botToken` | Missing, invalid, or revoked token |
 | 403 | `err.botScope` | Token lacks the required scope |
 | 403 | `err.botProtectedRole` | Target member is OW / VP / MA |
+| 403 | `err.botCrossGuild` | Issuing an activation link for a member who also belongs to other communities (or is the site admin); see 3.4 |
 | 403 | `err.banned` | The synced account, nickname or external identity is on this community's ban list (stops scheduled syncs from bringing banned players back) |
 | 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
@@ -137,7 +138,7 @@ Send `{ "memberId": "<uuid>" }` or `{ "provider": "eve", "externalId": "9001" }`
 ```
 
 - Valid for **15 minutes**, **single-use**, held in server memory only (invalidated on server restart).
-- Protected roles (`OW` / `VP` / `MA`) cannot be activated (`403 err.botProtectedRole`).
+- Protected roles (`OW` / `VP` / `MA`) cannot be activated (`403 err.botProtectedRole`). Neither can accounts that also belong to other communities or the site admin (`403 err.botCrossGuild`): one community's token must not issue a link that signs in to other communities, so these members sign in with their own username and password.
 - Opening the link renders a confirmation page (`GET`, does **not** consume the token, preventing chat link-preview bots from burning it). Clicking Confirm submits a same-origin `POST /api/auth/activate` (`token` form field), which consumes the token, sets the login session cookie (signing out other sessions for that account), and redirects to `/`.
 - On error after submission: expired/used redirects to `/#eve_err=state`; banned name/device redirects to `/#eve_err=banned`.
 - Always deliver activation links privately (e.g. DM or authenticated portal), **never in public channels**.
@@ -280,7 +281,7 @@ If you also use built-in EVE SSO, set the role authority under **EVE Integration
    - **`delete_user`**: look up the member ID via `GET /api/v1/members?provider=eve&externalId=<char-id>` and call `DELETE /api/v1/members/:id`; for blacklisted players use `DELETE /api/v1/members/:id?ban=1&reason=...`, and pre-ban characters who never joined with `POST /api/v1/bans`.
 3. Fleet pings: invoke `POST /api/v1/alerts` from your Fleet Operations plugin; for voice PAP, fetch the live roster with `GET /api/v1/members?room=<fleet-channel-id>`.
 
-### SeAT 5 (`eveseat/web: ^5.0` + `warlof/seat-connector`)
+### SeAT 5 (`eveseat/web: ^5.0` + `warlof/seat-connector: ^3.0`; 2.x only supports SeAT 4)
 
 1. Create a token with the same scopes as above.
 2. Implement a `seat-connector` driver client:

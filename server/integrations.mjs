@@ -313,7 +313,9 @@ function syncMember(g, members, input) {
   const roleChanged = next.role !== existing.role || next.scope !== existing.scope;
   const removed = (existing.groups || []).filter(id => !next.groups?.includes(id));
   const groupsChanged = removed.length > 0 || (next.groups || []).some(id => !existing.groups?.includes(id));
-  const changed = roleChanged || groupsChanged || next.name !== existing.name || JSON.stringify(next.identities) !== JSON.stringify(existing.identities);
+  // 比较外部身份时忽略 syncedAt(每次同步都是新时间戳),否则带 identities 的定时同步每轮都被判为有变化、整批写库与推送
+  const idsKey = list => JSON.stringify(list?.map(({ syncedAt, ...item }) => item));
+  const changed = roleChanged || groupsChanged || next.name !== existing.name || idsKey(next.identities) !== idsKey(existing.identities);
   if (!changed) next = existing;
   return { member: next, existing, created: false, guarded, shared, roleChanged, groupsChanged, removed, changed, members: changed ? members.map(item => (item.id === existing.id ? next : item)) : members };
 }

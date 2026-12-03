@@ -78,7 +78,10 @@ function render() {
   $('#lang-toggle').title = $('#lang-toggle').ariaLabel = t('nav.langTitle');
   // 顶栏角色锚点(桌面)、手机分段跳转条、左侧目录
   const roles = sections.map(section => `<a href="#${section.id}">${escape(section.short)}</a>`).join('');
-  $('#role-links').innerHTML = $('#role-jump').innerHTML = roles;
+  // 桌面顶栏在角色锚点后面多一个跨页入口「插件」(与首页、插件页统一);手机跳转条只放本页锚点
+  $('#role-links').innerHTML = roles + `<a href="plugins.html?lang=${lang}">${escape(t('nav.plugins'))}</a>`;
+  $('#role-jump').innerHTML = roles;
+  for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
   $('#toc').innerHTML = sections.map(section => `<li><a href="#${section.id}" data-toc="${section.id}">${escape(section.short)}</a><ol>`
     + section.blocks.filter(item => item.h3).map(item => `<li><a href="#${item.id}" data-toc="${item.id}">${inline(item.h3)}</a></li>`).join('') + '</ol></li>').join('');
   codes = 0;

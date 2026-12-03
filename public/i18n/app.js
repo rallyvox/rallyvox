@@ -214,7 +214,7 @@ export const zh = {
   'app.groups.renamePrompt': '新的权限组名称(原名「{name}」):',
   'app.groups.deleteConfirm': '删除权限组「{name}」?成员身上的这个组会一并清掉。',
   'app.groups.empty': '还没有权限组。',
-  'app.groups.locked': '密室组:只有频道所有者或已在该组的总管理能分配',
+  'app.groups.locked': '私密频道组:只有频道所有者或已在该组的总管理能分配',
   'app.groups.subject': '{name} 所属的权限组',
   'app.groups.saved': '已更新 {name} 的权限组',
   'app.member.groups': '权限组',
