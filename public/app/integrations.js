@@ -60,7 +60,7 @@ export function initIntegrations(ctx) {
     closeGameConfig();
   });
   bindForm('#bot-token-form', async values => {
-    const scopes = ['members:read', 'members:write', 'alerts:write', 'ops:read'].filter(scope => values[scope] === 'on');
+    const scopes = ['members:read', 'members:write', 'alerts:write', 'ops:read', 'audit:read'].filter(scope => values[scope] === 'on');
     if (!scopes.length) throw new Error(tr('app.bot.pickScope'));
     const { token } = await api('/api/bot-tokens', { name: values.name, scopes });
     $('#bot-token-value').value = token;

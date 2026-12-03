@@ -445,6 +445,7 @@ network_menu() {
         printf '%s\n' 'server {' "    listen $listen ssl;" "    server_name $base *.$base;" "    ssl_certificate     /etc/letsencrypt/live/$base/fullchain.pem;" "    ssl_certificate_key /etc/letsencrypt/live/$base/privkey.pem;" '    client_max_body_size 2m;' '    location / {' "        proxy_pass http://127.0.0.1:$PORT;" '        proxy_http_version 1.1;' '        proxy_set_header Host $host;' '        proxy_set_header X-Real-IP $remote_addr;' '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;' '        proxy_set_header X-Forwarded-Proto $scheme;' '        proxy_set_header Connection "";' '        proxy_buffering off;' '        proxy_read_timeout 3600s;' '    }' '}'
         echo
         say '  · 外部共享 Caddy(与本服务在同一 Docker 网络;第一段全局选项须放在 Caddyfile 最前面):' '  · A shared external Caddy (on the same Docker network as this server; the global options block must come first in the Caddyfile):'
+        say '    若主域名本身是根域名的子域(如 us.example.com + *.example.com),请删除原先单独的 us.example.com 站点块,统一交给 *.example.com 承接,否则 Caddy 会报 TLS 冲突。' '    If your main domain is itself a subdomain of the root (e.g. us.example.com + *.example.com), delete the separate us.example.com site block and let *.example.com serve it, or Caddy reports a TLS conflict.'
         echo
         printf '%s\n' '{' '	on_demand_tls {' "		ask http://$SERVICE:7419/internal/tls-ask" '	}' '}' '' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' "	reverse_proxy $SERVICE:7419 {" '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}'
         return 0
@@ -452,6 +453,8 @@ network_menu() {
       if grep -q '^# rallyvox-wildcard begin' "$DIR/Caddyfile"; then
         confirm '关闭泛子域名自动 HTTPS?(/g/前缀 短路径不受影响)' 'Turn off wildcard-subdomain HTTPS? (/g/prefix short paths keep working)' || return 0
         sed -i '/^# rallyvox-wildcard begin/,/^# rallyvox-wildcard end/d' "$DIR/Caddyfile"
+        # 启用时去掉了主站点块(主域名是根域名的子域):删完标记段已没有任何站点块,还原主站点块
+        grep -q '{' "$DIR/Caddyfile" || write_caddyfile
         env_del BASE_DOMAIN
         dc up -d
         dc restart caddy
@@ -464,10 +467,13 @@ network_menu() {
       base=$(printf '%s' "${ANSWER:-$domain}" | tr 'A-Z' 'a-z')
       printf '%s' "$base" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$' || { say "域名格式不对:$base" "Invalid domain: $base"; return 0; }
       cp "$DIR/Caddyfile" "$DIR/Caddyfile.bak-$(stamp)"
-      # 全局选项块须在 Caddyfile 最前面,子域站点块接在末尾;两段都带标记,关闭时整段删掉
+      # 全局选项块须在 Caddyfile 最前面,子域站点块接在末尾;两段都带标记,关闭时整段删掉。
+      # 主域名本身是根域名的一级子域(如 us.ab.com + ab.com)时不再保留它单独的站点块:与 *.ab.com 的按需签发块并存,TLS 握手会报 internal error;
+      # 主域名改由 *.ab.com 统一签发与反代(tls-ask 对主域名回 200),原文件已备份,关闭时自动还原主站点块
+      case "$domain" in *."$base") sub=${domain%."$base"} ;; *) sub='' ;; esac
       {
         printf '%s\n' '# rallyvox-wildcard begin' '{' '	on_demand_tls {' "		ask http://$SERVICE:7419/internal/tls-ask" '	}' '}' '# rallyvox-wildcard end'
-        cat "$DIR/Caddyfile"
+        case "$sub" in ''|*.*) cat "$DIR/Caddyfile" ;; esac
         printf '%s\n' '# rallyvox-wildcard begin' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' "	reverse_proxy $SERVICE:7419 {" '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}' '# rallyvox-wildcard end'
       } > "$DIR/Caddyfile.tmp"
       mv "$DIR/Caddyfile.tmp" "$DIR/Caddyfile"

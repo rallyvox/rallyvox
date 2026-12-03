@@ -445,7 +445,8 @@ export const routes = {
     // 拉黑只作用于本社区:移出本社区并禁止再加入,全局账号保留
     const subject = g.members.find(item => item.id === input.member);
     if (!subject || !canKickGuild(actor, subject)) reject(403, 'err.banMember');
-    const ban = { id: randomUUID(), guildId: g.id, userId: subject.id, name: subject.name, devices: subject.devices || [], reason: text(input.reason, 80), by: actor.name, at: Date.now() };
+    // 顺带记下对方绑定的外部身份(如 EVE 角色):换号走 SSO / 外部同步也进不来
+    const ban = { id: randomUUID(), guildId: g.id, userId: subject.id, name: subject.name, devices: subject.devices || [], externalIds: (subject.identities || []).map(item => `${item.provider}:${item.id}`), reason: text(input.reason, 80), by: actor.name, at: Date.now() };
     persistGuild(g, withLog({ ...g, bans: [...g.bans, ban], members: g.members.filter(item => item.id !== subject.id) }, actor, 'log.ban', subject, ban.reason));
     finishKick(g, subject, actor, notice('notice.banned', { name: actor.name }));
   },

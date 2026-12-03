@@ -1721,11 +1721,12 @@ document.querySelectorAll('dialog .close').forEach(button => { button.onclick = 
 // 带输入框时确定得到输入的文字,取消得到 null
 const confirmDialog = $('#confirm-dialog');
 confirmDialog.onclick = event => { if (event.target === confirmDialog) confirmDialog.close(); };
-function confirmBox(text, { danger = false, input = false } = {}) {
+// value:输入框的初始值(如重命名时带上原名)
+function confirmBox(text, { danger = false, input = false, value = '' } = {}) {
   const field = confirmDialog.querySelector('input');
   setText($('#confirm-text'), text);
   field.hidden = !input;
-  field.value = '';
+  field.value = value;
   $('#confirm-ok').classList.toggle('danger', danger);
   confirmDialog.returnValue = '';
   confirmDialog.showModal();
@@ -2117,6 +2118,8 @@ function menuItems(member) {
     }
   }
   if (canChangeRole(self, member, room, rooms().find(item => item.id === member.scope))) items.push({ action: 'role', label: tr('app.member.role'), icon: 'badge' });
+  // 横向权限组:MA 及以上可设(社区里还没有任何组时不出现;能动哪些组由弹窗与服务端按 canAssignGroup 判断)
+  if (isGlobal(self.role) && state.groups?.length) items.push({ action: 'groups', label: tr('app.member.groups'), icon: 'users' });
   if (canModerate(self, member, room)) {
     const muted = isGlobal(self.role) ? member.muted : member.mutedIn.includes(self.scope);
     items.push({ action: muted ? 'unmute' : 'mute', label: muted ? tr('app.member.unmute') : tr('app.member.mute'), icon: 'chat-off' });
@@ -2593,6 +2596,7 @@ $('#context-menu').onclick = async event => {
   }
   if (action.startsWith('move-')) return moveMember(id, action.slice('move-'.length));
   if (action === 'role') return openRoleDialog(member);
+  if (action === 'groups') return openMemberGroups(member);
   if (action.startsWith('q-')) {
     const queueAction = { 'q-add': 'add', 'q-up': 'up', 'q-down': 'down', 'q-remove': 'remove' }[action];
     return api('/api/queue', { room: member.room, action: queueAction, member: id }).catch(error => notify(error.message));
@@ -2959,7 +2963,7 @@ const ctx = {
 };
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
-    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog,
+    positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
   composers, clearDraft, updateMessage, removeMessage,

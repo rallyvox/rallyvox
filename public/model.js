@@ -81,9 +81,28 @@ export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(ac
 // 定向喊话、全公会广播
 export const canShout = role => isGlobal(role);
 
-// 进频道的身份规则:管理者不受限,否则看频道最低身份
+// ===== 横向频道权限组(与马甲阶梯正交):g.settings.groups 定义组,成员关系 groups 记所属组,频道 allowedGroups 限定准入 =====
+export const maxGroups = 100;
+// 成员是否持有频道 allowedGroups 里的任一组
+export const inGroups = (member, room) => Boolean(room.allowedGroups?.some(id => member.groups?.includes(id)));
+// 达到频道最低身份(没设则不限)
+const meetsRole = (member, room) => !room.minRole || rank(member.role) <= rank(room.minRole);
+// 密室组:被任一隐藏频道的 allowedGroups 引用
+export const isSecretGroup = (groupId, rooms) => rooms.some(room => room.hidden && room.allowedGroups?.includes(groupId));
+// 增删改权限组定义:OW / VP(站长另由服务端放行)
+export const canManageGroups = member => Boolean(member) && rank(member.role) >= 0 && rank(member.role) <= rank('vp');
+// 给成员分配 / 撤销某个组:OW 任意;VP 普通组与自己已持有的密室组;MA 只能动普通组(站长另由服务端放行)
+export function canAssignGroup(actor, groupId, rooms) {
+  if (actor?.role === 'owner') return true;
+  const secret = isSecretGroup(groupId, rooms);
+  if (actor?.role === 'vp') return !secret || Boolean(actor.groups?.includes(groupId));
+  return actor?.role === 'ma' && !secret;
+}
+
+// 进频道的身份规则:管理者不受限,否则看频道最低身份;设了权限组的频道须同时达到最低身份并持有其中一组
 function enterRule(member, room, guild) {
   if (guild?.guestsReceptionOnly && member.role === 'guest' && room.id !== guild.reception) return false;
+  if (room?.allowedGroups?.length) return manages(member, room) || (meetsRole(member, room) && inGroups(member, room));
   return !room?.minRole || manages(member, room) || rank(member.role) <= rank(room.minRole);
 }
 // 进频道校验:隐藏频道(或其上级是隐藏频道)须先看得到;rooms 是该社区的全部频道,不传时只看频道本身的隐藏标记
@@ -98,6 +117,8 @@ export function canSeeRoom(member, room, guild, rooms) {
   const parent = room.parent && rooms?.find(item => item.id === room.parent);
   if (parent && !canSeeRoom(member, parent, guild, rooms)) return false;
   if (!room.hidden) return true;
+  // 按组隐藏的密室:只有 OW 兜底,其余(含 VP / MA)须持有其中一组并达到最低身份
+  if (room.allowedGroups?.length) return Boolean(member) && (member.role === 'owner' || (meetsRole(member, room) && inGroups(member, room)));
   if (room.minRole === 'owner' || room.minRole === 'vp') return Boolean(member) && rank(member.role) <= rank(room.minRole);
   return Boolean(member) && enterRule(member, room, guild);
 }

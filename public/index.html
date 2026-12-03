@@ -213,6 +213,7 @@
           <label><span data-i18n="ui.channelMode"></span><select name="mode"></select></label>
           <label><span data-i18n="ui.queueTime"></span><input name="micTime" type="number" min="30" max="3600" step="30" required></label>
           <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+          <fieldset class="checks" data-room-groups hidden></fieldset>
           <label class="inline"><input type="checkbox" name="hidden"><span data-i18n="ui.hideRoom"></span></label>
           <fieldset id="room-listen" class="alert-pick" hidden></fieldset>
         </div>
@@ -285,6 +286,13 @@
               <small class="admin-hint" id="guild-privacy-hint" data-i18n="ui.privacyHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
+            <!-- 频道权限组:OW / VP / 站长可增改删,MA 只读 -->
+            <div class="hub-section">
+              <h3 data-i18n="ui.accessGroups"></h3>
+              <form id="group-form" class="eve-row"><input name="name" maxlength="20" required data-i18n-placeholder="ui.groupName" data-i18n-aria-label="ui.groupName"><button class="button" type="submit" data-i18n="ui.add"></button></form>
+              <div id="group-list" class="ban-list"></div>
+              <small class="admin-hint" data-i18n="ui.accessGroupsHint"></small>
+            </div>
             <div class="hub-section">
               <h3 data-i18n="ui.invites"></h3>
               <form id="invite-form" class="invite-form">
@@ -353,6 +361,7 @@
                   <label><input type="checkbox" name="members:write" checked><span class="truncate" data-i18n="ui.botScopeWrite"></span></label>
                   <label><input type="checkbox" name="alerts:write" checked><span class="truncate" data-i18n="ui.botScopeAlerts"></span></label>
                   <label><input type="checkbox" name="ops:read"><span class="truncate" data-i18n="ui.botScopeOps"></span></label>
+                  <label><input type="checkbox" name="audit:read"><span class="truncate" data-i18n="ui.botScopeAudit" data-i18n-title="ui.botScopeAudit"></span></label>
                 </fieldset>
                 <button class="button primary" type="submit" data-i18n="ui.generate"></button>
               </form>
@@ -806,6 +815,7 @@
       <label><span data-i18n="ui.location"></span><select name="parent"></select></label>
       <label><span data-i18n="ui.description"></span><input name="description" maxlength="80"></label>
       <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+      <fieldset class="checks" data-room-groups hidden></fieldset>
       <label class="inline"><input type="checkbox" name="hidden"><span data-i18n="ui.hideRoom"></span></label>
       <button class="button primary block" type="submit" data-i18n="ui.createChannel"></button>
     </form>
@@ -818,6 +828,16 @@
       <label><span data-i18n="ui.newRole"></span><select name="role" required></select></label>
       <label id="scope-field" hidden><span data-i18n="ui.scope"></span><select name="scope"></select></label>
       <button class="button primary block" type="submit" data-i18n="ui.confirmRole"></button>
+    </form>
+  </dialog>
+  <dialog id="member-groups-dialog">
+    <form id="member-groups-form" class="modal">
+      <div class="modal-title"><h2 data-i18n="ui.memberGroups"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <p id="member-groups-subject" class="truncate"></p>
+      <input type="hidden" name="member">
+      <fieldset class="checks" id="member-groups-picks"></fieldset>
+      <small data-i18n="ui.memberGroupsHint"></small>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
     </form>
   </dialog>
   <dialog id="guild-add-dialog">

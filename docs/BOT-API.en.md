@@ -12,12 +12,13 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 
 | Scope | Allowed Endpoints |
 | --- | --- |
-| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members` |
-| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id` |
+| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans` |
+| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics` (read-only operational health; unchecked by default) |
+| `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs` (read-only security audit; unchecked by default) |
 
-Scopes are strictly isolated: an `ops:read`-only token cannot read members or channels, and a `members:read` token cannot read diagnostics. Create a dedicated `ops:read` token for monitoring dashboards.
+Scopes are strictly isolated: an `ops:read`-only token cannot read members or channels, and a `members:read` token cannot read diagnostics or audit data. Create a dedicated `ops:read` token for monitoring dashboards, and a dedicated `audit:read` token for SeAT / AA security pages.
 
 - Revocation takes effect immediately. Token creation, revocation, member sync/removal, and alert broadcasts are recorded in the admin audit log (without plaintext tokens).
 
@@ -29,9 +30,10 @@ Content-Type: application/json
 ```
 
 - Uses the `Authorization` header only; ignores cookies and `Origin`.
-- **60 requests / minute** per token; `POST /api/v1/alerts` is additionally capped at **3 requests / minute**.
+- **60 requests / minute** per token (a whole `sync-batch` counts as one); `POST /api/v1/alerts` is additionally capped at **3 requests / minute**.
+- Request bodies are limited to 32 KB, or 256 KB for `sync-batch`; larger bodies return `413 err.tooLarge`.
 - Bots can **only assign**: `ca` (Channel Admin), `ca2` (Subchannel Admin), `member`, `vip`, and `guest`.
-- High-privilege accounts (`owner`, `vp`, `ma`) are protected: bots cannot remove or activate them (`403`); syncing preserves their role and scope while refreshing display name and external identities (`protected: true` in response).
+- High-privilege accounts (`owner`, `vp`, `ma`) are protected: bots cannot remove or activate them (`403`); syncing preserves their role and scope while refreshing display name, external identities and access groups (`groups` follows your portal when passed explicitly; `protected: true` in response).
 - Error format: `{ "error": "<localized message>", "code": "err.xxx" }`.
 
 | HTTP | Code | Meaning |
@@ -41,9 +43,12 @@ Content-Type: application/json
 | 401 | `err.botToken` | Missing, invalid, or revoked token |
 | 403 | `err.botScope` | Token lacks the required scope |
 | 403 | `err.botProtectedRole` | Target member is OW / VP / MA |
+| 403 | `err.banned` | The synced account, nickname or external identity is on this community's ban list (stops scheduled syncs from bringing banned players back) |
+| 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
 | 409 | `err.eveBoundOther` | An external character is already bound to another member |
 | 409 | `err.memberLimit` | Instance reached the 500-member limit |
+| 413 | `err.tooLarge` | Request body too large |
 | 429 | `err.botRate` | Rate limit exceeded |
 
 Alert endpoints return the same validation codes as the web UI (`err.alertTitle`, `err.alertRoom`, `err.alertStart`, `err.alertScope`, `err.alertNobody`, `err.alertRate`).
@@ -55,24 +60,32 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 ```json
 {
   "guild": { "name": "Alpha Fleet", "number": 12345678, "reception": "<room-id>", "lang": "en", "timeZone": "UTC" },
-  "rooms": [{ "id": "<id>", "num": 1001, "name": "Lobby", "parent": null, "mode": "free", "minRole": null }],
+  "rooms": [{ "id": "<id>", "num": 1001, "name": "Lobby", "parent": null, "mode": "free", "minRole": null, "hidden": false, "allowedGroups": [] }],
+  "groups": [{ "id": "<group-id>", "name": "Supers" }],
   "roles": [{ "id": "ca", "name": "子频道管理员", "nameEn": "Channel Admin" }]
 }
 ```
 
 `rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by MA or above and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
 
+`groups` lists every access group of the community (created under Community settings → Access & invites → Access groups, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join.
+
 `roles` lists only the 5 bot-assignable roles. Use `rooms[].id` for `ca` / `ca2` `scope` (`parent: null` indicates a top-level channel).
 
 ### 3.2 `GET /api/v1/members` (`members:read`)
 
-Optional exact lookup via `?provider=eve&externalId=9001` (both parameters must be present together, otherwise `400`; matches any bound identity including alts).
+Optional query parameters (can be combined):
+
+- `?provider=eve&externalId=9001` exact lookup (both parameters must be present together, otherwise `400`; matches any bound identity including alts);
+- `?online=1` (or `true`) returns only members who are online now;
+- `?room=<room-id>` returns only members currently in that voice channel (a live roster of the fleet channel for voice PAP; an unknown room returns an empty array).
 
 ```json
 {
   "members": [{
     "id": "<uuid>", "name": "[ALPHA] Xerxes", "role": "member", "scope": null, "muted": false,
     "online": true, "room": "<room-id or null>", "joinedAt": 1763900000000,
+    "groups": ["<group-id>"], "voiceSeconds": 45296, "weekVoiceSeconds": 12030, "active": true, "level": 3,
     "identities": [{
       "provider": "eve", "id": "9001", "name": "Xerxes",
       "corpId": "1001", "corpName": "Alpha Corp", "corpTicker": "ALPHA",
@@ -82,6 +95,10 @@ Optional exact lookup via `?provider=eve&externalId=9001` (both parameters must 
   }]
 }
 ```
+
+- `groups`: access group ids the member holds in this community;
+- `voiceSeconds` / `weekVoiceSeconds`: total / last-7-days voice time in whole seconds (not rounded to hours, for activity stats and pruning inactive accounts);
+- `active`: at least 3 hours of voice in the last 7 days; `level`: activity level from total voice time.
 
 Never exposes password hashes, sessions, devices, or overlay keys.
 
@@ -102,10 +119,12 @@ Never exposes password hashes, sessions, devices, or overlay keys.
 ```
 
 - `provider` must match `^[a-z0-9_-]{2,20}$`; `externalId` must be 1–64 characters (both required).
+- `groups` is optional: up to 100 access group ids of this community (unknown ids return `400`). Omit it to keep the current groups; pass an array to replace them. A member who loses access to the channel they are in is moved back to the reception channel at once and stops talking.
 - `identities` is optional (max 20 entries) and replaces the stored list. Only the first `main: true` entry stays primary (defaults to the first item). If omitted when creating a new member, a primary identity is generated from `externalId`.
 - Matches an existing member by `(provider, externalId)` or any entry in `identities`; returns `409` if identities conflict across multiple existing members.
 - **Created**: returns `201 { member, created: true }`. Duplicate nicknames get a `#2`–`#9` suffix. Synced accounts have no local password and sign in via one-time activation links.
-- **Updated**: returns `200 { member, created: false, protected }`. Demoting to `guest` stops active speaking and moves the member back to the reception channel if guest restriction is enabled.
+- Before creating or updating, the ban list is checked (account, nickname, the primary external id and every entry in `identities`); a hit returns `403 err.banned`.
+- **Updated**: returns `200 { member, created: false, protected }` (protected OW / VP / MA keep their role and scope, but an explicit `groups` is still applied). Demoting to `guest` stops active speaking and moves the member back to the reception channel if guest restriction is enabled.
 
 The primary identity's ticker and character name appear in the channel tree and member list (e.g. `[ALPHA] Xerxes / Jay`).
 
@@ -126,6 +145,8 @@ Send `{ "memberId": "<uuid>" }` or `{ "provider": "eve", "externalId": "9001" }`
 ### 3.5 `DELETE /api/v1/members/:id` (`members:write`)
 
 Removes the member and their avatar, disconnects active sessions, and notifies them. Returns `{ "ok": true }`. Protected roles (`OW` / `VP` / `MA`) return `403`.
+
+Add `?ban=1` (or `true`, optionally `&reason=<up to 80 chars>`) to ban at the same time: the account, nickname, devices and all external identities go on the ban list, the admin log records the ban, and the member is told they were banned. Returns `{ "ok": true, "ban": { ... } }` (same shape as 3.9, without devices).
 
 ### 3.6 `POST /api/v1/alerts` (`alerts:write`)
 
@@ -178,26 +199,96 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
 - `recentErrors`: last 30 runtime errors in memory (`source`: `sfu`, `backup`, or `timer`), message capped at 160 chars with file paths scrubbed to `<path>`.
 - Shares the 60 req/min per-token rate limit; poll at 5-second intervals or slower.
 
+### 3.8 `POST /api/v1/members/sync-batch` (`members:write`)
+
+Syncs 1–100 members in one call, for SeAT `seat-connector:apply:policies` / AA scheduled jobs, so a full roster sync does not hit the 60 requests / minute limit. The whole batch counts as one request; the body limit is 256 KB.
+
+```json
+{ "members": [ { "provider": "eve", "externalId": "9001", "role": "member", "groups": ["<group-id>"] }, { "...": "each item exactly as in 3.3" } ] }
+```
+
+- Items are processed in order, and each item sees the members created or updated by earlier ones (duplicate names in one batch get a suffix; the same character twice is not created twice).
+- **One failing item never stops the batch**: invalid parameters (400), identity conflicts (409), the 500-member limit (409) and ban hits (403) are reported on that item only.
+- The batch is saved once and pushed once; if anything was created or changed role, **one** summary admin-log entry is written ("API batch sync: N created, M role changes"); nothing is logged when nothing changed.
+- Returns `200`, with `results` in the same order as the input:
+
+```json
+{
+  "results": [
+    { "index": 0, "ok": true, "created": true, "protected": false, "member": { "...": "as in 3.2" } },
+    { "index": 1, "ok": true, "created": false, "protected": true, "sharedAccount": true, "member": { "...": "as in 3.2" } },
+    { "index": 2, "ok": false, "status": 409, "code": "err.eveBoundOther", "error": "This external character is bound to another member." }
+  ],
+  "summary": { "total": 3, "created": 1, "updated": 0, "unchanged": 1, "failed": 1 }
+}
+```
+
+`summary.unchanged` counts successful items with no real change (name, identities, role and groups all unchanged). When the same member appears several times, `member` shows the final state after the batch is saved.
+
+### 3.9 Ban list: `GET /api/v1/bans` (`members:read`), `POST /api/v1/bans`, `DELETE /api/v1/bans/:id` (`members:write`)
+
+Ban lists are per community; a banned account cannot join or be synced into the community again. Entries can carry external identities in `externalIds` (`"<provider>:<id>"`), so SeAT / AA can ban characters **before they ever join voice**. Banning an existing member from the web UI also stores all of their external identities.
+
+```json
+{ "bans": [{ "id": "<uuid>", "name": "Spy 007", "userId": null, "externalIds": ["eve:9001"], "reason": "spy", "by": "SeAT", "at": 1763900000000 }] }
+```
+
+- Entries **never include device fingerprints**.
+- `POST` accepts two forms:
+  - `{ "memberId": "<uuid>", "reason": "left corp" }`: bans an existing member (removed and disconnected; OW / VP / MA return `403 err.botProtectedRole`, unknown ids `404 err.memberMissing`);
+  - `{ "provider": "eve", "externalId": "9001", "name": "Spy 007", "reason": "spy" }`: bans by external identity. A member bound to that character is removed as well (their account, devices and all external identities are recorded); otherwise a **pre-ban** entry is created (`userId: null`, name defaults to `externalId`).
+  - A new entry returns `201 { ban, created: true }`; if that identity is already banned, the call is idempotent and returns `200 { ban, created: false }`.
+- `DELETE /api/v1/bans/:id` lifts a ban (logged as an unban) and returns `{ "ok": true }`; unknown ids return `404 err.banMissing`.
+- **No sneaking back in**: `sync` / `sync-batch` return `403 err.banned` for banned accounts, nicknames or external identities; EVE SSO sign-in, one-time activation and joining by invite are blocked by external identity as well.
+
+### 3.10 `GET /api/v1/alts` (`audit:read`)
+
+Members of this community who used the same device, grouped (an anti-spy hint); each group has at least 2 members, ordered by join time:
+
+```json
+{ "groups": [[
+  { "id": "<uuid>", "name": "Member A", "role": "member", "joinedAt": 1763900000000, "identities": [] },
+  { "id": "<uuid>", "name": "Member B", "role": "guest", "joinedAt": 1763901000000, "identities": [] }
+]] }
+```
+
+Computed within this community only; **never** includes device fingerprints, sessions, emails or password data.
+
+### 3.11 `GET /api/v1/logs` (`audit:read`)
+
+Read-only admin log of this community (the server keeps the latest 500 entries per community).
+
+- `?limit=1..500`, default 100, clamped to 1..500;
+- without `since`, returns up to `limit` entries **newest first**; with `?since=<ms timestamp>`, returns only entries with `at > since`, **oldest first**, up to `limit` — use the last entry's `at` as the next `since` for incremental archiving.
+
+```json
+{ "logs": [{ "id": "<uuid>", "at": 1763900000000, "actor": "<member id, null for API tokens>", "actorName": "SeAT", "actionCode": "log.ban", "action": "永久拉黑", "targetName": "Spy 007", "detail": "spy" }] }
+```
+
+`action` and `detail` are stored in Chinese; use `actionCode` to translate.
+
 ## 4. Integration Guides
 
 If you also use built-in EVE SSO, set the role authority under **EVE Integration** to **External system managed** so your portal controls roles while RALLYVOX refreshes character affiliations.
 
 ### Alliance Auth (`ServiceHook`)
 
-1. Create a token with `members:read`, `members:write`, and `alerts:write`.
+1. Create a token with `members:read`, `members:write`, and `alerts:write`; create a separate `audit:read`-only token for security pages.
 2. Implement `ServiceHook` in your AA service module:
-   - **Activate**: call `POST /api/v1/members/sync` (`provider: "eve"`, `externalId` = main character ID, `role` mapped from AA groups), then `POST /api/v1/members/activate` and redirect/show the one-time link to the user.
-   - **`update_groups` / `validate_user`**: re-call `POST /api/v1/members/sync` with updated role and full `identities` list.
-   - **`delete_user`**: look up the member ID via `GET /api/v1/members?provider=eve&externalId=<char-id>` and call `DELETE /api/v1/members/:id`.
-3. Fleet pings: invoke `POST /api/v1/alerts` from your Fleet Operations plugin.
+   - **Activate**: call `POST /api/v1/members/sync` (`provider: "eve"`, `externalId` = main character ID, `role` mapped from AA state, `groups` mapped from AA groups to `GET /api/v1/meta` `groups[].id`), then `POST /api/v1/members/activate` and redirect/show the one-time link to the user.
+   - **`update_groups` / `validate_user`**: re-sync with the updated role, groups and full `identities` list; scheduled full syncs should use `POST /api/v1/members/sync-batch` in batches of 100.
+   - **`delete_user`**: look up the member ID via `GET /api/v1/members?provider=eve&externalId=<char-id>` and call `DELETE /api/v1/members/:id`; for blacklisted players use `DELETE /api/v1/members/:id?ban=1&reason=...`, and pre-ban characters who never joined with `POST /api/v1/bans`.
+3. Fleet pings: invoke `POST /api/v1/alerts` from your Fleet Operations plugin; for voice PAP, fetch the live roster with `GET /api/v1/members?room=<fleet-channel-id>`.
 
-### SeAT (`warlof/seat-connector`)
+### SeAT 5 (`eveseat/web: ^5.0` + `warlof/seat-connector`)
 
 1. Create a token with the same scopes as above.
 2. Implement a `seat-connector` driver client:
+   - **`seat-connector:sync:sets`**: `GET /api/v1/meta` `groups[]` are the sets to map; map SeAT roles / corporations / titles one to one to access groups (Supers, Scouts, ...). `rooms[].allowedGroups` / `hidden` show which channels each group opens.
    - **Registration**: `POST /api/v1/members/sync` followed by `POST /api/v1/members/activate`, returning the activation link to SeAT.
-   - **Policy sync (`seat-connector:apply:policies`)**: map SeAT corp titles/roles to `member` / `vip` / `ca` and call `POST /api/v1/members/sync`; fetch channel IDs from `GET /api/v1/meta` for `ca` / `ca2` scopes.
-   - **Instant revocation**: when a character leaves the corp/alliance, call `DELETE /api/v1/members/:id` (or sync role to `guest` to keep the account).
+   - **`seat-connector:apply:policies`** (scheduled): compute each member's `role` and `groups` from SeAT policies and send them with `POST /api/v1/members/sync-batch` in batches of 100 (one rate-limit hit per batch; check `results[].code` to retry or alert on failures).
+   - **Revocation and blacklist**: when a character leaves the corp/alliance, call `DELETE /api/v1/members/:id` (or sync role to `guest` to keep the account); ban with `DELETE /api/v1/members/:id?ban=1` or pre-ban with `POST /api/v1/bans`, and lift bans with `DELETE /api/v1/bans/:id`. Syncing a banned character returns `403 err.banned`, so the scheduler cannot bring them back.
+   - **Activity and audit**: `voiceSeconds` / `weekVoiceSeconds` / `active` from `GET /api/v1/members` drive activity stats and inactive-account cleanup; security pages use an `audit:read` token for `GET /api/v1/alts` (shared devices) and `GET /api/v1/logs?since=<last at>` (incremental admin-log archive).
 3. Multi-corp alliance instances: issue a separate token per corp so audit logs distinguish each source.
 
 ### Custom Portals / Neucore

@@ -6,7 +6,7 @@ import { runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
-import { canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles } from '../public/model.js';
+import { canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles } from '../public/model.js';
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
@@ -442,8 +442,10 @@ export function deviceOf(req, res) {
 }
 // 账号、昵称或任一设备命中该社区的黑名单即拒绝(黑名单按社区隔离,只挡进入 / 重新加入该社区)
 // 账号是全局的:同一账号改了昵称、换了设备也挡得住;devices 是该账号用过的全部设备。空设备(EVE 回调未带设备 Cookie)不参与设备匹配
-export const banned = (g, name, device, userId, devices) => g.bans.some(ban => (userId && ban.userId === userId) || (name && ban.name.toLowerCase() === name.toLowerCase())
-  || (device && ban.devices.includes(device)) || Boolean(devices?.some(item => ban.devices.includes(item))));
+// identities:外部身份(如 EVE 角色),任一 `${provider}:${id}` 命中黑名单的 externalIds 也算(SeAT / AA 预拉黑的角色无论走哪个入口都进不来)
+export const banned = (g, name, device, userId, devices, identities) => g.bans.some(ban => (userId && ban.userId === userId) || (name && ban.name.toLowerCase() === name.toLowerCase())
+  || (device && ban.devices.includes(device)) || Boolean(devices?.some(item => ban.devices.includes(item)))
+  || Boolean(identities?.some(item => ban.externalIds?.includes(`${item.provider}:${item.id}`))));
 
 export function sessionKey(req) {
   const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`));
@@ -495,13 +497,15 @@ export function publicMember(member) {
     // 正在旁听的频道:公开给所有人(被旁听的频道里看得到是谁在听)
     listening: here?.listening || [],
     avatar: member.avatar ?? null, bio: member.bio || '', tags: member.tags || [], nameColor: member.nameColor || '',
+    // 横向权限组 id(本社区);防间谍分桶时剔除看不到的密室组(见 privacyView)
+    groups: member.groups || [],
     voiceSeconds: Math.floor((member.voiceSeconds || 0) / 3600) * 3600, level: levelOf(member.voiceSeconds), active: weekSeconds(member) >= activeSeconds, joinedAt: member.joinedAt ?? null,
   };
 }
 
 function sharedView(g) {
   const guild = guildView(g);
-  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), iceRelayOnly: iceRelayOnly(), sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired(), siteName: data.system.siteName || '', baseDomain: baseDomain(), allowGuildSlug: data.system.allowGuildSlug === true };
+  return { label: guild.name, guild, rooms: g.rooms.map(roomView), members: g.members.map(publicMember), groups: g.settings.groups || [], iceRelayOnly: iceRelayOnly(), sfu: sfuBin ? sfuSlots : 0, emailVerify: emailVerifyRequired(), siteName: data.system.siteName || '', baseDomain: baseDomain(), allowGuildSlug: data.system.allowGuildSlug === true };
 }
 // 推送用:某社区的共享视图 + 按 id 查表(不下发),一次推送内浏览同一社区的连接共用
 export function sharedLookup(g) {
@@ -516,6 +520,16 @@ const masked = member => {
   if (!maskedMembers.has(member)) maskedMembers.set(member, { ...member, room: null, talking: null, priority: false, listening: [] });
   return maskedMembers.get(member);
 };
+// 剔除成员身上看不到的密室组:副本按原对象 + 剔除集合缓存,同一次推送里同一桶共用引用
+const strippedMembers = new WeakMap();
+function stripGroups(member, hide) {
+  if (!member.groups.some(id => hide.has(id))) return member;
+  const key = [...hide].join();
+  if (!strippedMembers.has(member)) strippedMembers.set(member, new Map());
+  const cache = strippedMembers.get(member);
+  if (!cache.has(key)) cache.set(key, { ...member, groups: member.groups.filter(id => !hide.has(id)) });
+  return cache.get(key);
+}
 // 看不到的频道 id 也不能经旁听、喊话目标、频道监听来源漏出去
 const talkRoom = talking => (talking && talking !== 'current' && talking !== 'all' ? talking.replace(/^branch:/, '') : null);
 // 社区里有隐藏频道或设了 peekMinRole 时,按本人能看到的频道与能窥视的语音位置过滤 rooms / members;返回 null 表示与共享视图相同(零开销快速路径)。
@@ -524,7 +538,9 @@ export function privacyView(self, lookup) {
   const { shared } = lookup;
   const { guild, rooms } = shared;
   if (!guild.peekMinRole && !rooms.some(room => room.hidden)) return null;
-  const roleKey = `${self.role}|${self.scope ?? ''}`;
+  // 按组隐藏的密室看不看得到取决于本人持有的密室组(被隐藏频道引用的组):分桶键带上它们
+  lookup.secret ??= new Set(rooms.filter(room => room.hidden).flatMap(room => room.allowedGroups || []));
+  const roleKey = `${self.role}|${self.scope ?? ''}|${self.groups.filter(id => lookup.secret.has(id)).sort().join()}`;
   if (!lookup.full.has(roleKey)) lookup.full.set(roleKey, rooms.every(room => canPeekRoom({ ...self, room: null }, room, guild, rooms)));
   if (lookup.full.get(roleKey)) return null;
   const key = `${roleKey}|${self.room ?? ''}|${self.listening.join()}`;
@@ -534,14 +550,18 @@ export function privacyView(self, lookup) {
   const peek = new Set(rooms.filter(room => seen.has(room.id) && canPeekRoom(self, room, guild, rooms)).map(room => room.id));
   const visibleRooms = rooms.filter(room => seen.has(room.id))
     .map(room => (room.listenFrom?.some(id => !seen.has(id)) ? { ...room, listenFrom: room.listenFrom.filter(id => seen.has(id)) } : room));
+  // 看不到的密室组(只被看不到的隐藏频道引用、本人也不持有)不下发:组定义与成员身上的组 id 一并剔除,免得借组 id 推出密室与其成员
+  const shown = new Set([...visibleRooms.flatMap(room => room.allowedGroups || []), ...self.groups]);
+  const hide = new Set([...lookup.secret].filter(id => !shown.has(id)));
   const members = shared.members.map(member => {
     // 不在语音里的、在看得到且窥视得到的频道里的照常;正在向本人听得到的频道说话(喊话、单向监听、旁听)且所在频道看得到的,保留说话态
-    if (member.room && !peek.has(member.room) && !(seen.has(member.room) && canHear(member, self, rooms))) return masked(member);
+    if (member.room && !peek.has(member.room) && !(seen.has(member.room) && canHear(member, self, rooms))) return stripGroups(masked(member), hide);
     const target = talkRoom(member.talking);
-    if (!member.listening.some(id => !seen.has(id)) && !(target && !seen.has(target))) return member;
-    return { ...member, listening: member.listening.filter(id => seen.has(id)), ...(target && !seen.has(target) && { talking: null }) };
+    if (!member.listening.some(id => !seen.has(id)) && !(target && !seen.has(target))) return stripGroups(member, hide);
+    return stripGroups({ ...member, listening: member.listening.filter(id => seen.has(id)), ...(target && !seen.has(target) && { talking: null }) }, hide);
   });
-  lookup.views.set(key, view = { key, rooms: visibleRooms, members });
+  const groups = hide.size ? shared.groups.filter(group => !hide.has(group.id)) : shared.groups;
+  lookup.views.set(key, view = { key, rooms: visibleRooms, members, groups });
   return view;
 }
 
@@ -657,12 +677,12 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
   // 同设备多号提示:只给本社区 MA+,只有成员 id
   const altUserIds = isGlobal(self?.role) ? altGroups(g).ids : undefined;
-  return { ...shared, ...(privacy && { rooms: privacy.rooms, members: privacy.members }), member: self, reads, webhooks, plugins, botTokens, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
+  return { ...shared, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
 }
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
-export const sharedFields = ['label', 'guild', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName', 'baseDomain', 'allowGuildSlug'];
+export const sharedFields = ['label', 'guild', 'groups', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName', 'baseDomain', 'allowGuildSlug'];
 export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();
@@ -729,7 +749,7 @@ function recentDays() {
   if (weekKeys.day !== day) weekKeys = { day, keys: new Set(Array.from({ length: 7 }, (_, index) => dayKey(index))) };
   return weekKeys.keys;
 }
-function weekSeconds(member) {
+export function weekSeconds(member) {
   const keep = recentDays();
   return Object.entries(member.voiceDays || {}).reduce((sum, [day, seconds]) => sum + (keep.has(day) ? seconds : 0), 0);
 }
