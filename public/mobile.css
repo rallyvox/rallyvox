@@ -277,7 +277,8 @@ body:has(#context-menu:not([hidden])) #sheet-backdrop, body:has(#profile-card:no
 #profile-card .volume input { height: 28px; }
 
 /* 提示条:手机上放到顶栏下面。屏幕底部是拇指区(按住说话、输入框、贴底的弹窗与登录卡片的按钮都在那儿),软键盘弹出时底部还会被挡住 */
-.notice { top: calc(var(--safe-t) + 56px); bottom: auto; }
+/* 多行长提示(如语音受阻的排查提示)在手机上折成几行:圆角改小,不把首尾行的字切掉 */
+.notice { top: calc(var(--safe-t) + 56px); bottom: auto; border-radius: 14px; }
 
 /* ===== 十一、弹窗:贴底的近全屏卡片;私聊铺满全屏 ===== */
 dialog:modal { width: 100% !important; max-width: 100% !important; max-height: calc(100dvh - 24px - var(--safe-t)); margin: auto 0 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; }

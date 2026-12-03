@@ -441,6 +441,9 @@
                 <label id="audio-out-field"><span data-i18n="ui.audioOut"></span><select name="audioOut"></select></label>
               </div>
               <label class="volume-row"><span data-i18n="ui.micGain"></span><span class="volume"><input type="range" name="micGain" min="0" max="200" step="5"><span></span></span></label>
+              <!-- 试麦:只在本机回放(voice.startMicTest),旁边的音量条在按键说话模式下也跟着麦克风跳 -->
+              <div class="mic-test-row"><button class="button" type="button" id="mic-test-toggle" aria-pressed="false"></button><div class="meter"><i id="mic-test-level"></i></div></div>
+              <small class="admin-hint" data-i18n="ui.micTestHint"></small>
               <label class="volume-row"><span data-i18n="ui.outputVolume"></span><span class="volume"><input type="range" name="outputVolume" min="0" max="300" step="5"><span></span></span></label>
               <fieldset class="checks"><legend data-i18n="ui.audio"></legend>
                 <label><input type="checkbox" name="rnnoise"><span data-i18n="ui.rnnoise"></span></label>

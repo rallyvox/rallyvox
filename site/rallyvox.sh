@@ -239,7 +239,8 @@ load_config() {
   [ -n "$SERVICE" ] || die "compose.yaml 里没有找到服务端" "no server service found in compose.yaml"
   PORT=$(sed -n 's/.*"\{0,1\}127\.0\.0\.1:\([0-9]*\):7419.*/\1/p' "$DIR/compose.yaml" | head -n 1)
   [ -n "$PORT" ] || PORT=7419
-  if grep -q '^  caddy:' "$DIR/compose.yaml"; then PROXY=caddy; else PROXY=none; fi
+  # 按真实服务列表判断:接入外部共享 Caddy 时 compose.yaml 里的「networks: caddy:」不算内置 Caddy
+  if printf '%s\n' "$services" | grep -qx caddy; then PROXY=caddy; else PROXY=none; fi
   if grep -q '^  coturn:' "$DIR/compose.yaml"; then TURN=1; else TURN=0; fi
   if [ -n "$(env_get SFU_BIN)" ]; then SFU=1; else SFU=0; fi
 }
@@ -427,7 +428,27 @@ network_menu() {
       say "✔ 音频转发公网 IP:$ip" "✔ Audio relay public IP: $ip" ;;
     4)
       # 社区专属子域名 <前缀>.<根域名>:Caddy 按需签发证书,签发前问服务端 /internal/tls-ask(只放行真实存在的社区前缀)
-      if [ "$PROXY" != caddy ]; then say '✘ 需要 Caddy 模式;自有 Nginx 请自备 *.域名 泛证书,再到「站长管理 → 全服策略」填根域名' '✘ Caddy mode is required; with your own Nginx, provide a *.domain wildcard certificate and set the root domain in Server admin → Server policy'; return 0; fi
+      # 没有内置 Caddy(自有 Nginx / 宝塔 / 接入外部共享 Caddy)或缺 Caddyfile:不改任何文件,打印两种可直接照抄的做法
+      if [ "$PROXY" != caddy ] || [ ! -f "$DIR/Caddyfile" ]; then
+        domain=$(env_get DOMAIN)
+        base=${domain%:*}
+        [ -n "$base" ] || base=ab.com
+        case "$domain" in *:*) listen=${domain##*:} ;; *) listen=443 ;; esac
+        say '本机没有内置 Caddy,不能一键启用泛子域名 HTTPS。两种做法任选其一:' 'There is no built-in Caddy here, so wildcard-subdomain HTTPS cannot be turned on automatically. Pick one of the two options:'
+        echo
+        say '① 推荐,0 配置:不想折腾泛证书(如国内未备案走 :8443)时,「站长管理 → 全服策略」的根域名留空即可,' '① Recommended, zero setup: if you do not want a wildcard certificate (e.g. a :8443 server without an ICP filing in mainland China),'
+        say "   设了前缀的社区直接用 https://${domain:-$base}/g/前缀 访问,无需任何证书。" "   leave the root domain empty in Server admin → Server policy; communities with a prefix open at https://${domain:-$base}/g/prefix with no certificate."
+        echo
+        say "② 需要「前缀.域名」:先在 DNS 添加 *.$base → 本机 IP,配好下面任一反代,再到「站长管理 → 全服策略」填根域名 $base。" "② For prefix.domain: add DNS *.$base → this server, set up one of the proxies below, then enter $base as the root domain in Server admin → Server policy."
+        say "  · 自有 Nginx(需 *.$base 泛证书,签发方法见部署文档「泛子域名」小节):" "  · Your own Nginx (needs a *.$base wildcard certificate; see the wildcard-subdomain section of the deployment guide):"
+        echo
+        printf '%s\n' 'server {' "    listen $listen ssl;" "    server_name $base *.$base;" "    ssl_certificate     /etc/letsencrypt/live/$base/fullchain.pem;" "    ssl_certificate_key /etc/letsencrypt/live/$base/privkey.pem;" '    client_max_body_size 2m;' '    location / {' "        proxy_pass http://127.0.0.1:$PORT;" '        proxy_http_version 1.1;' '        proxy_set_header Host $host;' '        proxy_set_header X-Real-IP $remote_addr;' '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;' '        proxy_set_header X-Forwarded-Proto $scheme;' '        proxy_set_header Connection "";' '        proxy_buffering off;' '        proxy_read_timeout 3600s;' '    }' '}'
+        echo
+        say '  · 外部共享 Caddy(与本服务在同一 Docker 网络;第一段全局选项须放在 Caddyfile 最前面):' '  · A shared external Caddy (on the same Docker network as this server; the global options block must come first in the Caddyfile):'
+        echo
+        printf '%s\n' '{' '	on_demand_tls {' "		ask http://$SERVICE:7419/internal/tls-ask" '	}' '}' '' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' "	reverse_proxy $SERVICE:7419 {" '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}'
+        return 0
+      fi
       if grep -q '^# rallyvox-wildcard begin' "$DIR/Caddyfile"; then
         confirm '关闭泛子域名自动 HTTPS?(/g/前缀 短路径不受影响)' 'Turn off wildcard-subdomain HTTPS? (/g/prefix short paths keep working)' || return 0
         sed -i '/^# rallyvox-wildcard begin/,/^# rallyvox-wildcard end/d' "$DIR/Caddyfile"
@@ -445,9 +466,9 @@ network_menu() {
       cp "$DIR/Caddyfile" "$DIR/Caddyfile.bak-$(stamp)"
       # 全局选项块须在 Caddyfile 最前面,子域站点块接在末尾;两段都带标记,关闭时整段删掉
       {
-        printf '%s\n' '# rallyvox-wildcard begin' '{' '	on_demand_tls {' '		ask http://echo-guild:7419/internal/tls-ask' '	}' '}' '# rallyvox-wildcard end'
+        printf '%s\n' '# rallyvox-wildcard begin' '{' '	on_demand_tls {' "		ask http://$SERVICE:7419/internal/tls-ask" '	}' '}' '# rallyvox-wildcard end'
         cat "$DIR/Caddyfile"
-        printf '%s\n' '# rallyvox-wildcard begin' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' '	reverse_proxy echo-guild:7419 {' '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}' '# rallyvox-wildcard end'
+        printf '%s\n' '# rallyvox-wildcard begin' "*.$base {" '	tls {' '		on_demand' '	}' '	encode gzip' "	reverse_proxy $SERVICE:7419 {" '		header_up X-Real-IP {remote_host}' '		flush_interval -1' '	}' '}' '# rallyvox-wildcard end'
       } > "$DIR/Caddyfile.tmp"
       mv "$DIR/Caddyfile.tmp" "$DIR/Caddyfile"
       env_set BASE_DOMAIN "$base"

@@ -123,7 +123,9 @@ The server administrator can give any community a prefix (3–24 lowercase lette
 
 - **Zero-config short path**: once a prefix is set, `https://ab.com/g/alpha` works right away (also on non-standard ports such as `:8443`). It opens that community's login / sign-up page, and invite links switch to this address automatically.
 - **Wildcard subdomains (optional)**: enter `ab.com` under **Server policy → Wildcard root domain** (or set `BASE_DOMAIN=ab.com` in `.env`; the panel wins). After the two steps below, every prefix gets `https://alpha.ab.com`. Session cookies are scoped to `.ab.com`, so members stay signed in across subdomains. EVE SSO callbacks keep using `PUBLIC_ORIGIN`, so there is no need to register every subdomain with CCP.
-- **Standalone portal mode**: when enabled for a community, opening its subdomain hides the community rail on the left (the server administrator still gets a shield button in the top bar).
+- **Standalone portal mode**: when enabled for a community, opening its subdomain hides the community rail on the left (the server administrator still gets a shield button in the top bar). A standalone subdomain only issues a session cookie for itself (not for `.ab.com`), so separate servers under the same root domain (such as `us.ab.com`) never sign each other out; signing out there also clears any older `.ab.com` session.
+
+> **On a `:8443` server without an ICP filing in mainland China, or behind your own Nginx without a wildcard certificate, just use `/g/prefix`**: no certificate, live as soon as the prefix is set; leave the root domain empty under Server policy. Wildcard subdomains below are optional.
 
 Two steps for wildcard subdomains:
 
@@ -149,7 +151,21 @@ Two steps for wildcard subdomains:
 }
 ```
 
-`/internal/tls-ask` only answers requests sent directly from the same host or a private network (such as the Docker network) without `X-Forwarded-For` / `X-Real-IP` headers. It returns 200 for the main site domain and for existing `<prefix>.ab.com` names, and 404 for everything else, so Caddy never requests certificates for random subdomains and cannot be pushed into Let's Encrypt rate limits. If you run your own nginx, provide a `*.ab.com` wildcard certificate (certbot DNS challenge) and set `server_name ab.com *.ab.com`.
+`/internal/tls-ask` only answers requests sent directly from the same host or a private network (such as the Docker network) without `X-Forwarded-For` / `X-Real-IP` headers. It returns 200 for the main site domain and for existing `<prefix>.ab.com` names, and 404 for everything else, so Caddy never requests certificates for random subdomains and cannot be pushed into Let's Encrypt rate limits. If you run your own nginx, provide a `*.ab.com` wildcard certificate (certbot DNS challenge) and set `server_name ab.com *.ab.com`. Without Caddy, `sudo rallyvox` → 6 → 4 changes no files and only prints an Nginx block with your local port and a block for a shared external Caddy, ready to copy.
+
+**Wildcard certificate for your own Nginx with Cloudflare DNS (3 steps)**: the Certbot DNS challenge does not need ports 80/443, so it also works on servers in mainland China without an ICP filing (replace `ab.com` with your root domain):
+
+```bash
+# 1. Install Certbot and the Cloudflare DNS plugin, then save an API token (permission: Zone → DNS → Edit)
+sudo apt install -y certbot python3-certbot-dns-cloudflare
+sudo mkdir -p /etc/letsencrypt && echo 'dns_cloudflare_api_token = YOUR_API_TOKEN' | sudo tee /etc/letsencrypt/cloudflare.ini >/dev/null && sudo chmod 600 /etc/letsencrypt/cloudflare.ini
+# 2. Issue the main and wildcard certificate (DNS challenge)
+sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini -d ab.com -d '*.ab.com'
+# 3. Renewal hook: Certbot renews on its own timer and reloads Nginx after each renewal
+printf '%s\n' '#!/bin/sh' 'systemctl reload nginx' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null && sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+```
+
+The certificate lands in `/etc/letsencrypt/live/ab.com/`. In Nginx use `server_name ab.com *.ab.com;` and keep `proxy_set_header Host $host;` (the server recognises community subdomains by Host), then enter `ab.com` as the root domain under Server admin → Server policy.
 
 ### Server Admin & Community Creation
 

@@ -238,8 +238,9 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .t-tree h3 { font-size: 22px; }
 .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .legend li { display: flex; align-items: center; gap: 7px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-sm); font-weight: 600; }
-.tile-shot { align-self: end; height: 360px; overflow: hidden; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; }
-.tile-shot img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 32%; }
+/* 截图区撑满大卡高度:contain: size 让手机长截图不参与撑高行(否则 700–1100px 下卡片被撑到近 1000px),高度只取 min-height 与卡片本身 */
+.tile-shot { align-self: stretch; height: 100%; min-height: 360px; contain: size; overflow: hidden; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; }
+.tile-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 .t-ping { grid-column: 3 / span 2; }
 .platforms { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .platforms li { padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--panel-solid) 60%, transparent); font-size: var(--fs-xs); font-weight: 650; }
@@ -362,7 +363,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .tile { padding: 22px; }
   .t-tree { grid-template-columns: 1fr; gap: 18px; }
   .t-tree .tile-copy { padding-bottom: 0; }
-  .tile-shot { height: 280px; }
+  .tile-shot { height: 280px; min-height: 0; }
   .table-wrap { margin-top: 32px; overflow: visible; border: 0; border-radius: 0; background: none; }
   .compare, .compare tbody, .compare tr, .compare th, .compare td { display: block; width: auto; }
   .compare thead { display: none; }

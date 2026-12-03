@@ -90,6 +90,11 @@ export class Voice {
     this.ducking = true;
     this.ducked = false;
     this.priorityIds = new Set();
+    // 试麦:micTesting 为是否在本机回放自己的声音;micTestOwned 为麦克风是不是试麦临时打开的(见 startMicTest)
+    this.micTesting = false;
+    this.micTestOwned = false;
+    // 语音受阻:进了语音却一路都没连上(见 checkBlocked)
+    this.voiceBlocked = false;
     // 每 2 秒统计一次各连接的延迟、丢包、抖动
     setInterval(() => { if (this.sfu || this.peers.size) this.measure().then(() => this.update()); }, 2000);
   }
@@ -160,6 +165,7 @@ export class Voice {
   // 全局输出音量(0~3):与按成员音量相乘,乘积封顶 3 倍
   setMasterVolume(value) {
     this.masterVolume = Math.max(0, Math.min(3, value));
+    if (this.testAudio) this.testAudio.volume = Math.min(1, this.masterVolume);
     this.route();
   }
 
@@ -288,15 +294,40 @@ export class Voice {
     return list.filter(peer => peer.pc.connectionState === 'connected').length;
   }
 
+  // 语音受阻:人在语音里、有要建的连接(转发模式连语音服务器,直连模式连同频道的人),却一路都没连上。
+  // 8 秒仍没连上或有连接直接失败(failed)时置 voiceBlocked,界面据此提示排查加速器 / 代理与 UDP 端口;任一路连上、离开语音或断线立即清除。
+  // 转发模式按「人在不在语音频道」判断而不是 this.sfu:连接失败后的断开重连期间不清除,提示不会忽隐忽现
+  checkBlocked(failed = false) {
+    const waiting = (this.state?.sfu ? Boolean(this.state.voice?.roomId || this.state.member?.room) : this.peers.size > 0) && !this.connectedCount();
+    const blocked = waiting && (failed || this.voiceBlocked);
+    if (!waiting || blocked) {
+      clearTimeout(this.blockedTimer);
+      this.blockedTimer = null;
+    } else if (!this.blockedTimer) {
+      this.blockedTimer = setTimeout(() => {
+        this.blockedTimer = null;
+        this.checkBlocked(true);
+      }, 8000);
+    }
+    if (blocked === this.voiceBlocked) return;
+    this.voiceBlocked = blocked;
+    voiceDebug?.('blocked', blocked);
+    this.update();
+  }
+
   sync(state) {
     this.state = state;
     if (state.sfu) {
       this.syncSfu();
       this.route();
+      this.checkBlocked();
       return;
     }
     // 直连跨社区浏览:A 社区的对端原样保留(回到 A 或在别处进语音时再按成员表同步);记下最后一份 A 的状态,发送端按它判断谁听得到
-    if (this.away) return this.route();
+    if (this.away) {
+      this.checkBlocked();
+      return this.route();
+    }
     this.home = state;
     const self = state.member;
     const wanted = new Set();
@@ -316,6 +347,7 @@ export class Voice {
       this.peers.delete(id);
     }
     this.route();
+    this.checkBlocked();
   }
 
   createPeer(id) {
@@ -334,6 +366,7 @@ export class Voice {
         pc.restartIce();
         this.offer(id, peer).catch(error => this.report(peer, error));
       }
+      this.checkBlocked(pc.connectionState === 'failed');
       this.update();
     };
     pc.ontrack = event => {
@@ -431,6 +464,7 @@ export class Voice {
     });
     // 实际生效的采集参数(浏览器可能不按请求给),以及这次是否走了强力降噪、有没有门控
     voiceDebug?.('mic', JSON.stringify({ ...Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(key => [key, this.raw.getSettings()[key]])), rnnoise: Boolean(chain?.node), gate: Boolean(chain) }));
+    this.playMicTest();
     this.route();
     this.update();
   }
@@ -588,7 +622,62 @@ export class Voice {
     return this.micLevel || 0;
   }
 
+  // 试麦:把处理后(降噪、麦克风增益之后)的麦克风轨道克隆一份,交给独立的播放元素在本机回放,不经过任何发送通路。
+  // 发送轨道的 enabled 跟着说话态走(没说话时是关的),克隆的轨道单独设为开启,所以不按发言键、不在语音频道里也听得到自己;
+  // 本来没开麦时由试麦临时开麦(micTestOwned),停止试麦时再关掉
+  async startMicTest(noise, deviceId) {
+    if (this.micTesting) return;
+    this.micTesting = true;
+    this.micTestOwned = this.mic?.readyState !== 'live';
+    this.update();
+    try {
+      if (this.micTestOwned) await this.enableMic(noise, deviceId);
+      else this.playMicTest();
+    } catch (error) {
+      this.micTesting = false;
+      this.micTestOwned = false;
+      this.update();
+      throw error;
+    }
+  }
+
+  stopMicTest() {
+    if (!this.micTesting) return;
+    this.micTesting = false;
+    this.dropMicTest();
+    const talking = this.away ? this.state.voice.talking : this.state?.member?.talking;
+    // 试麦临时开的麦克风:没在真的说话就关掉(浏览器标签上的录音提示随之消失)
+    if (this.micTestOwned && !this.pressing && !talking) this.releaseMic();
+    this.micTestOwned = false;
+    this.update();
+  }
+
+  // 按当前的麦克风轨道(重新)开始回放:开麦、重新采集后都调用一次,换成新轨道接着放
+  playMicTest() {
+    this.dropMicTest();
+    if (!this.micTesting || this.mic?.readyState !== 'live') return;
+    this.testTrack = this.mic.clone();
+    this.testTrack.enabled = true;
+    const audio = this.testAudio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.srcObject = new MediaStream([this.testTrack]);
+    // 不走放大支路:回放音量随输出音量,封顶 100%,免得炸耳
+    audio.volume = Math.min(1, this.masterVolume);
+    audio.dataset.micTest = '';
+    this.applySink(audio);
+    document.body.append(audio);
+  }
+
+  dropMicTest() {
+    this.testTrack?.stop();
+    this.testTrack = null;
+    this.testAudio?.remove();
+    this.testAudio = null;
+  }
+
   releaseMic() {
+    // 试麦状态保留:设置页重新采集(先关再开)后由 enableMic 换上新轨道接着放
+    this.dropMicTest();
     this.micEpoch = (this.micEpoch || 0) + 1;
     this.raw?.stop();
     this.raw = null;
@@ -605,7 +694,7 @@ export class Voice {
   // 扬声器输出设备:已有和之后新建的播放元素都切过去;空字符串为系统默认
   setOutput(deviceId) {
     this.outputId = deviceId;
-    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio)]) if (audio) this.applySink(audio);
+    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio), this.testAudio]) if (audio) this.applySink(audio);
     this.audioContext?.setSinkId?.(deviceId).catch(error => console.warn('提示音输出设备切换失败', error));
     // 能不能走放大支路与选的扬声器有关(见 applyVolume)
     this.route();
@@ -673,6 +762,7 @@ export class Voice {
         this.leaveSfu();
         this.retrySfu(2000);
       }
+      this.checkBlocked(pc.connectionState === 'failed');
       this.update();
     };
     await pc.setLocalDescription(await pc.createOffer());

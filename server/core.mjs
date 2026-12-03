@@ -48,12 +48,14 @@ export function hostGuild(req) {
   const sub = name.slice(0, -(root.length + 1));
   return (!sub.includes('.') && guildBySlug(sub)) || null;
 }
-// 会话与设备 Cookie 挂到根域名上(子域之间免重登):只在请求 Host 是根域名本身或其子域时
-export function cookieDomain(req) {
+// 请求 Host 是根域名本身或其子域时返回根域名的 Cookie 属性(登出与独立门户签发会话时据此清理历史的根域名 Cookie)
+export function rootCookieDomain(req) {
   const root = baseDomain();
   const name = hostName(req);
   return root && (name === root || name.endsWith(`.${root}`)) ? `; Domain=.${root}` : '';
 }
+// 会话与设备 Cookie 挂到根域名上(子域之间免重登);独立门户的子域只发单域 Cookie,不污染同根域名下的其他站点(如另一台服务器的 us.<根域名>)
+export const cookieDomain = req => (hostGuild(req)?.standalone ? '' : rootCookieDomain(req));
 // coturn 共享密钥模式:按成员签发 24 小时有效的临时凭据,不下发固定密码
 const envTurnUrls = (process.env.TURN_URLS || '').split(',').map(url => url.trim()).filter(Boolean);
 const envTurnSecret = process.env.TURN_SECRET || '';
@@ -981,8 +983,10 @@ export function startSession(res, account, remember, device, only = false) {
   const sessions = only ? [session] : [...account.sessions.filter(item => item.expiresAt > createdAt).slice(-7), session];
   const devices = account.devices || [];
   const domain = cookieDomain(res.req);
-  // 改挂根域名时先清掉同名的老单域 Cookie:两条并存时浏览器先带旧的那条,会被当成已失效的会话
+  const root = rootCookieDomain(res.req);
+  // 改挂根域名时先清掉同名的老单域 Cookie;独立门户反过来先清掉历史的根域名 Cookie:两条并存时浏览器先带旧的那条,会被当成已失效的会话
   if (domain) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}`);
+  else if (root) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}${root}`);
   res.appendHeader('Set-Cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict${remember === false ? '' : '; Max-Age=2592000'}${secure()}${domain}`);
   return { ...account, sessions, devices: !device || devices.includes(device) ? devices : [...devices.slice(-7), device] };
 }

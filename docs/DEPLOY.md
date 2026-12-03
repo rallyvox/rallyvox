@@ -119,7 +119,9 @@ HUB_DOMAIN=example.com
 
 - **零配置短路径**:设好前缀后立即可用 `https://ab.com/g/alpha`(国内 `:8443` 同样可用),打开即是该社区的登录 / 注册页,邀请链接也自动改成这个地址。
 - **泛子域名(可选)**:在「全服策略 → 泛子域名根域名」填 `ab.com`(或在 `.env` 设 `BASE_DOMAIN=ab.com`,面板优先),配好下面两步后,每个前缀自动拥有 `https://alpha.ab.com`。登录 Cookie 挂在 `.ab.com` 上,各子域之间免重登;EVE SSO 回调仍走 `PUBLIC_ORIGIN`,不必为每个子域重复登记。
-- **独立门户模式**:社区勾选后,经子域名访问时隐藏左侧其他社区栏(站长在顶栏仍有盾牌入口进站长管理)。
+- **独立门户模式**:社区勾选后,经子域名访问时隐藏左侧其他社区栏(站长在顶栏仍有盾牌入口进站长管理)。独立门户的子域只签发本子域的登录 Cookie(不挂 `.ab.com`),同主域下另有独立服务器(如 `us.ab.com`)时互不顶掉登录;登出时顺手清掉历史的 `.ab.com` 会话。
+
+> **国内未备案走 `:8443`、或用自有 Nginx 不想折腾泛证书的服主,优先直接用 `/g/前缀`**:0 证书、设好前缀即生效,「全服策略」的根域名留空即可。下面的泛子域名是可选项。
 
 泛子域名两步:
 
@@ -145,7 +147,21 @@ HUB_DOMAIN=example.com
 }
 ```
 
-`/internal/tls-ask` 只回答本机或内网(Docker 同网络)直接发来、且不带 `X-Forwarded-For` / `X-Real-IP` 的询问:主站域名与真实存在的 `<前缀>.ab.com` 回 200,其余一律 404,Caddy 因此不会给随机子域名申请证书,不会被刷爆 Let's Encrypt 限额。自建 nginx 的服务器需自备 `*.ab.com` 泛证书(certbot DNS 验证),并把 `server_name` 改成 `ab.com *.ab.com`。
+`/internal/tls-ask` 只回答本机或内网(Docker 同网络)直接发来、且不带 `X-Forwarded-For` / `X-Real-IP` 的询问:主站域名与真实存在的 `<前缀>.ab.com` 回 200,其余一律 404,Caddy 因此不会给随机子域名申请证书,不会被刷爆 Let's Encrypt 限额。自建 nginx 的服务器需自备 `*.ab.com` 泛证书(certbot DNS 验证),并把 `server_name` 改成 `ab.com *.ab.com`。`sudo rallyvox` → 6 → 4 在非 Caddy 模式下不改任何文件,只打印带本机端口的 Nginx 片段与外部共享 Caddy 片段,照抄即可。
+
+**自有 Nginx + Cloudflare DNS 签发泛证书(3 步)**:Certbot 的 DNS 验证不需要开放 80/443,国内未备案服务器同样可用(把 `ab.com` 换成你的根域名):
+
+```bash
+# 1. 安装 Certbot 与 Cloudflare DNS 插件,写入 API 令牌(令牌权限:区域 → DNS → 编辑)
+sudo apt install -y certbot python3-certbot-dns-cloudflare
+sudo mkdir -p /etc/letsencrypt && echo 'dns_cloudflare_api_token = 你的令牌' | sudo tee /etc/letsencrypt/cloudflare.ini >/dev/null && sudo chmod 600 /etc/letsencrypt/cloudflare.ini
+# 2. 签发主域名与泛证书(DNS 验证)
+sudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini -d ab.com -d '*.ab.com'
+# 3. 续期钩子:Certbot 自带定时续期,续期成功后自动重载 Nginx
+printf '%s\n' '#!/bin/sh' 'systemctl reload nginx' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null && sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+```
+
+签好后证书在 `/etc/letsencrypt/live/ab.com/`,Nginx 里 `server_name ab.com *.ab.com;` 并保留 `proxy_set_header Host $host;`(服务端按 Host 识别社区子域),再到「站长管理 → 全服策略」填根域名 `ab.com`。
 
 **站长管理与社区创建**
 

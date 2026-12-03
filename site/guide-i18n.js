@@ -59,6 +59,7 @@ export default {
             '**按键说话**默认 `F7`;`F8` 定向喊话、`F9` 全员广播(仅管理员可用)。在 **个人设置 → 快捷键** 可改成任意键,支持鼠标侧键。',
             '**自由说话(声音触发)**:在 **个人设置 → 语音与音频** 切换发言方式,拖动「触发灵敏度」滑块,直到正常说话能触发、键盘声不触发。',
             '推荐打开 **强力降噪(RNNoise)**,压制键盘、风扇等噪声;外放时务必打开 **回声消除**。',
+            '**试麦(听自己声音)**:在 **个人设置 → 语音与音频** 点 **试麦(听自己声音)**,不按发言键、不进频道也能听到降噪与麦克风音量处理后的真实效果,旁边的音量条随说话跳动;只在你本地播放,不会发给任何人,建议戴耳机试以防回声。',
             '**单独调某位队友的音量**:右键成员,菜单里的滑块可调 0–300%(只影响你自己听到的);手机上在资料卡里调。',
           ] },
 
@@ -209,12 +210,16 @@ export default {
           { code: 'curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox', prompt: true },
 
           { h3: '泛子域名 *.你的域名 两步配置', id: 'host-domain' },
-          '不配也能用:社区设了前缀就有 `https://你的域名/g/前缀` 短路径(国内 `:8443` 同样可用)。想让每个社区拥有 `https://前缀.你的域名`:',
+          { tip: '**国内未备案走 `:8443`、或用自有 Nginx 不想折腾泛证书的服主,优先直接用 `/g/前缀`**:社区设了前缀就有 `https://你的域名/g/前缀` 短路径,0 证书、设好即生效,**站长管理 → 全服策略** 的根域名留空即可。' },
+          '想让每个社区拥有 `https://前缀.你的域名`:',
           { ol: [
             'DNS 添加泛解析:`*.你的域名` → 服务器 IP(主域名本身的解析保持不变)。',
             '运行 `sudo rallyvox domain` 选 **4** 启用 Caddy 泛子域名自动 HTTPS,填根域名即可。证书按需签发,签发前先问服务端内置的 `/internal/tls-ask`:只放行真实存在的社区前缀,随机子域一律拒绝,不会刷爆 Let\'s Encrypt 证书限额。',
           ] },
-          { tip: '配好一次后,各社区的前缀、独立门户都在网页面板里热生效;也可在 **站长管理 → 全服策略** 填「泛子域名根域名」。自有 Nginx 的服务器请自备 `*.你的域名` 泛证书。' },
+          '**自有 Nginx + Cloudflare DNS**:用 Certbot 的 DNS 验证一次签好 `你的域名` 与 `*.你的域名` 泛证书(不需要开放 80/443),3 步(把 `example.com` 换成你的根域名):',
+          { code: '# 1. 安装 Certbot 与 Cloudflare DNS 插件,写入 API 令牌(令牌权限:区域 → DNS → 编辑)\nsudo apt install -y certbot python3-certbot-dns-cloudflare\nsudo mkdir -p /etc/letsencrypt && echo \'dns_cloudflare_api_token = 你的令牌\' | sudo tee /etc/letsencrypt/cloudflare.ini >/dev/null && sudo chmod 600 /etc/letsencrypt/cloudflare.ini\n# 2. 签发主域名与泛证书(DNS 验证,不占用 80/443)\nsudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini -d example.com -d \'*.example.com\'\n# 3. 续期钩子:Certbot 自带定时续期,续期成功后自动重载 Nginx\nprintf \'%s\\n\' \'#!/bin/sh\' \'systemctl reload nginx\' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null && sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh' },
+          '签好后把 Nginx 的 `server_name` 改成 `example.com *.example.com`、证书指向 `/etc/letsencrypt/live/example.com/`,再到 **站长管理 → 全服策略** 填根域名。`sudo rallyvox domain` 选 **4** 会打印带本机端口的完整 Nginx 片段。',
+          { tip: '配好一次后,各社区的前缀、独立门户都在网页面板里热生效;也可在 **站长管理 → 全服策略** 填「泛子域名根域名」。' },
 
           { h3: '独立 TURN 中继节点(跨国 / 校园网加速)', id: 'host-turn' },
           '在另一台线路好的机器(如香港、日本、新加坡)上运行:',
@@ -303,6 +308,7 @@ export default {
             '**Push to talk** defaults to `F7`; `F8` is a channel broadcast and `F9` reaches everyone (admins only). Rebind them under **Personal settings → Shortcuts**, mouse side buttons included.',
             '**Voice activity**: switch the voice mode under **Personal settings → Voice & audio** and drag “Voice sensitivity” until your normal speech triggers it and your keyboard does not.',
             'Turn on **RNNoise** to filter out keyboard and fan noise, and always turn on **Echo cancellation** when you use speakers.',
+            '**Test microphone**: under **Personal settings → Voice & audio**, click **Test microphone** to hear yourself after noise suppression and mic volume, without pressing a key or joining a channel; the level bar beside it moves as you speak. It plays only on your device and is never sent to anyone. Use headphones to avoid echo.',
             '**Per-person volume**: right-click someone and use the slider in the menu, from 0 to 300% (only affects what you hear). On a phone it is in their profile card.',
           ] },
 
@@ -451,6 +457,18 @@ export default {
           ] },
           'Older servers without the command can install it by hand:',
           { code: 'curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox', prompt: true },
+
+          { h3: 'Wildcard subdomains *.your-domain in two steps', id: 'host-domain' },
+          { tip: '**On a :8443 server without an ICP filing in mainland China, or behind your own Nginx without a wildcard certificate, just use `/g/prefix`**: once a community has a prefix it gets `https://your-domain/g/prefix`, with no certificate and no waiting. Leave the root domain empty under **Server admin → Server policy**.' },
+          'To give every community `https://prefix.your-domain`:',
+          { ol: [
+            'Add a wildcard DNS record `*.your-domain` → your server IP (keep the record for the domain itself).',
+            'Run `sudo rallyvox domain` and choose **4** to turn on Caddy wildcard-subdomain HTTPS, then enter the root domain. Certificates are issued on demand, and Caddy first asks the built-in `/internal/tls-ask`: only real community prefixes are allowed and random subdomains are refused, so you never hit the Let\'s Encrypt rate limits.',
+          ] },
+          '**Your own Nginx with Cloudflare DNS**: the Certbot DNS challenge issues `your-domain` and `*.your-domain` in one go (ports 80/443 are not needed). Three steps (replace `example.com` with your root domain):',
+          { code: '# 1. Install Certbot and the Cloudflare DNS plugin, then save an API token (permission: Zone → DNS → Edit)\nsudo apt install -y certbot python3-certbot-dns-cloudflare\nsudo mkdir -p /etc/letsencrypt && echo \'dns_cloudflare_api_token = YOUR_API_TOKEN\' | sudo tee /etc/letsencrypt/cloudflare.ini >/dev/null && sudo chmod 600 /etc/letsencrypt/cloudflare.ini\n# 2. Issue the main and wildcard certificate (DNS challenge, no 80/443 needed)\nsudo certbot certonly --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/cloudflare.ini -d example.com -d \'*.example.com\'\n# 3. Renewal hook: Certbot renews on its own timer and reloads Nginx after each renewal\nprintf \'%s\\n\' \'#!/bin/sh\' \'systemctl reload nginx\' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh >/dev/null && sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh' },
+          'Then set the Nginx `server_name` to `example.com *.example.com`, point the certificate to `/etc/letsencrypt/live/example.com/`, and enter the root domain under **Server admin → Server policy**. `sudo rallyvox domain` → **4** prints a complete Nginx block with your local port.',
+          { tip: 'After the one-time setup, prefixes and standalone portals take effect live from the web panel; you can also enter the wildcard root domain under **Server admin → Server policy**.' },
 
           { h3: 'A standalone TURN relay for cross-border and campus networks', id: 'host-turn' },
           'On a second machine with a good route (Hong Kong, Japan or Singapore, for example), run:',

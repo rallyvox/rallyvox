@@ -648,8 +648,9 @@ export function initDialogs(ctx) {
       ctx.fillAccount();
       $('#settings-dialog').showModal();
     }
-    // 离开「快捷键」分区时取消还在等待的按键绑定
+    // 离开「快捷键」分区时取消还在等待的按键绑定;离开「语音与音频」分区时收起试麦
     if (section !== userSection) capturing = null;
+    if (section !== 'audio') voice.stopMicTest();
     userSection = section;
     renderSettings();
   }
@@ -758,7 +759,15 @@ export function initDialogs(ctx) {
     event.stopImmediatePropagation();
     assignKey(capturing, `Mouse${event.button}`);
   }, true);
-  $('#settings-dialog').addEventListener('close', () => { capturing = null; });
+  $('#settings-dialog').addEventListener('close', () => {
+    capturing = null;
+    voice.stopMicTest();
+  });
+  // 试麦:只在本机回放自己的声音(按钮文字随 voice.micTesting 在 renderVoice 里切换);重新采集麦克风时试麦不中断(见 voice.releaseMic)
+  $('#mic-test-toggle').onclick = () => {
+    if (voice.micTesting) return voice.stopMicTest();
+    voice.startMicTest(settings.noise, settings.audioIn).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
+  };
   // 输入 / 输出设备:未授权麦克风时浏览器可能不给设备名,按序号显示;不支持切换输出设备的浏览器隐藏扬声器选项
   const canPickOutput = 'setSinkId' in HTMLMediaElement.prototype;
   $('#audio-out-field').hidden = !canPickOutput;

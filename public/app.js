@@ -370,6 +370,8 @@ function renderRoster() {
   patchRows($('#members'), rows);
 }
 
+// 语音受阻的轻提示:每进一次语音频道最多自动弹一次(记着弹过的频道,离开语音后清空)
+let blockedNoticeRoom = null;
 // 语音相关:左下个人面板 + 频道舞台 + 底部按住说话栏
 function renderVoice() {
   const selectedRoom = rooms().find(room => room.id === selected) || rooms()[0];
@@ -443,6 +445,9 @@ function renderVoice() {
   ];
   patchRows($('#identity'), identity);
   syncVolumeSliders();
+  // 个人设置里的试麦按钮跟着 voice.micTesting 走(开始、停止都经 voice.update 重画到这里)
+  $('#mic-test-toggle').textContent = tr(voice.micTesting ? 'ui.micTestStop' : 'ui.micTest');
+  $('#mic-test-toggle').setAttribute('aria-pressed', voice.micTesting);
   if (self) {
     const status = $('#identity .sb-status');
     status.classList.toggle('blocked', kind === 'blocked');
@@ -453,6 +458,13 @@ function renderVoice() {
   }
   const linkTip = state.sfu ? tr(listeners ? 'app.voice.sfuConnected' : 'app.voice.sfuConnecting') : tr('app.voice.connections', { count: listeners });
   const serverQuality = state.sfu && voiceRoom ? qualityBadge(self.id) : '';
+  // 语音受阻(进了语音却一路都没连上,见 voice.checkBlocked):顶替信号格显示告警短标签,悬停或点开看完整排查提示
+  const blockedTag = voiceRoom && voice.voiceBlocked ? `<button class="mode-tag voice-blocked" type="button" data-action="voice-blocked" title="${esc(tr('app.voice.blockedTip'))}">${tr('app.voice.blocked')}</button>` : '';
+  if (!voiceRoom) blockedNoticeRoom = null;
+  else if (blockedTag && blockedNoticeRoom !== voiceRoom) {
+    blockedNoticeRoom = voiceRoom;
+    notify(tr('app.voice.blockedTip'));
+  }
   // 语音走的是转发服务还是点对点直连(排查问题时一眼能看出来)
   const modeTag = `<span class="mode-tag voice-mode" title="${state.sfu ? linkTip : tr('app.voice.p2pTip', { count: listeners })}">${tr(state.sfu ? 'app.voice.modeSfu' : 'app.voice.modeP2p')}</span>`;
   // 我正在旁听别的频道:一颗胶囊,点一下全部停止
@@ -464,7 +476,7 @@ function renderVoice() {
   const awayLabel = awayVoice && `${awayVoice.guildName} · ${awayVoice.roomName}`;
   const roomLabel = awayVoice ? `<button class="sb-room sb-home" type="button" data-action="voice-home" title="${esc(tr('app.guilds.voiceHome', { name: awayLabel }))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(awayLabel)}</span></button>`
     : self?.room ? `<span class="sb-room" title="${esc(roomName(self.room))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(roomName(self.room))}</span></span>` : '';
-  setHtml($('#voice-link'), voiceRoom ? `${roomLabel}<span class="sb-net">${modeTag}${serverQuality ? `<span class="sb-quality">${serverQuality}</span>` : ''}${listenPill}</span><button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}</button>` : '');
+  setHtml($('#voice-link'), voiceRoom ? `${roomLabel}<span class="sb-net">${modeTag}${blockedTag || serverQuality ? `<span class="sb-quality">${blockedTag || serverQuality}</span>` : ''}${listenPill}</span><button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}</button>` : '');
 
   // 按住说话栏
   if (self && !targets.includes(target)) target = targets[0] || '';
@@ -1258,7 +1270,8 @@ function accept(next, incremental = false) {
   if (next.now) clockOffset = next.now - Date.now();
   // 游客离开接待频道(或被降为游客时不在接待频道):收回麦克风,其他频道只能听。
   // 跨社区浏览时 member 是正在看的社区的(没有语音位置),不按它收麦克风:语音所在社区的发言权由 state.voice.canTalk 管
-  if (voice.mic && next.member && !awayFrom(next) && !guestCanTalk(next.member, next.rooms?.find(room => room.id === next.member.room))) {
+  // 试麦中先不收(只在本机回放,停止试麦时由 voice.stopMicTest 收回临时打开的麦克风)
+  if (voice.mic && !voice.micTesting && next.member && !awayFrom(next) && !guestCanTalk(next.member, next.rooms?.find(room => room.id === next.member.room))) {
     stopTalk();
     voice.releaseMic();
   }
@@ -1428,6 +1441,8 @@ function speak(mode, trigger, auto = false) {
     voice.pressing = true;
     voice.route();
   }
+  // 真的开口说话时收起试麦(防啸叫);已标记按住,试麦临时开的麦克风留着继续用
+  voice.stopMicTest();
   voice.resumeAudio();
   talkRequests = talkRequests.then(async () => {
     if (held !== press) return;
@@ -1680,6 +1695,7 @@ async function logout() {
   events?.close();
   stopRetry();
   stopTalk();
+  voice.stopMicTest();
   voice.releaseMic();
   $('#settings-dialog').close();
   accept({ label: state.label, guild: state.guild, member: null });
@@ -2607,6 +2623,7 @@ const onAction = async event => {
   }
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (action === 'settings') return openUserSettings();
+  if (action === 'voice-blocked') return notify(tr('app.voice.blockedTip'));
   // 状态栏下拉:说话模式、定向喊话目标(复用右键菜单样式)
   if (action === 'talk-mode') {
     const ptt = settings.mode !== 'vad';
@@ -2814,14 +2831,15 @@ function vadTick() {
   if (mine && (!mine.acked || (away() ? state.voice.talking : self?.talking) || !mine.okAt)) mine.okAt = now;
   const dropped = mine && (now - mine.okAt > 2000 || voice.mic?.readyState !== 'live');
   // 被拒绝后的 2 秒内(vadPausedUntil)不再申请
-  if (settings.mode === 'vad' && loud && !held && now >= vadPausedUntil && connected && (away() ? state.voice.canTalk : room && canSpeakIn(self, room)) && voice.mic?.readyState === 'live') speak('current', 'vad', true);
+  // 试麦期间不自动开口:试麦临时开的麦克风不会因为自由说话被发进频道
+  if (settings.mode === 'vad' && loud && !held && !voice.micTesting && now >= vadPausedUntil && connected && (away() ? state.voice.canTalk : room && canSpeakIn(self, room)) && voice.mic?.readyState === 'live') speak('current', 'vad', true);
   // 只有「还在自由说话模式、麦克风还在、没被服务端收回」的安静停麦才保留通路(hold)
   else if (mine && (!loud || settings.mode !== 'vad' || dropped)) stopTalk('vad', settings.mode === 'vad' && !dropped);
 }
 voice.onVad = vadTick;
 // 音量条满格为 0.05,与滑块(0~30,门限 = 阈值 / 600)同一刻度
 voice.onMeter = level => {
-  if ($('#settings-dialog').open) $('#vad-level').style.width = `${Math.min(100, level * 2000)}%`;
+  if ($('#settings-dialog').open) $('#vad-level').style.width = $('#mic-test-level').style.width = `${Math.min(100, level * 2000)}%`;
   const meter = $('#mic-level');
   if (meter) meter.style.width = `${Math.min(100, level * 2000)}%`;
   vadTick();

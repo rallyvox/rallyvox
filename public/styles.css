@@ -496,7 +496,8 @@ dialog:modal .modal-title { position: sticky; top: 0; z-index: 1; margin: 0 -20p
 .button.primary.danger { background: var(--danger); color: #fff; }
 .button.primary.danger:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--danger) 86%, #000); }
 @media (width < 720px) { .dialog-columns { grid-template-columns: minmax(0, 1fr); } }
-.notice { position: fixed; z-index: 25; inset: auto auto 84px 50%; transform: translateX(-50%); width: auto; max-width: calc(100vw - 32px); margin: 0; padding: 9px 16px; border: 0; border-radius: 99px; background: var(--text); color: var(--panel); font-size: var(--fs-sm); box-shadow: 0 8px 24px #0004; }
+/* 宽度按内容(max-content)再受 max-width 限制:写 auto 时从 left: 50% 起算只有半屏可用,长提示在手机上会被挤成细高一条 */
+.notice { position: fixed; z-index: 25; inset: auto auto 84px 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); margin: 0; padding: 9px 16px; border: 0; border-radius: 99px; background: var(--text); color: var(--panel); font-size: var(--fs-sm); box-shadow: 0 8px 24px #0004; }
 audio { display: none; }
 
 /* ===== 响应式 ===== */
@@ -566,6 +567,10 @@ audio { display: none; }
 .meter { position: relative; height: 8px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
 .meter i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--green); transition: width .05s; }
 .meter b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--danger); }
+/* 个人设置「语音与音频」的试麦行:按钮 + 实时麦克风音量条 */
+.mic-test-row { display: flex; align-items: center; gap: 10px; }
+.mic-test-row .button { flex: none; }
+.mic-test-row .meter { flex: 1; min-width: 0; }
 .keys { display: grid; gap: 6px; }
 .key-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px auto; align-items: center; gap: 8px; font-size: var(--fs-sm); }
 .key-capture { height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); font: var(--fs-sm) ui-monospace, Consolas, monospace; }
@@ -964,7 +969,8 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .alert-card.ended { opacity: 0.6; }
 .alert-card header { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .alert-card header small { flex: none; color: var(--muted); font-size: var(--fs-xs); }
-.mode-tag.urgent { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+/* 作战通知的紧急标签;语音受阻时状态栏顶替信号格的告警短标签(点开看完整排查提示)同一配色 */
+.mode-tag.urgent, .mode-tag.voice-blocked { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
 .ac-meta, .ac-roster p { color: var(--muted); font-size: var(--fs-xs); }
 .ac-note { font-size: var(--fs-sm); white-space: pre-wrap; }
 .ac-stats { display: flex; flex-wrap: wrap; gap: 6px; }
