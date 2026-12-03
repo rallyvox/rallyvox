@@ -247,6 +247,12 @@ Content-Type: application/json
 
 ## 4. 接入步骤
 
+> **现成官方插件（Beta）**：如果使用 Alliance Auth 4/5 或 SeAT 5，可以直接安装官方插件，无需从零手写：
+> - Alliance Auth 4/5：[rallyvox/aa-rallyvox](https://github.com/rallyvox/aa-rallyvox)
+> - SeAT 5（`warlof/seat-connector ^3.0`）：[rallyvox/seat-connector-rallyvox](https://github.com/rallyvox/seat-connector-rallyvox)
+>
+> 更多集成见官网 [插件与集成](https://rallyvox.app/plugins.html?lang=zh)。以下为自行开发接入时的接口调用流程：
+
 建议先在「EVE 集成」里把权限来源设为 **外部系统接管**,由外部系统决定马甲,本系统只刷新角色归属。
 
 ### Alliance Auth(`ServiceHook`)

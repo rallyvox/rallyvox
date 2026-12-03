@@ -1,10 +1,10 @@
-**[简体中文](README.zh-CN.md)** · Website [rallyvox.app](https://rallyvox.app) · **Public Beta**
+**[简体中文](README.zh-CN.md)** · Website [rallyvox.app](https://rallyvox.app) · [Plugins](https://rallyvox.app/plugins.html?lang=en) · **Public Beta**
 
 # RALLYVOX
 
 **Rally your voice, fight as one.**
 
-Open-source, self-hosted game voice that carries a 300-player fight on a single server. A channel tree that shows who is where and who is talking, automatic ducking whenever the FC speaks, an in-house Rust audio relay, zero npm dependencies on the server, and no paid perks.
+Open-source, self-hosted game voice built for 300-player battles on a single server. Low-latency audio, a nested channel tree with hierarchical command, role- and group-based privacy, an in-house Rust audio relay, zero npm dependencies on the server, and zero paid perks.
 
 <p align="center">
   <img src="site/assets/app-desktop-en-dark.webp" alt="RallyVox on desktop: channel tree, channel chat and member list" width="74%">
@@ -13,12 +13,14 @@ Open-source, self-hosted game voice that carries a 300-player fight on a single 
 
 ## Highlights
 
-- **Fleet command**: priority speech ducks everyone else by 13 dB; broadcast to a whole wing at once; channels can listen in one way to command and admins can monitor a squad, with a marker everyone can see; moderated and queue modes.
-- **A YY-style channel tree**: members, roles and who is talking (green) or broadcasting (orange) right in the tree; phones get a dedicated app-like layout in the browser.
+- **Hierarchical command**: priority speech ducks everyone else by 13 dB; broadcast to sub-channels at once; channels can listen in one way to command and admins can monitor a channel, with a visible marker everyone can see; moderated and queue modes.
+- **Nested channel tree & mobile UI**: members, roles and who is talking (green) or broadcasting (orange) right in the tree; phones get a dedicated app-like layout right in the browser.
+- **Privacy & private channels**: role-based visibility for headcounts and other channels' rosters, server-side hidden private channels, up to 100 orthogonal access groups, and shared-device audit hints.
+- **Multi-community & live admin**: host multiple communities on one server with standalone portals (`/g/<slug>` or wildcard subdomains), a 4-step web setup wizard, zero-restart SMTP / TURN configuration, and one-click online backups.
 - **In-house Rust audio relay**: about 147 MB of memory and p99 ≤ 13 ms in a synthetic 300-user test; in a 30-user test on the same machine it used about 1/18 the memory of LiveKit.
 - **Light**: the server uses only Node built-ins, one container plus one SQLite file; nothing to install in the browser, and the Windows app is a Tauri 2 build of about 4.5 MB.
-- **Fleet pings**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
-- **Game integrations**: EVE Online SSO assigns roles by corporation, and SeAT / Alliance Auth can sync members through the [bot API](docs/BOT-API.en.md).
+- **Rally notifications**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
+- **Open plugins & Bot API**: connect any game community or custom auth portal through [Bot API v1](docs/BOT-API.en.md). Official beta plugins are available for [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) and [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox) — see the [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en) page.
 
 > About the numbers: relay memory and latency come from local synthetic tests and a side-by-side comparison on one machine (i5-13400F). Measure on your own network before relying on them.
 
@@ -43,7 +45,7 @@ Prefer to write the config yourself: download [`compose.yaml`](compose.yaml) and
 
 - Image `ghcr.io/rallyvox/rallyvox:stable` tracks official releases only, for amd64 and arm64.
 - Beyond 12 people in voice, enable the audio relay and open UDP 3479–3486.
-- Ports, TURN relay (including the standalone relay script `install-turn.sh`), backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
+- Ports, TURN relay (including the standalone relay script `install-turn.sh`), custom subdomains, backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
 
 ## Run locally
 
@@ -60,30 +62,28 @@ Open `http://localhost:7419`; the terminal prints the owner recovery code.
 | Action | Default key | Who |
 | --- | --- | --- |
 | Talk in the current channel | F7 | Everyone, subject to the channel mode; guests only in the reception channel |
-| Shout to a channel / wing | F8 | Server admins (MA) and up; channel admins can broadcast to their own wing |
+| Shout to a channel / sub-channels | F8 | Server admins (MA) and up; channel admins can broadcast to their own sub-channels |
 | Broadcast to everyone | F9 | Server admins (MA) and up |
 
-Roles follow the YY model: Channel Owner (OW), Head Admin (VP), Server Admin (MA), Channel Admin (CA), Subchannel Admin (CA2), Member / VIP, and Guest. Channels can be free, moderated or queue-based. In the browser, hotkeys only work while the page is in the foreground; use the desktop app for global push-to-talk.
+Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server Admin (MA), Channel Admin (CA), Subchannel Admin (CA2), Member / VIP, and Guest, alongside orthogonal access groups for private channels. Channels can be free, moderated or queue-based. In the browser, hotkeys only work while the page is in the foreground; use the desktop app for global push-to-talk.
 
 ## Windows desktop app
 
-[`desktop/`](desktop/) is a light Tauri 2 shell (it reuses the system WebView2 instead of bundling a browser engine) that loads the web interface from your server and adds global push-to-talk, a click-through in-game overlay and a tray icon. Building it needs Rust (MSVC toolchain) and the Tauri CLI:
+[`desktop/`](desktop/) is a light Tauri 2 shell (it reuses the system WebView2 instead of bundling a browser engine) that loads the web interface from your server and adds global push-to-talk, a click-through in-game overlay and a tray icon.
 
-```sh
-cargo install tauri-cli --version "^2" --locked
-cd desktop
-cargo tauri build
-```
+- **Prebuilt binaries**: download the Windows installer (`.exe`) or portable build (`.zip`) from [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) (~4.5 MB).
+- **Build from source** (needs Rust MSVC toolchain and Tauri CLI): `cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`.
 
 ## Documentation
 
-- [Deployment guide](docs/DEPLOY.en.md) ([Chinese](docs/DEPLOY.md)): Docker and bare-metal deployment, ports and kernel settings for 300-user voice, backup and restore, auto-update, pre-launch checklist
-- [Bot API](docs/BOT-API.en.md) ([Chinese](docs/BOT-API.md)): sync members and send fleet pings from external systems such as SeAT and Alliance Auth
-- [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) (currently in Chinese)
+- [User guide](https://rallyvox.app/guide.html?lang=en) · [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en)
+- [Deployment guide](docs/DEPLOY.en.md) ([Chinese](docs/DEPLOY.md)): Docker and bare-metal deployment, ports and kernel settings for 300-user voice, custom subdomains, backup and restore, auto-update
+- [Bot API](docs/BOT-API.en.md) ([Chinese](docs/BOT-API.md)): sync members, roles, access groups, blacklists and rally notifications from external systems
+- [Architecture](docs/ARCHITECTURE.md) (in Chinese)
 
 ## Join the beta
 
-Guilds, squads and self-hosters are welcome to try it. Please report bugs, ideas and how it holds up in a real op in [Issues](https://github.com/rallyvox/rallyvox/issues).
+Guilds, squads and self-hosters are welcome to try it. Please report bugs, ideas and how it holds up in real sessions in [Issues](https://github.com/rallyvox/rallyvox/issues) or [Discussions](https://github.com/rallyvox/rallyvox/discussions).
 
 ## License
 

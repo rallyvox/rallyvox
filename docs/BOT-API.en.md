@@ -270,6 +270,12 @@ Read-only admin log of this community (the server keeps the latest 500 entries p
 
 ## 4. Integration Guides
 
+> **Official plugins (Beta)**: if you run Alliance Auth 4/5 or SeAT 5, you can install the official plugins directly instead of building from scratch:
+> - Alliance Auth 4/5: [rallyvox/aa-rallyvox](https://github.com/rallyvox/aa-rallyvox)
+> - SeAT 5 (`warlof/seat-connector ^3.0`): [rallyvox/seat-connector-rallyvox](https://github.com/rallyvox/seat-connector-rallyvox)
+>
+> See [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en) for all integrations. The steps below outline the API flow if you are building your own integration:
+
 If you also use built-in EVE SSO, set the role authority under **EVE Integration** to **External system managed** so your portal controls roles while RALLYVOX refreshes character affiliations.
 
 ### Alliance Auth (`ServiceHook`)
