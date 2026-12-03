@@ -58,6 +58,7 @@ function render() {
   for (const el of $$('[data-i18n-label]')) el.ariaLabel = t(el.dataset.i18nLabel);
   $('#footer-tagline').textContent = t('footer.tagline').replace('{license}', config.licenseName);
   for (const el of [$('#home-link'), $('#footer-home')]) el.href = `index.html?lang=${lang}`;
+  $('#nav-download').href = `index.html?lang=${lang}#start-download`;
   $('#home-link').title = t('nav.home');
   for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}`;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;

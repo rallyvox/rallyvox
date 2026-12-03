@@ -63,6 +63,7 @@ function render() {
   for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}${el.dataset.guide ? '#' + el.dataset.guide : ''}`;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
   for (const el of $$('[data-href="docs"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'docsEn' : 'docsZh'];
+  for (const el of $$('[data-href="botApi"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'botApiEn' : 'botApiZh'];
   const toggle = $('#theme-toggle');
   toggle.innerHTML = icon(theme === 'dark' ? 'i-sun' : 'i-moon');
   toggle.title = toggle.ariaLabel = t(theme === 'dark' ? 'nav.themeLight' : 'nav.themeDark');
@@ -76,23 +77,24 @@ function render() {
   renderHub();
 }
 
-// 配置驱动的链接:没填的可选入口整个隐藏(部署文档看中文版,地址由 render 按语言填);
-// 安装脚本 / 中继脚本都没有时连同部署区、导航与首屏按钮一起隐藏,两个下载直链都没有时下载区同理
+// 配置驱动的链接:没填的可选入口整个隐藏(部署 / Bot API 文档先看中文版,地址由 render 按语言填);
+// 没有安装脚本时首屏命令条、安装终端与「复制开服命令」隐藏;安装 / 中继脚本都没有时连同开服步骤与所有指向 #start 的入口隐藏;
+// 两个下载直链都没有时下载子区与所有指向它的入口隐藏;三样都没有时整个「开始使用」区隐藏
 function links() {
   for (const el of $$('[data-href]')) {
-    const value = String(config[el.dataset.href === 'docs' ? 'docsZh' : el.dataset.href] ?? '').trim();
+    const value = String(config[{ docs: 'docsZh', botApi: 'botApiZh' }[el.dataset.href] ?? el.dataset.href] ?? '').trim();
     if (!value) { el.hidden = true; continue; }
     el.href = 'mail' in el.dataset ? `mailto:${value}` : value;
   }
   if (config.licenseUrl) $('#footer-license').href = config.licenseUrl;
-  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl);
-  $('#code-install').closest('.term').hidden = !install;
-  $('#code-turn').closest('.term').hidden = !turn;
-  for (const el of [$('#deploy'), $('.links a[href="#deploy"]'), $('.cta a[href="#deploy"]')]) el.hidden = !install && !turn;
-  $('#code-install').textContent = `curl -fsSL ${config.installUrl} | sudo sh`;
+  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl), download = Boolean(config.winInstallerUrl || config.winPortableUrl);
+  for (const el of [$('#code-install').closest('.term'), $('.hero-cmd'), $('.path-actions [data-copy]')]) el.hidden = !install;
+  $('.turn-fold').hidden = !turn;
+  for (const el of [$('#deploy'), ...$$('a[href="#start"]')]) el.hidden = !install && !turn;
+  for (const el of [$('#start-download'), ...$$('a[href="#start-download"]')]) el.hidden = !download;
+  $('#start').hidden = !install && !turn && !download;
+  $('#code-hero').textContent = $('#code-install').textContent = `curl -fsSL ${config.installUrl} | sudo sh`;
   $('#code-turn').textContent = `curl -fsSL ${config.turnInstallUrl} | sudo sh`;
-  const download = Boolean(config.winInstallerUrl || config.winPortableUrl);
-  for (const el of [$('#download'), $('.links a[href="#download"]'), $('.cta a[href="#download"]')]) el.hidden = !download;
 }
 
 // 「欢迎回来 · 已加入的社区」:只在配了 hubDomain 且浏览器里有合法书签时出现
@@ -123,8 +125,9 @@ $('#theme-toggle').addEventListener('click', () => {
   render();
 });
 
-// 一键复制:优先用剪贴板接口,不可用时退回选中文字 + execCommand
+// 一键复制:优先用剪贴板接口,不可用时退回选中文字 + execCommand;提示 1.8 秒后恢复按钮原来的文案(「复制」或「复制开服命令」)
 for (const button of $$('[data-copy]')) {
+  const label = button.querySelector('[data-i18n]').dataset.i18n;
   button.addEventListener('click', async () => {
     const code = document.getElementById(button.dataset.copy);
     let ok = false;
@@ -140,7 +143,7 @@ for (const button of $$('[data-copy]')) {
     clearTimeout(button.timer);
     button.timer = setTimeout(() => {
       button.classList.remove('done');
-      button.innerHTML = icon('i-copy') + `<span data-i18n="deploy.copy">${escape(t('deploy.copy'))}</span>`;
+      button.innerHTML = icon('i-copy') + `<span data-i18n="${label}">${escape(t(label))}</span>`;
     }, 1800);
   });
 }
@@ -185,3 +188,5 @@ if (calm || !('IntersectionObserver' in window)) {
 
 links();
 render();
+// 旧锚点 #download 已并入「开始使用」区的下载子区(#deploy 仍是开服步骤的 id,浏览器自己会跳)
+if (location.hash === '#download') { history.replaceState(null, '', '#start-download'); $('#start-download').scrollIntoView(); }

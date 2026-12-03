@@ -3,13 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RallyVox</title>
-  <meta name="description" content="Rally your voice, fight as one. Open-source, self-hosted game voice chat for 300-player fleet battles — YY-style channel tree, priority ducking (-13 dB), in-house Rust WebRTC SFU, zero paid perks.">
+  <title>RallyVox — 为大团战而生的开源游戏语音</title>
+  <meta name="description" content="单机承载 300 人团战的开源自部署游戏语音:毫秒级低延迟、树状多级频道与分级指挥,现代免安装网页界面,零付费特权。">
+  <link rel="alternate" hreflang="zh-CN" href="https://rallyvox.app/?lang=zh">
+  <link rel="alternate" hreflang="en" href="https://rallyvox.app/?lang=en">
+  <link rel="alternate" hreflang="x-default" href="https://rallyvox.app/">
   <meta name="theme-color" content="#0b0d11">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="RallyVox">
   <meta property="og:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
-  <meta property="og:description" content="Rally your voice, fight as one. Built for 300-player fleet battles: YY-style channel tree, priority ducking (-13 dB), Rust WebRTC SFU, zero npm deps, AGPL-3.0.">
+  <meta property="og:description" content="Open-source game voice built for large-scale battles: 300 players on one server, low-latency audio, nested channels and hierarchical command, zero npm deps, AGPL-3.0.">
   <meta property="og:url" content="https://rallyvox.app/">
   <meta property="og:image" content="https://rallyvox.app/assets/og-cover.png">
   <meta property="og:image:width" content="1200">
@@ -17,7 +20,7 @@
   <meta property="og:image:alt" content="RallyVox open-source self-hosted game voice interface">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
-  <meta name="twitter:description" content="Built for 300-player fleet battles: YY-style channel tree, priority ducking (-13 dB), Rust WebRTC SFU, zero paid perks.">
+  <meta name="twitter:description" content="Open-source game voice built for large-scale battles: 300 players on one server, nested channels, hierarchical command, zero paid perks.">
   <meta name="twitter:image" content="https://rallyvox.app/assets/og-cover.png">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -49,8 +52,9 @@
     <symbol id="i-win-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m18 6-12 12M6 6l12 12" /></g></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3" /><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5" /></g></symbol>
     <symbol id="i-archive" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></g></symbol>
-    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" /></g></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></g></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></g></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9" /><path d="M14 17H5" /><circle cx="17" cy="17" r="3" /><circle cx="7" cy="7" r="3" /></g></symbol>
   </svg>
   <div class="nebula" aria-hidden="true"></div>
 
@@ -58,21 +62,21 @@
     <div class="wrap bar">
       <a class="brand" href="#top">
         <span class="logo" aria-hidden="true"><svg viewBox="0 0 512 512"><rect x="123" y="192" width="44" height="128" rx="22"/><rect x="197" y="128" width="44" height="256" rx="22"/><rect x="271" y="160" width="44" height="192" rx="22"/><rect x="345" y="192" width="44" height="128" rx="22"/></svg></span>
-        <span class="brand-name" data-i18n="brand.name"></span>
-        <span class="beta-badge" data-i18n="brand.beta"></span>
+        <span class="brand-name" data-i18n="brand.name">RallyVox</span>
+        <span class="beta-badge" data-i18n="brand.beta">公开内测</span>
       </a>
       <nav class="links" aria-label="Sections">
-        <a href="#command" data-i18n="nav.command"></a>
-        <a href="#light" data-i18n="nav.light"></a>
-        <a href="#download" data-i18n="nav.download"></a>
-        <a href="#deploy" data-i18n="nav.deploy"></a>
-        <a href="guide.html" data-guide data-i18n="nav.guide"></a>
-        <a href="plugins.html" data-plugins data-i18n="nav.plugins"></a>
+        <a href="#command" data-i18n="nav.command">功能</a>
+        <a href="#compare" data-i18n="nav.compare">对比</a>
+        <a href="#start" data-i18n="nav.start">开服</a>
+        <a href="guide.html" data-guide data-i18n="nav.guide">教程</a>
+        <a href="plugins.html" data-plugins data-i18n="nav.plugins">插件</a>
+        <a data-href="repo" target="_blank" rel="noopener" data-i18n="nav.github">GitHub</a>
       </nav>
       <div class="tools">
-        <button type="button" class="tool lang" id="lang-toggle" data-i18n="nav.lang" data-i18n-title="nav.langTitle"></button>
+        <button type="button" class="tool lang" id="lang-toggle" data-i18n="nav.lang" data-i18n-title="nav.langTitle">EN</button>
         <button type="button" class="tool icon" id="theme-toggle"><svg aria-hidden="true"><use href="#i-sun"/></svg></button>
-        <a class="button ghost small gh" data-href="repo" target="_blank" rel="noopener"><span data-i18n="nav.github"></span></a>
+        <a class="button primary small nav-dl" href="#start-download" data-i18n="nav.download">下载客户端</a>
       </div>
     </div>
   </header>
@@ -80,19 +84,34 @@
   <main id="top">
     <section class="hero">
       <div class="wrap hero-copy">
-        <h1><span data-i18n="hero.titleA"></span><span class="grad" data-i18n="hero.titleB"></span></h1>
-        <p class="sub" data-i18n="hero.sub"></p>
+        <p class="slogan">// Rally your voice, fight as one.</p>
+        <h1 data-i18n="hero.title">为大团战而生的开源游戏语音</h1>
+        <p class="sub" data-i18n="hero.sub">单机承载 300 人团战的自部署语音平台。毫秒级低延迟与分级指挥体系,现代免安装网页界面,零付费特权。</p>
+        <!-- 桌面:开服 + 下载;手机(≤680px):体验服 + 开服教程,没配体验服时回落为开服 + 开服教程 -->
         <div class="cta">
-          <a class="button primary large" href="#deploy" data-i18n="hero.deploy"></a>
-          <a class="button ghost large" href="#download" data-i18n="hero.download"></a>
-          <a class="button ghost large" href="guide.html" data-guide data-i18n="hero.guide"></a>
-          <a class="text-link" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demo"></a>
+          <a class="button primary large cta-main" href="#start" data-i18n="hero.deploy">一行命令开服</a>
+          <a class="button ghost large cta-desk" href="#start-download" data-i18n="hero.download">下载 Windows 客户端</a>
+          <a class="button primary large cta-phone" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demoButton">进入体验服</a>
+          <a class="button ghost large cta-phone" href="guide.html#host" data-guide="host" data-i18n="hero.hostGuide">查看开服教程</a>
         </div>
+        <div class="hero-cmd">
+          <pre class="prompt"><code id="code-hero">curl -fsSL https://rallyvox.app/install.sh | sudo sh</code></pre>
+          <button type="button" class="copy" data-copy="code-hero"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy">复制</span></button>
+        </div>
+        <p class="hero-demo"><a class="text-link" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demo">不想自己装?先去体验服看看 →</a></p>
         <div class="hub" id="hub" hidden>
-          <span class="hub-title" data-i18n="hub.title"></span>
+          <span class="hub-title" data-i18n="hub.title">欢迎回来 · 已加入的社区</span>
           <ul class="hub-list" id="hub-list"></ul>
         </div>
       </div>
+      <!-- 数据条:数字口径见 i18n.js 顶部注释;手机只留前 3 格 -->
+      <ul class="wrap stats">
+        <li><b>300</b><span data-i18n="stat.users">人单机</span></li>
+        <li><b>147 MB</b><span data-i18n="stat.mem">转发内存</span></li>
+        <li><b>≤ 13 ms</b><span data-i18n="stat.p99">转发时延</span></li>
+        <li><b>4.5 MB</b><span data-i18n="stat.client">客户端</span></li>
+        <li><b>0</b><span data-i18n="stat.deps">npm 依赖</span></li>
+      </ul>
       <div class="wrap stage">
         <figure class="desk glass">
           <img id="shot-desktop" src="assets/app-desktop-zh-dark.webp" width="1920" height="1200" fetchpriority="high" data-i18n-alt="shot.desktop" alt="">
@@ -100,11 +119,31 @@
         <figure class="phone">
           <img id="shot-mobile" src="assets/app-mobile-zh-dark.webp" width="750" height="1624" data-i18n-alt="shot.mobile" alt="">
         </figure>
-        <ul class="badges">
-          <li class="badge glass"><i class="dot shout"></i><span data-i18n="badge.duck"></span></li>
-          <li class="badge glass"><i class="dot accent"></i><span data-i18n="badge.mem"></span></li>
-          <li class="badge glass"><i class="dot speak"></i><span data-i18n="badge.latency"></span></li>
-        </ul>
+      </div>
+    </section>
+
+    <!-- 玩家 / 服主分流 -->
+    <section class="section paths" id="paths">
+      <div class="wrap path-grid">
+        <article class="path-card glass reveal">
+          <p class="kicker" data-i18n="path.playerKicker">玩家</p>
+          <h2 data-i18n="path.playerTitle">我是玩家</h2>
+          <p data-i18n="path.playerBody">浏览器打开链接即开麦;也可以装 4.5 MB Windows 客户端,获得游戏内全局热键与透明悬浮窗。</p>
+          <div class="path-actions">
+            <a class="button primary" href="#start-download" data-i18n="path.download">下载 Windows 客户端</a>
+            <a class="button ghost" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demoButton">进入体验服</a>
+            <a class="text-link" href="guide.html#player" data-guide="player" data-i18n="path.playerGuide">玩家上手教程</a>
+          </div>
+        </article>
+        <article class="path-card glass reveal">
+          <p class="kicker" data-i18n="path.hostKicker">服主</p>
+          <h2 data-i18n="path.hostTitle">我要开服</h2>
+          <p data-i18n="path.hostBody">2 核 2G 服务器即可起步。一行命令拉起容器,打开网页走完 4 步向导,5 分钟拥有专属语音社区。</p>
+          <div class="path-actions">
+            <button type="button" class="button primary" data-copy="code-install"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="path.copy">复制开服命令</span></button>
+            <a class="text-link" href="guide.html#host" data-guide="host" data-i18n="path.hostGuide">查看服主教程</a>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -112,59 +151,28 @@
     <section class="section" id="command">
       <div class="wrap split">
         <div class="split-copy reveal">
-          <p class="kicker shout-k" data-i18n="cmd.kicker"></p>
-          <h2 data-i18n="cmd.title"></h2>
-          <p class="body" data-i18n="cmd.body"></p>
+          <p class="kicker shout-k" data-i18n="cmd.kicker">分级指挥</p>
+          <h2 data-i18n="cmd.title">指挥一开口,全场自动安静</h2>
+          <p class="body" data-i18n="cmd.body">指挥优先发言时,其余人自动压低 13 dB,停下 300 毫秒后平滑回来。向下级频道分层喊话,频道还能单向监听指挥频道——谁在旁听,所有人都看得见。</p>
           <ul class="tags">
-            <li><i class="dot shout"></i><span data-i18n="cmd.tag1"></span></li>
-            <li><i class="dot accent"></i><span data-i18n="cmd.tag2"></span></li>
-            <li><i class="dot accent"></i><span data-i18n="cmd.tag3"></span></li>
+            <li><i class="dot shout"></i><span data-i18n="cmd.tag1">指挥压音 -13 dB</span></li>
+            <li><i class="dot accent"></i><span data-i18n="cmd.tag2">分层喊话</span></li>
+            <li><i class="dot accent"></i><span data-i18n="cmd.tag3">单向监听 · 透明旁听</span></li>
           </ul>
         </div>
         <div class="demo glass reveal" id="duck-demo">
           <div class="demo-head">
-            <span class="demo-ch"><svg aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="demo.channel"></span></span>
-            <span class="demo-live" data-i18n="demo.live"></span>
+            <span class="demo-ch"><svg aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="demo.channel">主持频道 · 语音</span></span>
+            <span class="demo-live" data-i18n="demo.live">演示</span>
           </div>
           <ul class="demo-list">
-            <li class="demo-row fc"><span class="av">J</span><span class="nm"><b>Jay</b><em data-i18n="demo.fc"></em></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
-            <li class="demo-row mate"><span class="av">M</span><span class="nm"><b>Mia</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
-            <li class="demo-row mate"><span class="av">L</span><span class="nm"><b>Lulu</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
-            <li class="demo-row mate"><span class="av">B</span><span class="nm"><b>Bei</b><em data-i18n="demo.mate"></em></span><span class="duck-tag" data-i18n="demo.duck"></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row fc"><span class="av">J</span><span class="nm"><b>Jay</b><em data-i18n="demo.fc">指挥</em></span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">M</span><span class="nm"><b>Mia</b><em data-i18n="demo.mate">队友</em></span><span class="duck-tag" data-i18n="demo.duck">-13 dB 压音</span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">L</span><span class="nm"><b>Lulu</b><em data-i18n="demo.mate">队友</em></span><span class="duck-tag" data-i18n="demo.duck">-13 dB 压音</span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
+            <li class="demo-row mate"><span class="av">B</span><span class="nm"><b>Bei</b><em data-i18n="demo.mate">队友</em></span><span class="duck-tag" data-i18n="demo.duck">-13 dB 压音</span><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></li>
           </ul>
-          <button type="button" class="demo-btn" id="duck-btn" aria-pressed="false"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><span id="duck-label" data-i18n="demo.press"></span></button>
-          <p class="demo-hint" data-i18n="demo.hint"></p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Showcase 2:极致轻量 · 可视化对比 -->
-    <section class="section" id="light">
-      <div class="wrap split reverse">
-        <div class="split-copy reveal">
-          <p class="kicker" data-i18n="light.kicker"></p>
-          <h2 data-i18n="light.title"></h2>
-          <p class="body" data-i18n="light.body"></p>
-        </div>
-        <div class="bars glass reveal">
-          <div class="bar-group">
-            <h3 data-i18n="bar.sfu"></h3>
-            <div class="bar us" style="--w: 5.6%"><span class="bar-name" data-i18n="bar.sfuUs"></span><span class="bar-track"><i></i></span><b>20 MB</b></div>
-            <div class="bar them" style="--w: 100%"><span class="bar-name" data-i18n="bar.sfuThem"></span><span class="bar-track"><i></i></span><b>360 MB</b></div>
-            <span class="save" data-i18n="bar.sfuSave"></span>
-          </div>
-          <div class="bar-group kpis">
-            <h3 data-i18n="bar.load"></h3>
-            <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem"></span></div>
-            <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99"></span></div>
-          </div>
-          <div class="bar-group">
-            <h3 data-i18n="bar.client"></h3>
-            <div class="bar us" style="--w: 1.2%"><span class="bar-name" data-i18n="bar.clientUs"></span><span class="bar-track"><i></i></span><b>~4.5 MB</b></div>
-            <div class="bar them range" style="--w: 100%"><span class="bar-name" data-i18n="bar.clientThem"></span><span class="bar-track"><i></i></span><b>350–600 MB</b></div>
-          </div>
-          <p class="bar-server"><i class="dot speak"></i><span data-i18n="bar.server"></span></p>
-          <p class="note" data-i18n="bar.note"></p>
+          <button type="button" class="demo-btn" id="duck-btn" aria-pressed="false"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><span id="duck-label" data-i18n="demo.press">按住 / 点击 模拟指挥发言</span></button>
+          <p class="demo-hint" data-i18n="demo.hint">纯动画演示,不需要麦克风</p>
         </div>
       </div>
     </section>
@@ -172,152 +180,243 @@
     <!-- Showcase 3:大小错落的 Bento 拼图 -->
     <section class="section" id="features">
       <div class="wrap">
-        <h2 class="reveal" data-i18n="bento.title"></h2>
+        <h2 class="reveal" data-i18n="bento.title">该有的都有,而且现在就能用</h2>
         <div class="bento">
           <article class="tile t-tree glass reveal">
             <div class="tile-copy">
-              <h3 data-i18n="b1.title"></h3>
-              <p data-i18n="b1.body"></p>
+              <h3 data-i18n="b1.title">树状多级频道 × 手机 App 界面</h3>
+              <p data-i18n="b1.body">谁在哪、谁在说话、谁在喊话、谁在旁听,一眼看清。手机浏览器打开即用。</p>
               <ul class="legend">
-                <li><i class="dot speak"></i><span data-i18n="b1.speak"></span></li>
-                <li><i class="dot shout"></i><span data-i18n="b1.shout"></span></li>
-                <li><i class="dot accent"></i><span data-i18n="b1.listen"></span></li>
+                <li><i class="dot speak"></i><span data-i18n="b1.speak">说话</span></li>
+                <li><i class="dot shout"></i><span data-i18n="b1.shout">喊话</span></li>
+                <li><i class="dot accent"></i><span data-i18n="b1.listen">旁听</span></li>
               </ul>
             </div>
             <div class="tile-shot"><img id="shot-tree" src="assets/app-mobile-zh-dark.webp" width="750" height="1624" data-i18n-alt="shot.mobile" alt=""></div>
           </article>
           <article class="tile t-ping glass reveal">
             <span class="tile-icon"><svg aria-hidden="true"><use href="#i-siren"/></svg></span>
-            <h3 data-i18n="b2.title"></h3>
-            <p data-i18n="b2.body"></p>
+            <h3 data-i18n="b2.title">六平台一键通知集结</h3>
+            <p data-i18n="b2.body">一键推送,成员点链接直达频道,回应实时统计。</p>
             <ul class="platforms"><li>Discord</li><li>Telegram</li><li>Slack</li><li>WeCom</li><li>DingTalk</li><li>Feishu</li></ul>
             <div class="tally" aria-hidden="true">
               <div class="tally-bar"><i class="ack" style="--n: 24"></i><i class="omw" style="--n: 6"></i><i class="no" style="--n: 2"></i></div>
-              <div class="tally-text"><span><i class="dot speak"></i><span data-i18n="b2.ack"></span> 24</span><span><i class="dot accent"></i><span data-i18n="b2.omw"></span> 6</span><span><i class="dot muted"></i><span data-i18n="b2.no"></span> 2</span></div>
+              <div class="tally-text"><span><i class="dot speak"></i><span data-i18n="b2.ack">收到</span> 24</span><span><i class="dot accent"></i><span data-i18n="b2.omw">在路上</span> 6</span><span><i class="dot muted"></i><span data-i18n="b2.no">来不了</span> 2</span></div>
             </div>
           </article>
           <article class="tile t-audio glass reveal">
             <span class="tile-icon speak"><svg aria-hidden="true"><use href="#i-waves"/></svg></span>
-            <h3 data-i18n="b3.title"></h3>
-            <p data-i18n="b3.body"></p>
+            <h3 data-i18n="b3.title">音频线程级好音质</h3>
+            <p data-i18n="b3.body">AudioWorklet 自由麦门控、RNNoise 降噪、300% 防削波音量。</p>
           </article>
           <article class="tile t-game glass reveal">
             <span class="tile-icon"><svg aria-hidden="true"><use href="#i-link"/></svg></span>
-            <h3 data-i18n="b4.title"></h3>
-            <p data-i18n="b4.body"></p>
-            <a class="text-link tile-link" href="plugins.html" data-plugins data-i18n="b4.plugins"></a>
+            <h3 data-i18n="b4.title">开放插件与 Bot API 生态</h3>
+            <p data-i18n="b4.body">开放 Bot API v1 同步成员、身份与权限组,多游戏社区与自研站点都能接入;首批官方插件覆盖 SeAT 与 Alliance Auth。</p>
+            <a class="text-link tile-link" href="plugins.html" data-plugins data-i18n="b4.plugins">查看全部插件与集成</a>
           </article>
+          <article class="tile t-wide t-privacy glass reveal">
+            <div class="tile-copy">
+              <span class="tile-icon"><svg aria-hidden="true"><use href="#i-lock"/></svg></span>
+              <h3 data-i18n="b5.title">隐私与私密频道</h3>
+              <p data-i18n="b5.body">按身份精细控制频道人数与其他频道成员可见范围;支持私密频道对无权者完全隐藏,并可按权限组横向隔离,不让无关人员窥屏。</p>
+            </div>
+            <!-- 结构示意:按身份 / 权限组决定谁看得到哪些频道 -->
+            <ul class="mini-tree" aria-hidden="true">
+              <li><svg><use href="#i-speaker"/></svg><span data-i18n="b5.lobby">集合大厅</span><em>24</em></li>
+              <li class="sub"><svg><use href="#i-speaker"/></svg><span data-i18n="b5.squadA">一队</span><i class="grp" data-i18n="b5.groupA">一队组</i></li>
+              <li class="sub"><svg><use href="#i-speaker"/></svg><span data-i18n="b5.squadB">二队</span><i class="grp" data-i18n="b5.groupB">二队组</i></li>
+              <li class="locked"><svg><use href="#i-lock"/></svg><span data-i18n="b5.private">指挥频道</span><i class="grp" data-i18n="b5.hidden">无权者不可见</i></li>
+            </ul>
+          </article>
+          <article class="tile t-wide t-admin glass reveal">
+            <div class="tile-copy">
+              <span class="tile-icon"><svg aria-hidden="true"><use href="#i-settings"/></svg></span>
+              <h3 data-i18n="b6.title">站长热配置与开服向导</h3>
+              <p data-i18n="b6.body">内置 4 步开服向导、免重启热配发信 / TURN / 社区专属子域名与一键热备份,日常运维用一条 sudo rallyvox 搞定。</p>
+            </div>
+            <!-- 结构示意:开服向导走完 + 网页里免重启改发信 / TURN + 在线热备份(跟随深浅主题,真实截图见教程页) -->
+            <ul class="mini-tree" aria-hidden="true">
+              <li><svg><use href="#i-check"/></svg><span data-i18n="b6.wizard">开服向导</span><i class="grp">4 / 4</i></li>
+              <li><svg><use href="#i-settings"/></svg><span data-i18n="b6.smtp">SMTP 发信</span><i class="grp live" data-i18n="b6.live">免重启生效</i></li>
+              <li><svg><use href="#i-settings"/></svg><span data-i18n="b6.turn">TURN 中继</span><i class="grp live" data-i18n="b6.live">免重启生效</i></li>
+              <li><svg><use href="#i-archive"/></svg><span data-i18n="b6.backup">在线热备份</span><i class="grp" data-i18n="b6.backupAt">刚刚</i></li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Showcase 2:极致轻量 · 上方文字、下方三栏对比(压矮,不留大片空白) -->
+    <section class="section" id="light">
+      <div class="wrap">
+        <div class="light-head reveal">
+          <p class="kicker" data-i18n="light.kicker">极致轻量</p>
+          <h2 data-i18n="light.title">把内存留给游戏,而不是语音软件</h2>
+          <p class="body" data-i18n="light.body">游戏多开、大型团战满载,每 1 MB 都珍贵。服务端零 npm 依赖,一个容器加一个 SQLite 文件就是全部。</p>
+        </div>
+        <div class="bars glass reveal">
+          <div class="bars-grid">
+            <div class="bar-group">
+              <h3 data-i18n="bar.sfu">30 人音频转发 · 内存(同机实测)</h3>
+              <div class="bar us" style="--w: 5.6%"><span class="bar-name" data-i18n="bar.sfuUs">RallyVox Rust 转发</span><span class="bar-track"><i></i></span><b>20 MB</b></div>
+              <div class="bar them" style="--w: 100%"><span class="bar-name" data-i18n="bar.sfuThem">LiveKit</span><span class="bar-track"><i></i></span><b>360 MB</b></div>
+              <span class="save" data-i18n="bar.sfuSave">省约 18×</span>
+            </div>
+            <div class="bar-group kpis">
+              <h3 data-i18n="bar.load">300 人团战满载(合成压测)</h3>
+              <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem">内存</span></div>
+              <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99">转发时延 p99</span></div>
+            </div>
+            <div class="bar-group">
+              <h3 data-i18n="bar.client">桌面客户端</h3>
+              <div class="bar us" style="--w: 1.2%"><span class="bar-name" data-i18n="bar.clientUs">RallyVox · Tauri 2 安装包</span><span class="bar-track"><i></i></span><b>~4.5 MB</b></div>
+              <div class="bar them range" style="--w: 100%"><span class="bar-name" data-i18n="bar.clientThem">常见 Electron 客户端 · 常驻内存</span><span class="bar-track"><i></i></span><b>350–600 MB</b></div>
+            </div>
+          </div>
+          <p class="bar-server"><i class="dot speak"></i><span data-i18n="bar.server">0 npm 依赖 · 单容器 + 单 SQLite 文件 · 日常使用 2 核 2G 入门机即可</span></p>
+          <p class="note" data-i18n="bar.note">转发内存为本机同机对照(i5-13400F,30 人、1 人说话);300 人为 8 线程合成压测。Electron 一行是常见客户端的常驻内存观测范围,不是本项目实测,与安装包体积口径不同。</p>
         </div>
       </div>
     </section>
 
     <section class="section" id="compare">
       <div class="wrap">
-        <h2 class="reveal" data-i18n="compare.title"></h2>
-        <p class="lead reveal" data-i18n="compare.lead"></p>
+        <h2 class="reveal" data-i18n="compare.title">和常用的几款比一比</h2>
+        <p class="lead reveal" data-i18n="compare.lead">只列技术事实,各有所长。</p>
         <div class="table-wrap glass reveal">
           <table class="compare">
-            <thead><tr><th scope="col"></th><th scope="col" class="us" data-i18n="compare.us"></th><th scope="col">Discord</th><th scope="col">KOOK</th><th scope="col">Mumble</th><th scope="col">TeamSpeak 6</th></tr></thead>
+            <thead><tr><th scope="col"></th><th scope="col" class="us" data-i18n="compare.us">RallyVox</th><th scope="col">Discord</th><th scope="col">KOOK</th><th scope="col">Mumble</th><th scope="col">TeamSpeak 6</th></tr></thead>
             <tbody id="compare-body"></tbody>
           </table>
         </div>
-        <p class="note" data-i18n="compare.note"></p>
+        <p class="note" data-i18n="compare.note">整理自各产品官方说明与公开资料(2026 年 11 月),以各家最新公告为准;RallyVox 的数字来自本机实测与合成压测。</p>
       </div>
     </section>
 
-    <!-- Windows 客户端下载:安装版 / 便携版直链来自 config.js,换版本只改配置 -->
-    <section class="section" id="download">
-      <div class="wrap">
-        <p class="kicker" data-i18n="dl.kicker"></p>
-        <h2 class="reveal" data-i18n="dl.title"></h2>
-        <p class="lead reveal"><span class="ver-badge" id="dl-badge"></span></p>
-        <p class="lead reveal" data-i18n="dl.lead"></p>
-        <div class="downloads">
-          <article class="dl-card glass featured reveal">
-            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
-            <h3 data-i18n="dl.setupTitle"></h3>
-            <ul class="dl-points">
-              <li><i class="dot speak"></i><span data-i18n="dl.setup1"></span></li>
-              <li><i class="dot speak"></i><span data-i18n="dl.setup2"></span></li>
-              <li><i class="dot speak"></i><span data-i18n="dl.setup3"></span></li>
-            </ul>
-            <a class="button primary large" data-href="winInstallerUrl" id="dl-setup"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.setupButton"></span></a>
-          </article>
-          <article class="dl-card glass reveal">
-            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-archive"/></svg></span>
-            <h3 data-i18n="dl.portableTitle"></h3>
-            <ul class="dl-points">
-              <li><i class="dot accent"></i><span data-i18n="dl.portable1"></span></li>
-              <li><i class="dot accent"></i><span data-i18n="dl.portable2"></span></li>
-              <li><i class="dot accent"></i><span data-i18n="dl.portable3"></span></li>
-            </ul>
-            <a class="button ghost large" data-href="winPortableUrl" id="dl-portable"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.portableButton"></span></a>
-          </article>
-        </div>
-        <div class="dl-notes">
-          <div class="dl-note glass reveal">
-            <span class="tile-icon speak"><svg aria-hidden="true"><use href="#i-globe"/></svg></span>
-            <div><h3 data-i18n="dl.webTitle"></h3><p data-i18n="dl.webBody"></p></div>
-          </div>
-          <div class="dl-note glass reveal">
-            <span class="tile-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span>
-            <div><h3 data-i18n="dl.smartTitle"></h3><p data-i18n="dl.smartBody"></p>
-              <a class="text-link" data-href="releasesUrl" target="_blank" rel="noopener" data-i18n="dl.releases"></a></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="deploy">
-      <div class="wrap">
-        <p class="kicker" data-i18n="deploy.kicker"></p>
-        <h2 class="reveal" data-i18n="deploy.title"></h2>
-        <p class="lead reveal" data-i18n="deploy.lead"></p>
-        <div class="terminals">
+    <!-- 开始使用:开服 3 步(#deploy)+ Windows 客户端下载(#start-download);旧锚点 #download 由 app.js 转到下载子区 -->
+    <section class="section" id="start">
+      <div class="wrap start-grid">
+        <div class="deploy" id="deploy">
+          <p class="kicker" data-i18n="start.kicker">开始使用</p>
+          <h2 class="reveal" data-i18n="deploy.title">5 分钟开服</h2>
+          <p class="lead reveal" data-i18n="deploy.lead">在你自己的 Linux 服务器上运行。</p>
+          <ol class="steps">
+            <li class="step reveal"><span class="step-no">01</span><h3 data-i18n="start.step1">运行一行安装命令</h3><p data-i18n="start.step1Body">可选自动 HTTPS,或只监听本机端口交给自有反代;端口自动预检,防火墙可选放行。</p></li>
+            <li class="step reveal"><span class="step-no">02</span><h3 data-i18n="start.step2">打开网页走完 4 步向导</h3><p data-i18n="start.step2Body">打开终端打印的一次性链接,设站长账号、建社区,顺带做公网 UDP 连通性自测。</p></li>
+            <li class="step reveal"><span class="step-no">03</span><h3 data-i18n="start.step3">日常用 sudo rallyvox 菜单</h3><p data-i18n="start.step3Body">不停服在线备份、一键升级(先自动备份)、语音体检与实时日志,改域名、管 TURN 也在这里。</p></li>
+          </ol>
           <div class="term glass featured reveal">
-            <div class="term-bar"><i></i><i></i><i></i><span class="term-title" data-i18n="deploy.script"></span>
-              <button type="button" class="copy" data-copy="code-install"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
+            <div class="term-bar"><i></i><i></i><i></i><span class="term-title" data-i18n="deploy.script">推荐 · 一行开服</span>
+              <button type="button" class="copy" data-copy="code-install"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy">复制</span></button></div>
             <pre class="prompt"><code id="code-install"></code></pre>
-            <p class="note" data-i18n="deploy.scriptNote"></p>
+            <p class="note" data-i18n="deploy.scriptNote">可选自动 HTTPS(Caddy),或仅监听本机端口交给自有 Nginx / 宝塔 / 国内 :8443 反代。装完打开终端打印的一次性链接,走完 4 步网页初始化向导(含公网 UDP 连通性自测);日常运维输入 sudo rallyvox 打开 11 项管理菜单。</p>
           </div>
-          <div class="term glass reveal">
-            <div class="term-bar"><i></i><i></i><i></i><span class="term-title" data-i18n="deploy.turn"></span>
-              <button type="button" class="copy" data-copy="code-turn"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy"></span></button></div>
-            <pre class="prompt"><code id="code-turn"></code></pre>
-            <p class="note" data-i18n="deploy.turnNote"></p>
+          <details class="turn-fold">
+            <summary data-i18n="deploy.turn">独立 TURN 中继节点(可选,跨国 / 校园网加速)</summary>
+            <div class="term glass">
+              <div class="term-bar"><i></i><i></i><i></i><span class="term-title">install-turn.sh</span>
+                <button type="button" class="copy" data-copy="code-turn"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy">复制</span></button></div>
+              <pre class="prompt"><code id="code-turn"></code></pre>
+              <p class="note" data-i18n="deploy.turnNote">在中继机上运行后直接打印地址与密钥,粘贴进主服网页「站长管理 → 网络与发信」即可热生效,无需重启。</p>
+            </div>
+          </details>
+          <p class="deploy-foot"><span id="deploy-foot"></span> · <a class="text-link" href="guide.html#host" data-guide="host" data-i18n="deploy.guide">图文开服教程</a> · <a class="text-link" data-href="docs" target="_blank" rel="noopener" data-i18n="deploy.docs">完整部署文档</a></p>
+        </div>
+
+        <!-- Windows 客户端:安装版 / 便携版直链来自 config.js,换版本只改配置 -->
+        <div class="dl-sub" id="start-download">
+          <p class="kicker" data-i18n="dl.kicker">客户端下载</p>
+          <h2 class="reveal"><span data-i18n="dl.title">Windows 桌面客户端</span> <span class="ver-badge" id="dl-badge"></span></h2>
+          <p class="lead reveal" data-i18n="dl.lead">网页打开就能用;想在游戏里按键说话、看置顶浮窗,就装上桌面端。</p>
+          <div class="downloads">
+            <article class="dl-card glass featured reveal">
+              <span class="tile-icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
+              <h3 data-i18n="dl.setupTitle">Windows 安装版(推荐)</h3>
+              <ul class="dl-points">
+                <li><i class="dot speak"></i><span data-i18n="dl.setup1">约 4.5 MB · NSIS 中英双语安装向导</span></li>
+                <li><i class="dot speak"></i><span data-i18n="dl.setup2">常驻系统托盘,游戏在前台也能按 F7 说话</span></li>
+                <li><i class="dot speak"></i><span data-i18n="dl.setup3">游戏内置顶浮窗,谁在说话一眼看到</span></li>
+              </ul>
+              <a class="button primary large" data-href="winInstallerUrl" id="dl-setup"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.setupButton">下载安装版 (.exe)</span></a>
+            </article>
+            <article class="dl-card glass reveal">
+              <span class="tile-icon"><svg aria-hidden="true"><use href="#i-archive"/></svg></span>
+              <h3 data-i18n="dl.portableTitle">Windows 便携版(免安装)</h3>
+              <ul class="dl-points">
+                <li><i class="dot accent"></i><span data-i18n="dl.portable1">解压后双击 RallyVox.exe 即可使用</span></li>
+                <li><i class="dot accent"></i><span data-i18n="dl.portable2">适合网吧,或拷进 U 盘在多台电脑上随身用</span></li>
+                <li><i class="dot accent"></i><span data-i18n="dl.portable3">功能与安装版相同</span></li>
+              </ul>
+              <a class="button ghost large" data-href="winPortableUrl" id="dl-portable"><svg aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="dl.portableButton">下载便携版 (.zip)</span></a>
+            </article>
+          </div>
+          <div class="dl-notes">
+            <div class="dl-note glass reveal">
+              <span class="tile-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span>
+              <div><h3 data-i18n="dl.smartTitle">Windows SmartScreen 提示</h3><p data-i18n="dl.smartBody">开源软件暂未购买商业代码签名证书。首次运行安装包若弹出「Windows 已保护你的电脑」,点「更多信息」→「仍要运行」即可;源码与构建流程都在 GitHub Actions 公开可查。</p>
+                <a class="text-link" data-href="releasesUrl" target="_blank" rel="noopener" data-i18n="dl.releases">查看全部版本与更新说明</a></div>
+            </div>
           </div>
         </div>
-        <p class="deploy-foot"><span id="deploy-foot"></span> · <a class="text-link" href="guide.html#host" data-guide="host" data-i18n="deploy.guide"></a> · <a class="text-link" data-href="docs" target="_blank" rel="noopener" data-i18n="deploy.docs"></a></p>
       </div>
     </section>
 
+    <!-- 结尾行动区:1 主 1 次;反馈 / 讨论 / 交流群 / 邮件降为一行文字链接(config.js 留空即隐藏) -->
     <section class="section" id="beta">
       <div class="wrap">
         <div class="beta-banner reveal">
-          <h2 data-i18n="beta.title"></h2>
-          <p data-i18n="beta.body"></p>
+          <h2 data-i18n="beta.title">公开内测进行中</h2>
+          <p data-i18n="beta.body">欢迎公会、车队和自部署玩家拉起来试用。遇到问题、想要的功能、实战感受,都告诉我们。</p>
           <div class="beta-actions">
-            <a class="button light" data-href="issuesUrl" target="_blank" rel="noopener" data-i18n="beta.issues"></a>
-            <a class="button glass-btn" data-href="discussionsUrl" target="_blank" rel="noopener" data-i18n="beta.discussions"></a>
-            <a class="button glass-btn" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="beta.demo"></a>
-            <a class="button glass-btn" data-href="communityUrl" target="_blank" rel="noopener" data-i18n="beta.community"></a>
-            <a class="button glass-btn" data-href="contactEmail" data-mail data-i18n="beta.email"></a>
+            <a class="button primary large" href="#start" data-i18n="hero.deploy">一行命令开服</a>
+            <a class="button ghost large" href="#start-download" data-i18n="hero.download">下载 Windows 客户端</a>
           </div>
+          <p class="beta-links">
+            <a class="text-link" data-href="issuesUrl" target="_blank" rel="noopener" data-i18n="beta.issues">提交问题与建议</a>
+            <a class="text-link" data-href="discussionsUrl" target="_blank" rel="noopener" data-i18n="beta.discussions">参与讨论</a>
+            <a class="text-link" data-href="communityUrl" target="_blank" rel="noopener" data-i18n="beta.community">加入交流群</a>
+            <a class="text-link" data-href="contactEmail" data-mail data-i18n="beta.email">发邮件反馈</a>
+          </p>
         </div>
       </div>
     </section>
   </main>
+  <!-- 多栏页脚:左侧品牌与开源声明,右侧产品 / 资源 / 社区三栏;config.js 留空的链接自动隐藏 -->
   <footer class="footer">
     <div class="wrap foot">
-      <p><b data-i18n="brand.name"></b> · <span id="footer-tagline"></span></p>
-      <p class="foot-links">
-        <a data-href="repo" target="_blank" rel="noopener" data-i18n="footer.github"></a>
-        <a data-href="docs" target="_blank" rel="noopener" data-i18n="footer.docs"></a>
-        <a href="guide.html" data-guide data-i18n="footer.guide"></a>
-        <a href="plugins.html" data-plugins data-i18n="footer.plugins"></a>
-        <a target="_blank" rel="noopener" id="footer-license"></a>
-        <span data-i18n="footer.icons"></span>
-      </p>
+      <div class="foot-brand">
+        <p><b data-i18n="brand.name">RallyVox</b> · <span id="footer-tagline"></span></p>
+        <p data-i18n="footer.icons">图标来自 Lucide(ISC)</p>
+      </div>
+      <nav class="foot-col" aria-labelledby="foot-product">
+        <p class="foot-title" id="foot-product" data-i18n="footer.product">产品</p>
+        <p class="foot-links">
+          <a href="#command" data-i18n="footer.features">功能特性</a>
+          <a href="#compare" data-i18n="footer.compare">竞品对比</a>
+          <a href="#start-download" data-i18n="footer.download">客户端下载</a>
+          <a href="#start" data-i18n="footer.start">快速开服</a>
+        </p>
+      </nav>
+      <nav class="foot-col" aria-labelledby="foot-resources">
+        <p class="foot-title" id="foot-resources" data-i18n="footer.resources">资源</p>
+        <p class="foot-links">
+          <a href="guide.html" data-guide data-i18n="footer.guide">使用教程</a>
+          <a href="plugins.html" data-plugins data-i18n="footer.plugins">插件与集成</a>
+          <a data-href="docs" target="_blank" rel="noopener" data-i18n="footer.docs">完整部署文档</a>
+          <a data-href="botApi" target="_blank" rel="noopener" data-i18n="footer.botApi">Bot API 文档</a>
+        </p>
+      </nav>
+      <nav class="foot-col" aria-labelledby="foot-community">
+        <p class="foot-title" id="foot-community" data-i18n="footer.community">社区</p>
+        <p class="foot-links">
+          <a data-href="repo" target="_blank" rel="noopener" data-i18n="footer.github">GitHub 仓库</a>
+          <a data-href="releasesUrl" target="_blank" rel="noopener" data-i18n="footer.releases">发行版本</a>
+          <a data-href="issuesUrl" target="_blank" rel="noopener" data-i18n="footer.issues">问题反馈</a>
+          <a data-href="discussionsUrl" target="_blank" rel="noopener" data-i18n="footer.discussions">讨论区</a>
+          <a target="_blank" rel="noopener" id="footer-license">AGPL-3.0 协议</a>
+        </p>
+      </nav>
     </div>
   </footer>
 </body>

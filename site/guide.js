@@ -70,6 +70,7 @@ function render() {
   $('#hero-sub').textContent = fill(t('hero.sub'));
   $('#footer-tagline').textContent = fill(t('footer.tagline'));
   for (const el of [$('#home-link'), $('#footer-home')]) el.href = `index.html?lang=${lang}`;
+  $('#nav-download').href = `index.html?lang=${lang}#start-download`;
   $('#home-link').title = t('nav.home');
   for (const el of $$('[data-href]')) el.href = el.dataset.href === 'docs' ? config[lang === 'en' ? 'docsEn' : 'docsZh'] : config[el.dataset.href];
   const toggle = $('#theme-toggle');
@@ -78,8 +79,9 @@ function render() {
   $('#lang-toggle').title = $('#lang-toggle').ariaLabel = t('nav.langTitle');
   // 顶栏角色锚点(桌面)、手机分段跳转条、左侧目录
   const roles = sections.map(section => `<a href="#${section.id}">${escape(section.short)}</a>`).join('');
-  // 桌面顶栏在角色锚点后面多一个跨页入口「插件」(与首页、插件页统一);手机跳转条只放本页锚点
-  $('#role-links').innerHTML = roles + `<a href="plugins.html?lang=${lang}">${escape(t('nav.plugins'))}</a>`;
+  // 桌面顶栏在角色锚点后面多两个跨页入口「插件」「GitHub」(与首页、插件页统一);手机跳转条只放本页锚点
+  $('#role-links').innerHTML = roles + `<a href="plugins.html?lang=${lang}">${escape(t('nav.plugins'))}</a>`
+    + (config.repo ? `<a href="${escape(config.repo)}" target="_blank" rel="noopener">${escape(t('nav.github'))}</a>` : '');
   $('#role-jump').innerHTML = roles;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
   $('#toc').innerHTML = sections.map(section => `<li><a href="#${section.id}" data-toc="${section.id}">${escape(section.short)}</a><ol>`
