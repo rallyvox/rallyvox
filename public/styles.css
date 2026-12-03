@@ -600,7 +600,7 @@ audio { display: none; }
 .checks { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: var(--fs-sm); }
 .checks legend { margin-bottom: 6px; font-weight: 600; }
 .checks label { display: flex !important; align-items: center; gap: 8px; font-weight: 500 !important; }
-.checks input, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
+.checks input, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */
 .auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
@@ -615,7 +615,7 @@ audio { display: none; }
 .auth-tabs button[aria-selected='true'] { color: var(--green-strong); border-bottom-color: var(--green); }
 .auth-form { display: grid; gap: 12px; padding: 18px 22px 22px; }
 .auth-form label { display: grid; gap: 5px; font-size: var(--fs-sm); font-weight: 600; }
-.auth-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.auth-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 .auth-form input:not([type=checkbox]) { width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .auth-form input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .auth-form input[type=checkbox] { accent-color: var(--green); }

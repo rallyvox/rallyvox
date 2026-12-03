@@ -1,6 +1,6 @@
 // 手机专属界面(≤680px)的交互:底部 Tab、常驻语音条展开成语音控制台、频道行长按、软键盘避让。
 // 版面全在 mobile.css;这里只管状态与事件。桌面端这些节点都不显示,下面的处理也都先判断是不是窄屏。
-import { isGlobal } from '../model.js';
+import { canSeeTotal } from '../model.js';
 import { setHtml } from '../overlay-view.js';
 
 export function initMobile(ctx) {
@@ -154,8 +154,8 @@ export function initMobile(ctx) {
     unread.classList.toggle('mention', mention);
     ctx.setText(unread, `${mention ? '@' : ''}${count > 99 ? '99+' : count}`);
     const online = tabbar.querySelector('[data-tab=members] .tab-badge');
-    // 在线人数只给 MA 及以上看(与成员列表顶部的人数一致)
-    const onlineCount = self && isGlobal(self.role) ? members().filter(member => member.online).length : 0;
+    // 在线人数与成员列表顶部的人数同一规则(默认 MA 及以上,社区设了人数统计可见范围时按它)
+    const onlineCount = self && canSeeTotal(self, ctx.state.guild) ? members().filter(member => member.online).length : 0;
     online.hidden = !onlineCount;
     ctx.setText(online, String(onlineCount));
     const room = self?.room && rooms().find(item => item.id === self.room);

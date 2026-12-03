@@ -60,6 +60,8 @@ Content-Type: application/json
 }
 ```
 
+`rooms` 列出社区的全部频道,包括设了「对无权进入者隐藏此频道」的隐藏频道(机器人令牌由 MA 及以上创建,按服务器侧集成看待,不按身份过滤);请勿把这份清单原样转发给普通成员。
+
 `roles` 只列 Bot 可授予的 5 个身份。`ca` / `ca2` 的 `scope` 取 `rooms[].id`(`parent` 为 `null` 的是顶级子频道)。
 
 ### 3.2 `GET /api/v1/members`(`members:read`)

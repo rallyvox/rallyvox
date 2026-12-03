@@ -1,6 +1,6 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
-import { canDeleteMessage, canDmInGuild, canEnter, isGlobal, isMutedIn, manages } from '../public/model.js';
+import { canDeleteMessage, canDmInGuild, canEnter, canSeeRoom, isGlobal, isMutedIn, manages } from '../public/model.js';
 import { altGroups, data, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
@@ -52,7 +52,7 @@ function conversation(actor, value, g) {
   const room = text(value, 160);
   const channel = g.rooms.find(item => item.id === room);
   if (channel) {
-    if (!canEnter(actor, channel, guildView(g))) reject(403, 'err.channelMessages');
+    if (!canEnter(actor, channel, guildView(g), g.rooms)) reject(403, 'err.channelMessages');
     return room;
   }
   const [prefix, a, b] = room.split(':');
@@ -110,7 +110,7 @@ export const early = {
     const owner = guildData(room.guildId);
     const self = memberIn(owner.id, member.id);
     if (!self) reject(403, 'err.notGuildMember');
-    if (!canEnter(self, room, guildView(owner))) reject(403, 'err.channelMessages');
+    if (!canEnter(self, room, guildView(owner), owner.rooms)) reject(403, 'err.channelMessages');
     const before = searchParams.get('before');
     const cursor = store.messageCursor(before);
     if (cursor?.room !== room.id) reject(400, 'err.params');
@@ -149,8 +149,17 @@ export const early = {
     const cursor = before === null ? null : /^(\d{1,15}):([\w-]{1,64})$/.exec(before);
     if (before !== null && !cursor) reject(400, 'err.params');
     const limit = Math.min(100, Math.max(1, Math.floor(Number(searchParams.get('limit'))) || 50));
-    const items = store.listVoiceLogs({ guildId: g.id, userId: text(searchParams.get('member'), 64) || null, roomId: text(searchParams.get('room'), 64) || null,
-      beforeAt: cursor && Number(cursor[1]), beforeId: cursor?.[2], limit: limit + 1 });
+    // 防间谍:涉及本人看不到的隐藏频道(如 MA 看 VP / OW 密室)的记录整条略过,不足一页就接着往前取
+    const guild = guildView(g);
+    const hidden = new Set(g.rooms.filter(room => !canSeeRoom(self, room, guild, g.rooms)).map(room => room.id));
+    const query = { guildId: g.id, userId: text(searchParams.get('member'), 64) || null, roomId: text(searchParams.get('room'), 64) || null, beforeAt: cursor && Number(cursor[1]), beforeId: cursor?.[2], limit: limit + 1 };
+    const items = [];
+    for (;;) {
+      const page = store.listVoiceLogs(query);
+      items.push(...page.filter(item => !hidden.has(item.roomId) && !hidden.has(item.fromRoomId)));
+      if (!hidden.size || page.length <= limit || items.length > limit) break;
+      Object.assign(query, { beforeAt: page.at(-1).at, beforeId: page.at(-1).id });
+    }
     return reply(res, 200, { items: items.slice(0, limit), more: items.length > limit });
   },
   // 同设备多号关联:只列本社区成员,不带设备指纹、IP 与会话
@@ -165,7 +174,7 @@ export const early = {
 export const routes = {
   '/api/message': ({ input, actor, g }) => {
     const room = g.rooms.find(item => item.id === input.room);
-    if (room && !canEnter(actor, room, guildView(g))) reject(403, 'err.channelMessages');
+    if (room && !canEnter(actor, room, guildView(g), g.rooms)) reject(403, 'err.channelMessages');
     if (isMutedIn(actor, room)) reject(403, 'err.muted');
     if (!room) reject(400, 'err.messageRoom');
     const content = text(input.text, 500);
@@ -225,7 +234,7 @@ export const routes = {
       if (id === actor.id) continue;
       const member = g.members.find(item => item.id === id);
       if (channel) {
-        if (member && canEnter(member, channel, guild)) tellIn(id, g.id, 'typing', payload);
+        if (member && canEnter(member, channel, guild, g.rooms)) tellIn(id, g.id, 'typing', payload);
       } else if (room === dmKey(actor.id, id)) tell(id, 'typing', payload);
     }
     return reply(res, 200, { ok: true });
@@ -253,7 +262,7 @@ export const routes = {
     for (const id of streams.keys()) {
       const member = g.members.find(item => item.id === id);
       if (channel) {
-        if (member && canEnter(member, channel, guild)) tellIn(id, g.id, 'message-update', { message });
+        if (member && canEnter(member, channel, guild, g.rooms)) tellIn(id, g.id, 'message-update', { message });
       } else if (message.room === dmKey(message.author, message.to) && [message.author, message.to].includes(id)) tell(id, 'message-update', { message });
     }
     return reply(res, 200, { ok: true });
@@ -284,7 +293,7 @@ export const routes = {
     for (const streamId of streams.keys()) {
       const member = g.members.find(item => item.id === streamId);
       if (channel) {
-        if (member && canEnter(member, channel, guild)) tellIn(streamId, g.id, 'message-delete', { id, room: found.room });
+        if (member && canEnter(member, channel, guild, g.rooms)) tellIn(streamId, g.id, 'message-delete', { id, room: found.room });
       } else if ([found.author, found.to].includes(streamId)) tell(streamId, 'message-delete', { id, room: found.room });
     }
   },

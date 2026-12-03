@@ -213,6 +213,7 @@
           <label><span data-i18n="ui.channelMode"></span><select name="mode"></select></label>
           <label><span data-i18n="ui.queueTime"></span><input name="micTime" type="number" min="30" max="3600" step="30" required></label>
           <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+          <label class="inline"><input type="checkbox" name="hidden"><span data-i18n="ui.hideRoom"></span></label>
           <fieldset id="room-listen" class="alert-pick" hidden></fieldset>
         </div>
       </div>
@@ -279,6 +280,9 @@
               <label class="inline"><input type="checkbox" name="guestsReceptionOnly"><span data-i18n="ui.receptionOnly"></span></label>
               <label class="inline"><input type="checkbox" name="publicJoin"><span data-i18n="ui.publicJoin"></span></label>
               <label><span data-i18n="ui.dmPolicy"></span><select name="dmPolicy"><option value="all" data-i18n="ui.dmPolicyAll"></option><option value="noGuest" data-i18n="ui.dmPolicyNoGuest"></option><option value="staffOnly" data-i18n="ui.dmPolicyStaffOnly"></option></select></label>
+              <label><span data-i18n="ui.countMinRole"></span><select name="countMinRole"></select></label>
+              <label><span data-i18n="ui.peekMinRole"></span><select name="peekMinRole"></select></label>
+              <small class="admin-hint" id="guild-privacy-hint" data-i18n="ui.privacyHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
             <div class="hub-section">
@@ -802,6 +806,7 @@
       <label><span data-i18n="ui.location"></span><select name="parent"></select></label>
       <label><span data-i18n="ui.description"></span><input name="description" maxlength="80"></label>
       <label><span data-i18n="ui.channelAccess"></span><select name="minRole"></select></label>
+      <label class="inline"><input type="checkbox" name="hidden"><span data-i18n="ui.hideRoom"></span></label>
       <button class="button primary block" type="submit" data-i18n="ui.createChannel"></button>
     </form>
   </dialog>

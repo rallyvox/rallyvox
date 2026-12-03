@@ -4,7 +4,7 @@ import { createReadStream, statSync, unlink } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
-import { canUseNameColor, dmPolicies, localizedInitialRooms, nameColors } from '../public/model.js';
+import { canSeeRoom, canUseNameColor, dmPolicies, localizedInitialRooms, nameColors, visibilityRoles } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { backupStatus, banned, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
@@ -61,7 +61,9 @@ export const routes = {
     const room = input.room === null ? null : g.rooms.find(item => item.id === input.room);
     if (input.room !== null && !room) reject(404, 'err.roomMissing');
     const guild = guildView(g);
-    if (room && !canEnter(actor, room, guild)) {
+    // 看不到的隐藏频道按不存在处理(与不存在的 id 同回 404),免得猜 id 探出密室
+    if (room && !canSeeRoom(actor, room, guild, g.rooms)) reject(404, 'err.roomMissing');
+    if (room && !canEnter(actor, room, guild, g.rooms)) {
       if (guild.guestsReceptionOnly && actor.role === 'guest' && room.id !== guild.reception) reject(403, 'err.guestReception');
       reject(403, 'err.roomRole', { room: room.name, role: { code: roles[room.minRole].name } });
     }
@@ -83,6 +85,9 @@ export const routes = {
       if (input.target !== 'current' && !canShoutTo(actor, input.target, g.rooms)) reject(403, 'err.shout');
       if (input.target === 'current' && !canSpeakIn(actor, roomView(room))) reject(403, room.mode === 'chair' ? 'err.chairTalk' : 'err.queueTalk');
       if (!['all', 'current'].includes(input.target) && !branch && !g.rooms.some(room => room.id === input.target)) reject(404, 'err.targetRoom');
+      // 不能向看不到的隐藏频道喊话
+      const aimed = input.target !== 'current' && g.rooms.find(item => item.id === String(input.target).replace(/^branch:/, ''));
+      if (aimed && !canSeeRoom(actor, aimed, guildView(g), g.rooms)) reject(404, 'err.targetRoom');
     }
     // 记录开口时间,转发槽位按先开口者优先
     if (input.target !== null && !current.talking) current.since = Date.now();
@@ -111,7 +116,7 @@ export const routes = {
     }
     if (!sfuBin) reject(409, 'err.listenNeedSfu');
     const room = g.rooms.find(item => item.id === input.room);
-    if (!canPersonalListen({ ...actor, room: current.room }, room, guildView(g))) reject(403, 'err.listenDenied');
+    if (!canPersonalListen({ ...actor, room: current.room }, room, guildView(g), g.rooms)) reject(403, 'err.listenDenied');
     if (listening.includes(room.id)) return;
     if (listening.length >= 2) reject(409, 'err.listenLimit');
     current.listening = [...listening, room.id];
@@ -148,6 +153,8 @@ export const routes = {
       const reception = receptionRoom(g);
       if (!canDeleteRoom(actor, room, parentRoom, room?.id === reception.id || room?.id === reception.parent)) reject(403, 'err.deleteRoom');
       const deletedRooms = g.rooms.filter(item => item.id === room.id || item.parent === room.id);
+      // 隐藏密室(含删上级时连带的隐藏二级频道)只有看得到它的人能删
+      if (deletedRooms.some(item => !canSeeRoom(actor, item, guildView(g), g.rooms))) reject(403, 'err.deleteRoom');
       const deleted = new Set(deletedRooms.map(item => item.id));
       // 别的频道若监听着被删的频道,一并摘掉
       const rooms = g.rooms.filter(item => !deleted.has(item.id))
@@ -180,13 +187,18 @@ export const routes = {
     }
     const parent = input.parent ? g.rooms.find(item => item.id === input.parent && !item.parent) : null;
     if (input.parent && !parent) reject(400, 'err.parentRoom');
-    if (parent ? !manages(actor, parent) : !canShout(actor.role)) reject(403, 'err.createRoom');
+    if (parent ? !manages(actor, parent) || !canSeeRoom(actor, parent, guildView(g), g.rooms) : !canShout(actor.role)) reject(403, 'err.createRoom');
     const name = text(input.name, 24);
     const description = text(input.description, 80);
     if (!name) reject(400, 'err.enterRoomName');
     const minRole = Object.hasOwn(roles, input.minRole) && input.minRole !== 'guest' ? input.minRole : undefined;
     if (g.rooms.length >= 40 || g.rooms.some(room => room.name === name)) reject(409, 'err.roomLimit');
-    persistGuild(g, withLog({ ...g, rooms: [...g.rooms, { id: randomUUID(), num: Math.max(1000, ...g.rooms.map(room => room.num || 0)) + 1, name, description, parent: parent?.id, mode: 'free', minRole }] }, actor, 'log.createRoom', { name }));
+    // 隐藏频道:须设了进入权限;创建者自己须看得到它(MA 不能建 VP / OW 级密室把自己锁在外面)
+    if (input.hidden !== undefined && typeof input.hidden !== 'boolean') reject(400, 'err.params');
+    if (input.hidden && !minRole) reject(400, 'err.hiddenNeedRole');
+    const room = { id: randomUUID(), num: Math.max(1000, ...g.rooms.map(item => item.num || 0)) + 1, name, description, parent: parent?.id, mode: 'free', minRole, ...(input.hidden && { hidden: true }) };
+    if (room.hidden && !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.manageRoom');
+    persistGuild(g, withLog({ ...g, rooms: [...g.rooms, room] }, actor, 'log.createRoom', { name }, room.hidden ? [{ code: 'log.roomHiddenOn' }] : ''));
   },
   '/api/guild': ({ input, actor, user, g }) => {
     // 公会资料:MA 及以上可编辑
@@ -213,7 +225,8 @@ export const routes = {
       settings.termEn = termEn;
     }
     if (input.reception !== undefined) {
-      if (!g.rooms.some(room => room.id === input.reception && (!room.minRole || room.id === g.settings.reception))) reject(400, 'err.reception');
+      // 隐藏频道下的二级频道也不能当接待频道(游客看不到它)
+      if (!g.rooms.some(room => room.id === input.reception && (!room.minRole || room.id === g.settings.reception) && !g.rooms.find(item => item.id === room.parent)?.hidden)) reject(400, 'err.reception');
       settings.reception = input.reception;
     }
     if (typeof input.guestsReceptionOnly === 'boolean') settings.guestsReceptionOnly = input.guestsReceptionOnly;
@@ -224,6 +237,14 @@ export const routes = {
       if (!Object.hasOwn(dmPolicies, input.dmPolicy)) reject(400, 'err.params');
       if (input.dmPolicy !== (g.settings.dmPolicy || 'all')) changes.push({ code: 'log.dmPolicy', params: { value: { code: dmPolicies[input.dmPolicy] } } });
       settings.dmPolicy = input.dmPolicy;
+    }
+    // 防间谍:人数统计与其他频道成员的可见范围(见 model.js 的 canSeeCounts / canPeekRoom);改动仅限 OW / VP 或站长,防 MA 偷偷关掉
+    for (const key of ['countMinRole', 'peekMinRole']) {
+      if (input[key] === undefined || input[key] === (g.settings[key] || '')) continue;
+      if (rank(actor.role) > rank('vp') && !user.superAdmin) reject(403, 'err.privacyPermission');
+      if (input[key] !== '' && !visibilityRoles.includes(input[key])) reject(400, 'err.params');
+      changes.push({ code: `log.${key}`, params: { value: { code: input[key] ? roles[input[key]].name : 'log.allRoles' } } });
+      settings[key] = input[key];
     }
     if (input.lang !== undefined) {
       if (!['zh-CN', 'en'].includes(input.lang)) reject(400, 'err.params');
@@ -269,7 +290,9 @@ export const routes = {
   },
   '/api/room-settings': ({ input, actor, g }) => {
     const room = g.rooms.find(item => item.id === input.room);
-    if (!room || !manages(actor, room)) reject(403, 'err.manageRoom');
+    const guild = guildView(g);
+    // 看不到的隐藏密室不能改(防 MA 偷改 VP / OW 的密室)
+    if (!room || !manages(actor, room) || !canSeeRoom(actor, room, guild, g.rooms)) reject(403, 'err.manageRoom');
     const next = { ...room };
     if (input.mode !== undefined) {
       if (!Object.hasOwn(modes, input.mode)) reject(400, 'err.roomMode');
@@ -283,6 +306,12 @@ export const routes = {
     if (input.minRole !== undefined) next.minRole = Object.hasOwn(roles, input.minRole) && input.minRole !== 'guest' ? input.minRole : undefined;
     // 接待频道不能设最低身份,否则游客登录后进不去
     if (next.minRole && next.minRole !== room.minRole && room.id === receptionRoom(g).id) reject(400, 'err.reception');
+    // 隐藏频道:须设了进入权限且不是接待频道;清空进入权限时自动取消隐藏;改完后操作者自己须仍看得到它
+    if (input.hidden !== undefined && typeof input.hidden !== 'boolean') reject(400, 'err.params');
+    if (input.hidden === true && (!next.minRole || room.id === receptionRoom(g).id || room.id === receptionRoom(g).parent)) reject(400, 'err.hiddenNeedRole');
+    if (input.hidden !== undefined) next.hidden = input.hidden || undefined;
+    if (!next.minRole) next.hidden = undefined;
+    if (next.hidden && !canSeeRoom(actor, next, guild, g.rooms)) reject(403, 'err.manageRoom');
     if (input.name !== undefined) {
       const name = text(input.name, 24);
       if (!name) reject(400, 'err.roomName');
@@ -297,7 +326,7 @@ export const routes = {
       if (!sources || sources.length > 3) reject(400, 'err.listenLimit');
       if (sources.length && !sfuBin) reject(409, 'err.listenNeedSfu');
       const sourceRooms = sources.map(id => g.rooms.find(item => item.id === id));
-      if (sourceRooms.some(source => !canSetListenFrom(actor, room, source))) reject(403, 'err.listenDenied');
+      if (sourceRooms.some(source => !canSetListenFrom(actor, room, source) || !canSeeRoom(actor, source, guild, g.rooms))) reject(403, 'err.listenDenied');
       next.listenFrom = sources.length ? sources : undefined;
       if (sources.join() !== (room.listenFrom || []).join()) changes.push(sources.length ? { code: 'log.listenFrom', params: { value: sourceRooms.map(source => source.name).join('、') } } : { code: 'log.listenClear' });
     }
@@ -311,15 +340,18 @@ export const routes = {
     if (next.mode !== room.mode) changes.push({ code: 'log.mode', params: { value: { code: modes[next.mode].name } } });
     if ((next.micTime || defaultMicTime) !== (room.micTime || defaultMicTime)) changes.push({ code: 'log.micTime', params: { value: next.micTime } });
     if (next.minRole !== room.minRole) changes.push({ code: 'log.minRole', params: { value: { code: next.minRole ? roles[next.minRole].name : 'log.allRoles' } } });
+    if (Boolean(next.hidden) !== Boolean(room.hidden)) changes.push({ code: next.hidden ? 'log.roomHiddenOn' : 'log.roomHiddenOff' });
     if (next.name !== room.name) changes.push({ code: 'log.channelName', params: { value: next.name } });
     if ((next.description || '') !== (room.description || '')) changes.push({ code: 'log.description', params: { value: next.description } });
     const rooms = g.rooms.map(item => item.id === room.id ? next : item);
     persistGuild(g, changes.length ? withLog({ ...g, rooms }, actor, 'log.editRoom', { name: next.name }, changes) : { ...g, rooms });
-    if (next.minRole !== room.minRole) evictUnwelcome(g, [...presence].filter(([, spot]) => spot.room === room.id).map(([id]) => id));
+    // 改了进入权限或隐藏:本频道与其二级频道里已无权留下的人移回接待频道
+    const affected = new Set([room.id, ...(next.hidden || room.hidden ? g.rooms.filter(item => item.parent === room.id).map(item => item.id) : [])]);
+    if (next.minRole !== room.minRole || Boolean(next.hidden) !== Boolean(room.hidden)) evictUnwelcome(g, [...presence].filter(([, spot]) => affected.has(spot.room)).map(([id]) => id));
   },
   '/api/queue': ({ input, actor, g }) => {
     const room = g.rooms.find(item => item.id === input.room);
-    if (!room) reject(404, 'err.roomMissing');
+    if (!room || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(404, 'err.roomMissing');
     if (room.mode !== 'queue') reject(409, 'err.notQueue');
     const queue = queueOf(room.id);
     const admin = manages(actor, room);
@@ -391,7 +423,7 @@ export const routes = {
     } else if (input.action === 'move') {
       const room = g.rooms.find(item => item.id === input.room);
       if (!room) reject(404, 'err.roomMissing');
-      if (!canMoveTo(actor, subject, room, guildView(g))) reject(403, 'err.moderate');
+      if (!canMoveTo(actor, subject, room, guildView(g), g.rooms) || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.moderate');
       if (!active) reject(409, 'err.notInVoice');
       if (active.room === room.id) reject(400, 'err.sameRoom');
       // 刚被移出目标频道、还在冷却期:只有该频道的管理者调人才解除;否则不能借「请到公开频道」绕过别人的移出

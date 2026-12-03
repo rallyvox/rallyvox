@@ -122,6 +122,7 @@ export default {
             '**发布作战通知**:填标题、集合频道、开始时间、说明与通知范围,可标为紧急;勾选「同时推送到外部群」会推到已配置的群。成员点通知直达集合频道,并可回应 **收到 / 在路上 / 来不了**,统计实时更新。',
             '**外部群推送**:**社区设置 → 外部对接与推送 → 配置外部群推送**,粘贴 Discord、Telegram、Slack、企业微信、钉钉或飞书的群机器人 / Webhook 地址。钉钉需在机器人安全设置里添加关键词「作战通知」。',
             '**安全与审计**(**社区设置 → 安全与审计**):私聊权限三档(允许成员互发 / 禁止游客私聊普通成员 / 仅允许联系管理员)、语音频道进出日志、按同一浏览器设备归组的「多号关联」提示。不采集 IP,也不提供任何偷看私聊或无提示窃听的功能。',
+            '**防间谍**(**社区设置 → 准入与邀请**,仅频道所有者、总管理与站长可改):「人数统计可见范围」决定谁能看到频道人数与成员总数;「其他频道成员可见范围」设好后,低于该身份的人只看得到自己所在语音频道里的队友,别的频道坐着谁、谁在说话都由服务端隐藏,抓包也看不到。频道设了进入权限后,还可勾选「对无权进入者隐藏此频道」做高层密室:无权者在频道树里看不到它和它下面的二级频道,密室里的人对他们只显示为「在线」;设成仅 VP 及以上的密室,MA 也看不到。',
           ] },
 
           { h3: '社区专属网址与独立门户', id: 'guild-domain' },
@@ -371,6 +372,7 @@ export default {
             '**Publish a battle alert** with a title, rally channel, start time, details and who to notify, optionally marked urgent. Tick “Also push to external groups” to send it to your linked group chats. Members tap the alert to land in the rally channel and reply **Got it / On my way / Can\'t make it**, tallied live.',
             '**External push**: under **Community settings → Integrations → Set up external push**, paste a group bot or webhook URL from Discord, Telegram, Slack, WeCom, DingTalk or Feishu. DingTalk bots need the security keyword shown in the product’s hint.',
             '**Safety & audit** (**Community settings → Safety & audit**): three direct-message levels (members can message each other / guests cannot message regular members / only messages to or from admins), a voice join-and-leave log, and “Linked accounts” grouped by browser device. No IP addresses are collected, and there is no way to read other people’s DMs or listen in without a visible marker.',
+            '**Anti-spy** (**Community settings → Access & invites**, editable by the owner, VPs and the server admin only): “Who can see member counts” controls channel counts and the member total; with “Who can see members in other channels”, members below the chosen role only see teammates in their own voice channel, and the server hides who sits or talks in other channels, even from network inspection. A channel with a join restriction can also be set to “Hide this channel from members who cannot join” for a private staff room: those members do not see it or its sub-channels in the tree, and people inside only show as online. A room limited to VP and above stays hidden from MAs too.',
           ] },
 
           { h3: 'Custom community URLs and standalone portals', id: 'guild-domain' },

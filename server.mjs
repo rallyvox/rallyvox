@@ -99,7 +99,7 @@ function canSeeChatFile(user, id) {
   const owner = data.rooms.find(item => item.id === room);
   const g = owner && guildData(owner.guildId);
   const self = g && memberIn(g.id, user.id);
-  return Boolean(self && canEnter(self, owner, guildView(g)));
+  return Boolean(self && canEnter(self, owner, guildView(g), g.rooms));
 }
 
 async function handle(req, res) {
@@ -217,7 +217,7 @@ async function handle(req, res) {
     const g = guildData(viewId);
     const reception = receptionRoom(g);
     const ban = roomBans.get(member.id);
-    if (!presence.has(member.id) && reception && canEnter(memberIn(g.id, member.id), reception, guildView(g)) && !(ban?.room === reception.id && ban.until > Date.now())) placeIn(member.id, reception);
+    if (!presence.has(member.id) && reception && canEnter(memberIn(g.id, member.id), reception, guildView(g), g.rooms) && !(ban?.room === reception.id && ban.until > Date.now())) placeIn(member.id, reception);
     if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
     openView(res, member.id, viewId);
     notify();

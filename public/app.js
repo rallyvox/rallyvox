@@ -1,4 +1,4 @@
-import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
+import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
 import { setupTerms, termPresets } from './i18n/html.js';
@@ -146,7 +146,7 @@ function members() { return state.members || demoMembers(); }
 function roomName(id) { return rooms().find(room => room.id === id)?.name || ''; }
 const roomOf = member => rooms().find(room => room.id === member?.room);
 const canMoveMember = member => member.room && canModerate(state.member, member, roomOf(member));
-const moveTarget = (member, room) => member.room !== room.id && canMoveTo(state.member, member, room, state.guild);
+const moveTarget = (member, room) => member.room !== room.id && canMoveTo(state.member, member, room, state.guild, rooms());
 const moveMember = (member, room) => api('/api/moderate', { member, action: 'move', room }).catch(error => notify(error.message));
 const hasRoomNotice = room => room.notice && Number(localStorage.getItem(`echo-notice-${room.id}`)) < room.noticeAt;
 // CA/CA2 在悬停提示里带上管辖频道
@@ -305,6 +305,8 @@ function patchRows(container, rows) {
 
 function renderTree() {
   const self = state.member;
+  // 防间谍:社区设了人数统计可见范围时,身份不够的人不显示频道人数
+  const showCounts = canSeeCounts(self, state.guild);
   const row = (room, depth) => {
     const occupants = members().filter(member => member.room === room.id);
     const kids = rooms().filter(item => item.parent === room.id);
@@ -318,12 +320,14 @@ function renderTree() {
     const toggle = kids.length ? `<span class="chevron ${open ? 'open' : ''}" data-toggle="${room.id}" title="${open ? tr('app.ui.collapse') : tr('app.ui.expand')}"></span>` : '<span class="chevron-space"></span>';
     const reception = room.id === state.guild?.reception ? `<span class="mode-tag">${tr('app.room.reception')}</span>` : '';
     const tag = room.mode && room.mode !== 'free' ? `<span class="mode-tag ${room.mode}" title="${tr(modes[room.mode].name)}">${room.mode === 'chair' ? tr('app.room.chair') : tr('app.queue.name')}</span>` : '';
+    // 隐藏频道(只有看得到它的人才收得到):锁旁加一个小标
+    const hidden = room.hidden ? `<span class="mode-tag" title="${tr('app.room.hiddenTip')}">${tr('app.room.hidden')}</span>` : '';
     const lock = room.minRole ? `<svg class="lock" role="img" aria-label="${tr('app.room.minimum', { role: tr(roles[room.minRole].name) })}"><title>${tr('app.room.minimum', { role: tr(roles[room.minRole].name) })}</title><use href="#i-lock"/></svg>` : '';
     // 我正在旁听的频道:行内一个小耳机
     const listenMark = self?.listening?.includes(room.id) ? `<svg class="lock listen-mark" role="img" aria-label="${tr('app.listen.mark')}"><title>${tr('app.listen.mark')}</title><use href="#i-head"/></svg>` : '';
     const queue = room.queue?.list || [];
     const link = `<button class="room-link ${cls}" type="button" data-room="${room.id}" title="${tr('app.room.doubleClick', { description: esc(room.description || room.name) })}" ${selected === room.id ? 'aria-current="true"' : ''}>
-      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${tr(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${occupants.length ?`<span class="room-count">${occupants.length}</span>` : ''}</button>`;
+      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${tr(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${occupants.length && showCounts ? `<span class="room-count">${occupants.length}</span>` : ''}</button>`;
     const children = [{ key: `room:${room.id}`, html: link }];
     // 手机上触屏不好双击:频道行右侧给一个「进语音」按钮(桌面端不显示,仍是双击进入)
     if (self && self.room !== room.id && canEnter(self, room, state.guild)) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${tr('app.room.join', { room: esc(room.name) })}">${icon('head')}</button>` });
@@ -341,8 +345,8 @@ function renderTree() {
 function renderRoster() {
   const list = members();
   const online = list.filter(member => member.online).length;
-  // 人数(在线 / 总数、各分组人数)只给 MA 及以上看;其他人只看名单
-  const showCount = isGlobal(state.member?.role);
+  // 人数(在线 / 总数、各分组人数)默认只给 MA 及以上看;社区设了人数统计可见范围时按它(设成 VP 或 OW 时 MA 也看不到)
+  const showCount = canSeeTotal(state.member, state.guild);
   const count = $('#member-count');
   count.hidden = !showCount;
   setText(count, showCount ? `${online}/${list.length}` : '');
@@ -391,7 +395,7 @@ function renderVoice() {
   // 频道舞台
   const occupants = members().filter(member => member.room === selectedRoom.id);
   const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
-  const joinHint = esc(currentRoom + (occupants.length ? tr('app.voice.occupants', { count: occupants.length }) : ''));
+  const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
   const joinBar = !joined ? `<div class="stage-empty"><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary" type="button" data-action="connect">${voiceRoom ? tr('app.voice.switch') : tr('app.voice.join')}</button></div>` : '';
   const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
@@ -585,7 +589,7 @@ function render() {
   const heading = $('#room-heading');
   const inRoom = members().filter(member => member.room === current.id).length;
   const back = `<button class="ghost-icon m-only" type="button" data-tab-go="channels" aria-label="${tr('app.mobile.back')}">${icon('back')}</button>`;
-  const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${tr('app.mobile.occupants', { count: inRoom })}">${icon('users')}<span>${inRoom}</span></button>` : '';
+  const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? tr('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
   if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${esc(subtitle)}">${esc(subtitle)}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
   renderListenBar(current);
   renderRoomNotice(current);

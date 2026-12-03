@@ -1,5 +1,5 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
-import { assignable, canSetListenFrom, canShout, isGlobal, manages, modes, roles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
+import { assignable, canSetListenFrom, canShout, isGlobal, manages, modes, rank, roles, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, setHtml } from '../overlay-view.js';
 
@@ -230,6 +230,12 @@ export function initDialogs(ctx) {
     const role = ctx.state.member.role;
     $('#guild-leave').hidden = role === 'owner';
     $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
+    // 防间谍两项:只有 OW / VP 或站长能改;MA 只读置灰(禁用的下拉不随表单提交,服务端保留原值)
+    const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: tr(roles[id].name) })])]
+      .map(([id, label]) => `<option value="${id}"${id === current ? ' selected' : ''}>${label}</option>`).join('');
+    access.elements.countMinRole.innerHTML = privacyOptions('app.privacy.countAll', guild.countMinRole);
+    access.elements.peekMinRole.innerHTML = privacyOptions('app.privacy.peekAll', guild.peekMinRole);
+    access.elements.countMinRole.disabled = access.elements.peekMinRole.disabled = rank(role) > rank('vp') && !ctx.state.superAdmin;
     // 专属域名前缀:站长,或站长允许时的频道所有者可编辑(禁用的输入框不随表单提交);没权限但已设前缀时只读显示网址
     const canSlug = Boolean(ctx.state.superAdmin || (role === 'owner' && ctx.state.allowGuildSlug));
     $('#guild-domain').hidden = !canSlug && !guild.slug;
@@ -266,7 +272,8 @@ export function initDialogs(ctx) {
   // 反过来「概览与资料」保存时不带这三项,服务端保留原值
   bindForm('#guild-access-form', async values => {
     const { name, intro, accent } = ctx.state.guild;
-    const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy });
+    const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy,
+      countMinRole: values.countMinRole, peekMinRole: values.peekMinRole });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传
@@ -416,7 +423,7 @@ export function initDialogs(ctx) {
   };
 
   bindForm('#invite-form', createAndCopyInvite, false);
-  bindForm('#channel-form', values => api('/api/channels', values));
+  bindForm('#channel-form', values => api('/api/channels', { ...values, hidden: values.hidden === 'on' }));
   bindForm('#role-form', values => api('/api/role', values));
   bindForm('#room-form', async values => {
     if (roomImageData) await api('/api/upload', { purpose: 'room', room: values.room, data: roomImageData });
@@ -424,11 +431,12 @@ export function initDialogs(ctx) {
     const { listen, ...rest } = values;
     const pick = $('#room-listen');
     const listenFrom = [...pick.querySelectorAll(':checked')].map(input => input.value);
-    await api('/api/room-settings', { ...rest, micTime: Number(values.micTime), ...(!pick.hidden && listenFrom.join() !== pick.dataset.initial && { listenFrom }) });
+    await api('/api/room-settings', { ...rest, hidden: values.hidden === 'on', micTime: Number(values.micTime), ...(!pick.hidden && listenFrom.join() !== pick.dataset.initial && { listenFrom }) });
   });
 
   // 身份选项:CA 需选子频道,CA2 需选二级子频道,只列出自己管理的
-  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && id !== 'owner').map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr('app.room.atLeast', { role: tr(roles[id].name) })}</option>`).join('')}`;
+  // 进入权限:「仅频道所有者」只列给 OW(或编辑本来就是 OW 级的频道时),免得别人误选后自己进不去、开隐藏时被拒
+  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && (id !== 'owner' || ctx.state.member.role === 'owner' || current === 'owner')).map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: tr(roles[id].name) })}</option>`).join('')}`;
   function syncScope() {
     const form = $('#role-form');
     const role = form.elements.role.value;
@@ -440,12 +448,21 @@ export function initDialogs(ctx) {
   }
   $('#role-form').elements.role.onchange = syncScope;
 
+  // 「隐藏此频道」只在设了进入权限、且不是接待频道时可选;不可选时取消勾选并收起
+  function syncHidden(form, reception) {
+    const off = !form.elements.minRole.value || reception;
+    form.elements.hidden.closest('label').hidden = off;
+    if (off) form.elements.hidden.checked = false;
+  }
   function openChannelDialog(parent) {
     const form = $('#channel-form');
     const parents = rooms().filter(room => !room.parent && manages(ctx.state.member, room));
     form.elements.parent.innerHTML = `${canShout(ctx.state.member.role) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(room.name) })}</option>`).join('')}`;
     if (parent) form.elements.parent.value = parent;
     form.elements.minRole.innerHTML = minRoleOptions('');
+    form.elements.hidden.checked = false;
+    form.elements.minRole.onchange = () => syncHidden(form);
+    syncHidden(form);
     $('#channel-dialog').showModal();
   }
   $('#channel-add').onclick = () => openChannelDialog();
@@ -472,6 +489,9 @@ export function initDialogs(ctx) {
     form.elements.minRole.innerHTML = minRoleOptions(room.minRole || '');
     // 接待频道不能设最低身份:收起这一项,原值照旧提交(老数据不改)
     form.elements.minRole.closest('label').hidden = room.id === ctx.state.guild?.reception;
+    form.elements.hidden.checked = Boolean(room.hidden);
+    form.elements.minRole.onchange = () => syncHidden(form, room.id === ctx.state.guild?.reception);
+    form.elements.minRole.onchange();
     // 单向监听:只在转发模式下、且我还管理着别的频道时出现;只列出我同时管理的其他频道
     const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item)) : [];
     const pick = $('#room-listen');

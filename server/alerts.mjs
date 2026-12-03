@@ -1,7 +1,7 @@
 // 作战通知:发布、响应、催促 / 结束、到点提醒,以及六平台官方群机器人外推
 import { randomUUID } from 'node:crypto';
 import { t } from '../public/i18n.js';
-import { isGlobal, manages, roles } from '../public/model.js';
+import { canSeeRoom, isGlobal, manages, roles } from '../public/model.js';
 import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, origin, persist, persistGuild, presence, registerLimiter, reject, reply, sent, streams, tell, termParams, text, withLog } from './core.mjs';
 
 // ===== 作战通知 =====
@@ -81,7 +81,8 @@ const alertSource = g => ({ guildId: g.id, guildName: guildView(g).name });
 
 // 发布作战通知(公屏发布与 Bot API 共用):校验、写入、推送、可选外推;Bot 的 actor.id 为 null,不受频道管辖限制
 export function publishAlert(g, actor, input, global, base) {
-  const may = room => !actor.id || manages(actor, room);
+  // 看不到的隐藏密室不能选,按频道发时也不连带其中的隐藏二级频道(发布者能看到完整目标名单,免得借此探出密室里有谁)
+  const may = room => !actor.id || (manages(actor, room) && canSeeRoom(actor, room, guildView(g), g.rooms));
   const title = text(input.title, 40);
   if (!title) reject(400, 'err.alertTitle');
   const room = g.rooms.find(item => item.id === input.room);
@@ -103,7 +104,7 @@ export function publishAlert(g, actor, input, global, base) {
     const chosen = picked('rooms').map(id => g.rooms.find(item => item.id === id));
     if (!chosen.length || chosen.some(item => !item || !may(item))) reject(403, 'err.alertRoom');
     // 按频道 = 发布时在这些频道(含子频道)里的在线成员
-    const inside = new Set(chosen.flatMap(item => [item.id, ...g.rooms.filter(kid => kid.parent === item.id).map(kid => kid.id)]));
+    const inside = new Set(chosen.flatMap(item => [item.id, ...g.rooms.filter(kid => kid.parent === item.id && may(kid)).map(kid => kid.id)]));
     scope = { type, rooms: chosen.map(item => item.id) };
     targets = g.members.filter(member => inside.has(presence.get(member.id)?.room));
   } else reject(type === 'all' || type === 'roles' ? 403 : 400, type === 'all' || type === 'roles' ? 'err.alertPublish' : 'err.alertScope');

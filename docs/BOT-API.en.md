@@ -60,6 +60,8 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 }
 ```
 
+`rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by MA or above and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
+
 `roles` lists only the 5 bot-assignable roles. Use `rooms[].id` for `ca` / `ca2` `scope` (`parent: null` indicates a top-level channel).
 
 ### 3.2 `GET /api/v1/members` (`members:read`)

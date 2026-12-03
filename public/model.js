@@ -75,16 +75,44 @@ export function canModerate(actor, subject, subjectRoom) {
 }
 // 调频道的目的地(在 canModerate 之外另加的条件):自己管理的频道;或者对方本来就进得去的频道——
 // 子频道管理员可以把自己频道里的人请到大厅、分队频道这类公开频道,但不能塞进对方进不去、自己也不管的频道
-export const canMoveTo = (actor, subject, room, guild) => Boolean(actor && subject && room && (manages(actor, room) || canEnter(subject, room, guild)));
+export const canMoveTo = (actor, subject, room, guild, rooms) => Boolean(actor && subject && room && (manages(actor, room) || canEnter(subject, room, guild, rooms)));
 // 踢出公会仅限 MA 及以上
 export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(actor.role) < rank(subject?.role);
 // 定向喊话、全公会广播
 export const canShout = role => isGlobal(role);
 
-// 进频道校验:管理者不受限,否则看频道最低身份
-export function canEnter(member, room, guild) {
+// 进频道的身份规则:管理者不受限,否则看频道最低身份
+function enterRule(member, room, guild) {
   if (guild?.guestsReceptionOnly && member.role === 'guest' && room.id !== guild.reception) return false;
   return !room?.minRole || manages(member, room) || rank(member.role) <= rank(room.minRole);
+}
+// 进频道校验:隐藏频道(或其上级是隐藏频道)须先看得到;rooms 是该社区的全部频道,不传时只看频道本身的隐藏标记
+export const canEnter = (member, room, guild, rooms) => canSeeRoom(member, room, guild, rooms) && enterRule(member, room, guild);
+
+// ===== 防间谍:隐藏频道、人数与其他频道成员的可见范围 =====
+// 社区 countMinRole / peekMinRole 与可选门槛档位(空串表示不限)
+export const visibilityRoles = ['owner', 'vp', 'ma', 'ca', 'member'];
+// 能否看到某频道:上级频道看不到,二级频道一并看不到;隐藏频道对无权进入者整个不可见。
+// owner / vp 级隐藏频道严格按身份,不走管理者后门(MA 管全部频道也看不到 VP 密室)
+export function canSeeRoom(member, room, guild, rooms) {
+  const parent = room.parent && rooms?.find(item => item.id === room.parent);
+  if (parent && !canSeeRoom(member, parent, guild, rooms)) return false;
+  if (!room.hidden) return true;
+  if (room.minRole === 'owner' || room.minRole === 'vp') return Boolean(member) && rank(member.role) <= rank(room.minRole);
+  return Boolean(member) && enterRule(member, room, guild);
+}
+// 频道人数(频道树、舞台、手机顶栏):没设 countMinRole 时人人可见
+export const canSeeCounts = (member, guild) => !guild?.countMinRole || Boolean(member && rank(member.role) <= rank(guild.countMinRole));
+// 成员总数与各分组人数:没设 countMinRole 时沿用 MA 及以上可见
+export const canSeeTotal = (member, guild) => (guild?.countMinRole ? canSeeCounts(member, guild) : isGlobal(member?.role));
+// 能否看到某频道里有哪些人在语音:须看得到该频道;自己所在的频道总能看;管理者看得到自己管辖的非隐藏频道
+// (peekMinRole 为 owner / vp 时 MA 不走这条后门);其余按 peekMinRole,没设则不限
+export function canPeekRoom(member, room, guild, rooms) {
+  if (!canSeeRoom(member, room, guild, rooms)) return false;
+  if (member.room === room.id) return true;
+  const strict = guild?.peekMinRole === 'owner' || guild?.peekMinRole === 'vp';
+  if (manages(member, room) && !room.hidden && !(strict && isGlobal(member.role))) return true;
+  return !guild?.peekMinRole || rank(member.role) <= rank(guild.peekMinRole);
 }
 
 // 子频道的禁言对其二级频道同样生效
@@ -127,7 +155,7 @@ export function canShoutTo(member, target, rooms) {
 // 频道级单向监听(目标频道的人听得到来源频道的本频道讲话,反过来听不到):须同时管理两个频道
 export const canSetListenFrom = (actor, targetRoom, sourceRoom) => Boolean(actor && targetRoom && sourceRoom && targetRoom.id !== sourceRoom.id && manages(actor, targetRoom) && manages(actor, sourceRoom));
 // 个人旁听(人在别的语音频道,另外多听一个):须本人进得去,且是该频道的管理者
-export const canPersonalListen = (member, targetRoom, guild) => Boolean(member && targetRoom && member.room && member.room !== targetRoom.id && canEnter(member, targetRoom, guild) && manages(member, targetRoom));
+export const canPersonalListen = (member, targetRoom, guild, rooms) => Boolean(member && targetRoom && member.room && member.room !== targetRoom.id && canEnter(member, targetRoom, guild, rooms) && manages(member, targetRoom));
 
 // 优先发言(开口时压低收听者那边其他人的音量):只有所在频道的管理者能开
 export const canPriority = (member, room) => Boolean(member && room && manages(member, room));
