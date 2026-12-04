@@ -19,9 +19,10 @@ export function avatarStyle(name) {
   return `--avatar-bg:hsl(${hue} 45% 82%);--avatar-ink:hsl(${hue} 48% 22%)`;
 }
 
-// 默认头像的首字(主界面与叠加页共用):优先取游戏角色名;否则跳过昵称开头的「[军团缩写] 」,免得全团头像都是「[」;去掉后为空就退回原昵称
+// 默认头像的首字(主界面与叠加页共用):优先取游戏角色名;否则跳过昵称开头的军团前缀(「[缩写] 」「【军团名】」等方括号类,可连续多个),
+// 取后面游戏 ID 的首字,免得全团头像都是「[」「【」;去掉后为空就退回原昵称
 export function avatarInitial(member) {
-  const name = member.gameIdentity?.name || String(member.name || '').replace(/^\[[^\]]*\]\s*/, '') || member.name;
+  const name = member.gameIdentity?.name || String(member.name || '').replace(/^(?:[\[【［〖「][^\]】］〗」]*[\]】］〗」]\s*)+/, '') || member.name;
   return [...name][0];
 }
 

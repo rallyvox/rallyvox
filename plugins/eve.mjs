@@ -144,10 +144,10 @@ export function evaluate(cfg, identities, rooms) {
   return hit && { role: hit.role, ...(hit.role === 'ca' && { scope: hit.scope }) };
 }
 
-// 昵称:[缩写] 角色名,超过 24 字符时保留前缀、截断角色名
+// 昵称:[缩写] 角色名,超过 128 字符时保留前缀、截断角色名
 export function nickname(identity) {
   const prefix = identity.corpTicker ? `[${identity.corpTicker}] ` : '';
-  return prefix + [...identity.name].slice(0, 24 - prefix.length).join('');
+  return prefix + [...identity.name].slice(0, 128 - prefix.length).join('');
 }
 
 const adminRoles = ['vp', 'ma', 'ca', 'ca2'];

@@ -511,7 +511,7 @@ function renderQueue(room, joined) {
   const names = queue.list.map((id, index) => {
     const member = members().find(item => item.id === id);
     const timer = index === 0 ? (queue.locked ? `<b class="mic-time locked">${tr('app.queue.paused')}</b>` : `<b class="mic-time" data-ends="${queue.endsAt}"></b>`) : '';
-    return `<li class="${index === 0 ? 'head' : ''}" data-member="${id}"><span class="no">${index + 1}</span><span class="truncate">${esc(member?.name || tr('app.member.left'))}</span>${timer}</li>`;
+    return `<li class="${index === 0 ? 'head' : ''}" data-member="${id}"><span class="no">${index + 1}</span><span class="truncate" title="${esc(member?.name || '')}">${esc(member?.name || tr('app.member.left'))}</span>${timer}</li>`;
   }).join('');
   const btn = (action, label, extra = '') => `<button class="chip ${extra}" type="button" data-queue="${action}">${label}</button>`;
   const userButtons = joined ? (mine ? btn('leave', tr('app.queue.leave')) : btn('grab', tr('app.queue.grab'), 'primary')) : '';
@@ -818,7 +818,8 @@ function typingNames(room, messages) {
     const member = members().find(item => item.id === id);
     // 发出消息后立即移除
     if (!member || messages.some(item => item.author === id && item.at >= entry.at)) typers.get(room).delete(id);
-    else names.push(member.name);
+    // 这行提示只有一行、也没有悬停:昵称只取前 16 个字,免得「正在输入」被挤没
+    else names.push([...member.name].length > 16 ? `${[...member.name].slice(0, 16).join('')}…` : member.name);
   }
   return names;
 }
@@ -890,7 +891,7 @@ function messageBody(message) {
   }
   text += plain(message.text.slice(rest));
   // 原消息已撤回 / 删除:只显示提示,不可跳转
-  const reply = message.reply?.deleted ? `<span class="reply-quote deleted">${icon('reply')}<span class="truncate">${tr('app.chat.replyDeleted')}</span></span>` : message.reply ? `<button class="reply-quote" type="button" data-jump="${esc(message.reply.id)}">${icon('reply')}<b>${esc(nameFor(message.reply.author) || message.reply.authorName || tr('app.member.left'))}</b><span class="truncate">${message.reply.text ? esc(message.reply.text) : tr('app.chat.imageTag')}</span></button>` : '';
+  const reply = message.reply?.deleted ? `<span class="reply-quote deleted">${icon('reply')}<span class="truncate">${tr('app.chat.replyDeleted')}</span></span>` : message.reply ? `<button class="reply-quote" type="button" data-jump="${esc(message.reply.id)}">${icon('reply')}<b title="${esc(nameFor(message.reply.author) || message.reply.authorName || '')}">${esc(nameFor(message.reply.author) || message.reply.authorName || tr('app.member.left'))}</b><span class="truncate">${message.reply.text ? esc(message.reply.text) : tr('app.chat.imageTag')}</span></button>` : '';
   const image = message.image ? `<button class="msg-image" type="button" data-image="${esc(message.image)}"><img src="/files/${esc(message.image)}" alt="${tr('app.chat.imageTag')}" loading="lazy"></button>` : '';
   const reactions = Object.entries(message.reactions || {}).map(([emoji, ids]) => `<button class="reaction${ids.includes(me) ? ' mine' : ''}" type="button" data-react="${emoji}" title="${esc(ids.map(id => nameFor(id) || tr('app.member.left')).join(tr('app.list.separator')))}">${emoji} <span>${ids.length}</span></button>`).join('');
   return `${reply}<p>${text}</p>${image}${reactions ? `<div class="reactions">${reactions}</div>` : ''}`;
@@ -2223,6 +2224,8 @@ function showMenu(id, header, items, x, y) {
   // items 也可以直接给一段拼好的 HTML(同主域频道列表:每行两个按钮)
   const slot = Array.isArray(items) && items.some(item => item.icon || item.checked !== undefined);
   menu.innerHTML = `<header>${header}</header>${!Array.isArray(items) ? items : items.map(item => item.html ?? `<button type="button" role="menuitem" data-menu="${item.action}" class="${item.danger ? 'danger' : ''}"${item.disabled ? ' disabled' : ''}${item.checked ? ' aria-current="true"' : ''}>${item.icon ? icon(item.icon) : item.checked ? icon('check') : slot ? '<svg aria-hidden="true"></svg>' : ''}${item.label}</button>`).join('')}`;
+  // 标题只占一行,过长的昵称截断,完整内容放悬停提示
+  menu.querySelector('header').title = menu.querySelector('header').textContent;
   menu.hidden = false;
   // 防止菜单超出窗口
   menu.style.left = '8px';

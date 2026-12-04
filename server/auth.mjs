@@ -258,7 +258,7 @@ export const newMembership = (guildId, userId, role) => ({ id: `${guildId}:${use
 
 export async function register(res, input, username, device) {
   const code = text(input.invite, 128);
-  const name = text(input.name, 24) || username;
+  const name = text(input.name, 128) || username;
   const password = validPassword(input.password);
   const isOwner = matches(code, ownerCode);
   // 邮箱验证开启时,邀请注册须带邮箱与验证码;会长恢复码注册免验证(服主不会被自己锁在门外)
@@ -345,7 +345,7 @@ async function setup(res, input, device) {
   if (!setupKey(text(input.token, 256))) reject(403, 'err.setupToken');
   const username = text(input.username, 20).toLowerCase();
   if (!usernamePattern.test(username)) reject(400, 'err.username');
-  const name = text(input.name, 24) || username;
+  const name = text(input.name, 128) || username;
   const password = validPassword(input.password);
   const email = text(input.email, 121) ? validEmail(input.email) : null;
   const siteName = text(input.siteName, 28);
@@ -453,12 +453,12 @@ export function purgeGuildTemps(g, actor, input, visible) {
 }
 // 界面上管理临时链接的可见范围:OW 与站长不限,其余(MA / VP)只限绑定频道看得到的
 const tempScope = (actor, user, g) => (actor.role === 'owner' || user.superAdmin ? undefined : room => canSeeRoom(actor, room, guildView(g), g.rooms));
-// 凭临时链接免注册加入:昵称 1–24 字,重名自动加 #2… 后缀;按昵称 + 设备查本社区黑名单;每社区同时最多 200 名临时访客(不占 500 人永久名额)
+// 凭临时链接免注册加入:昵称 1–128 字,重名自动加 #2… 后缀;按昵称 + 设备查本社区黑名单;每社区同时最多 200 名临时访客(不占 500 人永久名额)
 async function tempJoin(res, input, device) {
   const link = liveTempLink(text(input.code, 64));
   if (!link) reject(403, 'err.tempExpired');
   const g = guildData(link.guildId);
-  const base = text(input.name, 24);
+  const base = text(input.name, 128);
   if (!base) reject(400, 'err.tempName');
   if (banned(g, base, device)) reject(403, 'err.banned', termParams(g.settings));
   if (g.members.filter(item => item.temp).length >= 200) reject(409, 'err.tempLimit');

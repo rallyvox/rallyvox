@@ -665,7 +665,7 @@
     <form id="profile-form" class="modal">
       <div class="modal-title"><h2 data-i18n="ui.editProfile"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
       <div class="avatar-edit"><span id="avatar-preview" class="avatar big"></span><label class="button"><span data-i18n="ui.changeAvatar"></span><input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label><small data-i18n="ui.imageHint"></small></div>
-      <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" required></label>
+      <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="128" required></label>
       <label><span data-i18n="ui.bio"></span><textarea name="bio" maxlength="120" rows="3" data-i18n-placeholder="ui.bioHint"></textarea></label>
       <label><span data-i18n="ui.tags"></span><input name="tags" maxlength="60" data-i18n-placeholder="ui.tagsHint"></label>
       <fieldset class="swatches" id="name-colors"><legend data-i18n="ui.nameColor"></legend></fieldset>
@@ -703,7 +703,7 @@
         <p class="auth-note" id="register-note"><span data-i18n="ui.registerNote"></span> <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.haveAccount"></button></p>
         <label><span data-i18n="ui.inviteCode"></span><input name="invite" required maxlength="128" autocomplete="off" data-i18n-placeholder="ui.inviteHint"></label>
         <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username" data-i18n-placeholder="ui.usernameHint"></label>
-        <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
+        <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="128" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
         <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
         <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
         <!-- 注册邮箱验证:站长开启且服务器配好发信时才显示;关着时整块隐藏、输入框禁用,提交的数据与原来一致 -->
@@ -721,7 +721,7 @@
       </form>
       <form id="temp-form" class="auth-form" data-auth-panel="temp" hidden>
         <p class="temp-target" id="temp-target"></p>
-        <label><span data-i18n="ui.nickname"></span><input name="name" required maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.tempNameHint"></label>
+        <label><span data-i18n="ui.nickname"></span><input name="name" required maxlength="128" autocomplete="nickname" data-i18n-placeholder="ui.tempNameHint"></label>
         <button class="button primary block" type="submit" data-i18n="ui.tempJoin"></button>
         <small class="admin-hint" data-i18n="ui.tempNote"></small>
       </form>
@@ -750,7 +750,7 @@
           <small class="admin-hint" data-i18n="ui.setupAdminHint"></small>
           <div class="hub-pair">
             <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username" data-i18n-placeholder="ui.usernameHint"></label>
-            <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
+            <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="128" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
           </div>
           <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"><small class="setup-hint" id="setup-strength"></small></label>
           <label><span data-i18n="ui.confirmPassword"></span><input name="confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password"><small class="setup-hint" id="setup-match"></small></label>

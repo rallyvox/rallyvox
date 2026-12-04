@@ -19,7 +19,7 @@ function uniqueName(base, selfId, members = []) {
   const taken = name => [...data.users, ...members].some(item => item.id !== selfId && item.name.toLowerCase() === name.toLowerCase());
   if (!taken(base)) return base;
   for (let i = 2; i < 10; i++) {
-    const name = `${[...base].slice(0, 22).join('')}#${i}`;
+    const name = `${[...base].slice(0, 126).join('')}#${i}`;
     if (!taken(name)) return name;
   }
   return null;
@@ -157,8 +157,8 @@ async function eveCallback(res, pending, code) {
   if (g.members.filter(item => !item.temp).length >= 500) eveFail('memberLimit');
   const hit = eve.evaluate(cfg, [identity], g.rooms);
   if (!hit && cfg.unmatched !== 'guest') eveFail('notAllowed');
-  const base = cfg.syncNickname ? eve.nickname(identity) : [...character.name].slice(0, 24).join('');
-  const name = uniqueName(base) || `${[...base].slice(0, 19).join('')}#${randomBytes(2).toString('hex')}`;
+  const base = cfg.syncNickname ? eve.nickname(identity) : [...character.name].slice(0, 128).join('');
+  const name = uniqueName(base) || `${[...base].slice(0, 123).join('')}#${randomBytes(2).toString('hex')}`;
   if (banned(g, name, pending.device, null, null, [identity])) eveFail('banned');
   const fresh = { id: randomUUID(), username: null, name, role: hit?.role || 'guest', ...(hit?.scope && { scope: hit.scope }), joinedAt: Date.now(), createdAt: Date.now(), lastGuildId: g.id, sessions: [], identities: [{ ...identity, main: true }] };
   persistGuild(g, { ...g, members: [...g.members, startSession(res, fresh, true, pending.device)] });
@@ -286,7 +286,7 @@ function syncMember(g, members, input) {
   const owners = new Set([find(provider, externalId), ...(given || []).map(item => find(item.provider, item.id))].filter(Boolean));
   if (owners.size > 1) reject(409, 'err.eveBoundOther');
   const [existing] = owners;
-  const nick = text(input.name, 24);
+  const nick = text(input.name, 128);
   // 防回流(先于外部身份占用检查,被拉黑的角色一律回 403):已拉黑的账号、昵称或外部身份(含预拉黑的角色)不能被定时同步再拉回社区
   const identities = given || existing?.identities || [{ provider, id: externalId }];
   if (banned(g, existing?.name || nick, null, existing?.id, existing?.devices, [{ provider, id: externalId }, ...identities])) reject(403, 'err.banned', termParams(g.settings));
@@ -296,8 +296,8 @@ function syncMember(g, members, input) {
   if (holders.some(user => !owners.has(members.find(member => member.id === user.id)))) reject(409, 'err.eveBoundOther');
   if (!existing) {
     if (members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
-    const baseName = nick || [...externalId].slice(0, 24).join('');
-    const name = uniqueName(baseName, undefined, members) || `${[...baseName].slice(0, 19).join('')}#${randomBytes(2).toString('hex')}`;
+    const baseName = nick || [...externalId].slice(0, 128).join('');
+    const name = uniqueName(baseName, undefined, members) || `${[...baseName].slice(0, 123).join('')}#${randomBytes(2).toString('hex')}`;
     const fresh = { id: randomUUID(), username: null, name, role: input.role, ...(scope && { scope }), ...(groups?.length && { groups }), joinedAt: Date.now(), sessions: [],
       identities: given || [{ provider, id: externalId, name: text(input.name, 37) || externalId, main: true, syncedAt: Date.now() }] };
     return { member: fresh, created: true, changed: true, members: [...members, fresh] };
@@ -495,7 +495,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       if (known) return reply(res, 200, { ban: botBan(known), created: false });
       const subject = find(provider, externalId);
       if (subject) return banSubject(subject);
-      const ban = { id: randomUUID(), guildId: g.id, userId: null, name: text(input.name, 24) || externalId, devices: [], externalIds: [key], reason, by: actor.name, at: Date.now() };
+      const ban = { id: randomUUID(), guildId: g.id, userId: null, name: text(input.name, 128) || externalId, devices: [], externalIds: [key], reason, by: actor.name, at: Date.now() };
       persistGuild(g, withLog({ ...g, bans: [...g.bans, ban] }, actor, 'log.ban', { name: ban.name }, reason));
       notify();
       return reply(res, 201, { ban: botBan(ban), created: true });

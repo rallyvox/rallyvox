@@ -10,6 +10,9 @@ export function initDialogs(ctx) {
       openDm, stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip,
   } = ctx;
 
+  // 一句话里夹着的昵称:过长时单独截断,完整昵称放悬停提示
+  const nameClip = name => `<span class="name-clip truncate" title="${esc(name)}">${esc(name)}</span>`;
+
   // 黑名单管理(MA 及以上)
   function renderBans() {
     $('#bans-open').toggleAttribute('hidden', !ctx.state.bans);
@@ -19,7 +22,7 @@ export function initDialogs(ctx) {
       return;
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong>${esc(ban.name)}</strong><small>${tr('app.bans.row', { actor: esc(ban.by), date: date.format(ban.at) })}${ban.reason ? ` · ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
+    setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong class="truncate" title="${esc(ban.name)}">${esc(ban.name)}</strong><small>${tr('app.bans.row', { actor: nameClip(ban.by), date: date.format(ban.at) })}${ban.reason ? ` · ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
   }
   $('#bans-open').onclick = () => openGuildSettings('moderation', 'bans');
   $('#ban-list').onclick = event => {
@@ -38,7 +41,7 @@ export function initDialogs(ctx) {
     setHtml($('#log-list'), ctx.state.logs.length ? [...ctx.state.logs].reverse().map(log => {
       const action = log.actionCode ? t(ctx.lang, log.actionCode, log.actionParams) : log.action;
       const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, entry.params)).join(tr('app.list.separator')) : log.detail;
-      return `<div class="ban-row"><div><strong>${esc(log.actorName)} ${esc(action)}${log.targetName ? ` ${esc(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
+      return `<div class="ban-row"><div><strong>${nameClip(log.actorName)} ${esc(action)}${log.targetName ? ` ${nameClip(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
     }).join('') : `<p class="empty">${tr('app.logs.empty')}</p>`);
   }
   $('#logs-open').onclick = () => openGuildSettings('moderation', 'logs');
@@ -80,7 +83,7 @@ export function initDialogs(ctx) {
     if (!result) return;
     voiceLogs = more ? [...voiceLogs, ...result.items] : result.items;
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    setHtml($('#voice-log-list'), voiceLogs.length ? voiceLogs.map(item => `<div class="ban-row"><div><strong>${esc(item.userName)} · ${esc(tr(`app.voiceLog.${item.action}`, { room: item.roomName }))}</strong><small>${date.format(item.at)}${item.action === 'move' ? ` · ${esc(tr('app.voiceLog.from', { from: item.fromRoomName, room: item.roomName }))}` : ''}</small></div></div>`).join('') : `<p class="empty">${tr('app.voiceLog.empty')}</p>`);
+    setHtml($('#voice-log-list'), voiceLogs.length ? voiceLogs.map(item => `<div class="ban-row"><div><strong>${nameClip(item.userName)} · ${esc(tr(`app.voiceLog.${item.action}`, { room: item.roomName }))}</strong><small>${date.format(item.at)}${item.action === 'move' ? ` · ${esc(tr('app.voiceLog.from', { from: item.fromRoomName, room: item.roomName }))}` : ''}</small></div></div>`).join('') : `<p class="empty">${tr('app.voiceLog.empty')}</p>`);
     $('#voice-log-more').hidden = !result.more;
   }
   $('#voice-log-filter').onsubmit = event => {
@@ -419,7 +422,7 @@ export function initDialogs(ctx) {
     renderTempLinks();
     const invites = ctx.state.invites.filter(item => item.kind !== 'temp');
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
-    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: esc(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
+    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: nameClip(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
   }
   $('#invites-open').onclick = $('#sidebar-invite').onclick = () => openGuildSettings('access');
 
@@ -615,6 +618,7 @@ export function initDialogs(ctx) {
     const form = $('#member-groups-form');
     form.elements.member.value = member.id;
     setText($('#member-groups-subject'), tr('app.groups.subject', { name: member.name }));
+    $('#member-groups-subject').title = member.name;
     setHtml($('#member-groups-picks'), groupChecks(member.groups || []));
     $('#member-groups-dialog').showModal();
   }
@@ -662,12 +666,12 @@ export function initDialogs(ctx) {
     const card = $('#profile-card');
     card.dataset.target = id;
     const hours = Math.floor((member.voiceSeconds || 0) / 3600);
-    // 名字完整显示:主名(有游戏身份时是「[缩写] 角色名」)可换行,昵称不同时另起一行
+    // 名字尽量完整显示:主名(有游戏身份时是「[缩写] 角色名」)可换行(最多 3 行,再长看悬停提示),昵称不同时另起一行(最多 2 行)
     const game = gameName(member);
     // 所属权限组(成员列表里不堆标签,只在资料卡里列出)
     const groupNames = (member.groups || []).map(id => groupList().find(group => group.id === id)?.name).filter(Boolean);
     card.innerHTML =`<div class="pc-banner"></div>
-    <div class="pc-head">${avatar({ ...member, talking: null }, 'big')}<div><strong title="${esc(fullName(member))}">${nameHtml(game ? { ...member, name: game.tag } : member)}${activeDot(member)}</strong>${game?.nick ? `<small class="pc-nick">${esc(game.nick)}</small>` : ''}<div class="pc-role">${roleTag(member.role)}${member.scope ? `<small class="truncate" title="${esc(roomName(member.scope))}">${esc(roomName(member.scope))}</small>` : ''}</div></div></div>
+    <div class="pc-head">${avatar({ ...member, talking: null }, 'big')}<div><strong title="${esc(fullName(member))}">${nameHtml(game ? { ...member, name: game.tag } : member)}${activeDot(member)}</strong>${game?.nick ? `<small class="pc-nick" title="${esc(game.nick)}">${esc(game.nick)}</small>` : ''}<div class="pc-role">${roleTag(member.role)}${member.scope ? `<small class="truncate" title="${esc(roomName(member.scope))}">${esc(roomName(member.scope))}</small>` : ''}</div></div></div>
     <div class="pc-body">
       <div class="pc-level">${levelHtml(member, true)}<small>${tr('app.profile.hours', { hours })}${member.level !== undefined ? tr('app.profile.nextLevel', { hours: Math.ceil(hoursToNext(member.voiceSeconds)) }) : ''}</small></div>
       ${member.bio ? `<p class="pc-bio">${esc(member.bio)}</p>` : ''}

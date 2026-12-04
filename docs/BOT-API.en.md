@@ -120,6 +120,7 @@ Never exposes password hashes, sessions, devices, or overlay keys.
 ```
 
 - `provider` must match `^[a-z0-9_-]{2,20}$`; `externalId` must be 1–64 characters (both required).
+- `name` is optional: the member's display nickname, up to 128 characters (longer values are cut). When omitted, a new member is named after `externalId` and an existing member keeps their nickname.
 - `groups` is optional: up to 100 access group ids of this community (unknown ids return `400`). Omit it to keep the current groups; pass an array to replace them. A member who loses access to the channel they are in is moved back to the reception channel at once and stops talking.
 - `identities` is optional (max 20 entries) and replaces the stored list. Only the first `main: true` entry stays primary (defaults to the first item). If omitted when creating a new member, a primary identity is generated from `externalId`.
 - Matches an existing member by `(provider, externalId)` or any entry in `identities`; returns `409` if identities conflict across multiple existing members.
@@ -237,7 +238,7 @@ Ban lists are per community; a banned account cannot join or be synced into the 
 - Entries **never include device fingerprints**.
 - `POST` accepts two forms:
   - `{ "memberId": "<uuid>", "reason": "left corp" }`: bans an existing member (removed and disconnected; OW / VP / MA return `403 err.botProtectedRole`, unknown ids `404 err.memberMissing`);
-  - `{ "provider": "eve", "externalId": "9001", "name": "Spy 007", "reason": "spy" }`: bans by external identity. A member bound to that character is removed as well (their account, devices and all external identities are recorded); otherwise a **pre-ban** entry is created (`userId: null`, name defaults to `externalId`).
+  - `{ "provider": "eve", "externalId": "9001", "name": "Spy 007", "reason": "spy" }`: bans by external identity. A member bound to that character is removed as well (their account, devices and all external identities are recorded); otherwise a **pre-ban** entry is created (`userId: null`; `name` is up to 128 characters and defaults to `externalId`).
   - A new entry returns `201 { ban, created: true }`; if that identity is already banned, the call is idempotent and returns `200 { ban, created: false }`.
 - `DELETE /api/v1/bans/:id` lifts a ban (logged as an unban) and returns `{ "ok": true }`; unknown ids return `404 err.banMissing`.
 - **No sneaking back in**: `sync` / `sync-batch` return `403 err.banned` for banned accounts, nicknames or external identities; EVE SSO sign-in, one-time activation and joining by invite are blocked by external identity as well.

@@ -105,6 +105,7 @@ Content-Type: application/json
 ```
 
 - `provider` 匹配 `^[a-z0-9_-]{2,20}$`,`externalId` 1–64 字符,均必填。
+- `name` 可选,成员的显示昵称,最长 128 字符(超出部分截断);省略时新建的成员以 `externalId` 为昵称,已有成员不改昵称。
 - `groups` 可选,最多 100 个本社区已有的权限组 id(不存在的 id 返回 400);省略时不动原分组,传数组则整体替换。撤掉组后若对方正在已无权进入的频道里,当场移回接待频道并停麦。
 - `identities` 可选,最多 20 条,整体替换原列表;只保留第一条 `main: true`,都没有时首条为主角色。省略且为新建时自动补一条以 `externalId` 为 id 的主身份。
 - 按 `(provider, externalId)` 或 `identities` 中任一角色查找成员;命中多个不同成员时返回 409。
@@ -216,7 +217,7 @@ Content-Type: application/json
 - 返回的条目**不含设备指纹**。
 - `POST` 两种写法:
   - `{ "memberId": "<uuid>", "reason": "退团" }`:拉黑社区内已有成员(同时移出并断开;OW / VP / MA 返回 `403 err.botProtectedRole`,不存在 `404 err.memberMissing`);
-  - `{ "provider": "eve", "externalId": "9001", "name": "007间谍", "reason": "间谍" }`:按外部身份拉黑。社区里有绑定该角色的成员就一并移出(记下其账号、设备与全部外部身份);还没加入的写**预拉黑**记录(`userId: null`,名称缺省为 `externalId`)。
+  - `{ "provider": "eve", "externalId": "9001", "name": "007间谍", "reason": "间谍" }`:按外部身份拉黑。社区里有绑定该角色的成员就一并移出(记下其账号、设备与全部外部身份);还没加入的写**预拉黑**记录(`userId: null`,`name` 最长 128 字符,缺省为 `externalId`)。
   - 新建返回 `201 { ban, created: true }`;该外部身份已在黑名单里时幂等返回 `200 { ban, created: false }`。
 - `DELETE /api/v1/bans/:id` 解封,记「解除拉黑」日志,返回 `{ "ok": true }`;不存在 `404 err.banMissing`。
 - **防回流**:`sync` / `sync-batch` 遇到黑名单里的账号、昵称或外部身份一律 `403 err.banned`;EVE SSO 登录、一次性激活、凭邀请加入社区同样按外部身份拦截。

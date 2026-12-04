@@ -58,7 +58,7 @@ const groupNames = (g, ids) => ids.map(id => g.settings.groups.find(group => gro
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
     // 昵称是全局账号字段:全服唯一;名称黑名单只看本人所在的社区
-    const name = text(input.name, 24) || actor.name;
+    const name = text(input.name, 128) || actor.name;
     if (data.users.some(item => item.id !== actor.id && item.name.toLowerCase() === name.toLowerCase())) reject(409, 'err.nicknameTaken');
     if (name !== actor.name && guildIdsOf(actor.id).some(id => banned(guildData(id), name, null))) reject(403, 'err.nickname');
     const tags = Array.isArray(input.tags) ? [...new Set(input.tags.map(tag => text(tag, 8)).filter(Boolean))].slice(0, 5) : [];

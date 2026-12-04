@@ -78,6 +78,8 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 svg { width: 18px; height: 18px; flex: none; }
 small { color: var(--muted); font-size: var(--fs-sm); }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* 一句话里夹着的昵称(管理日志、黑名单、邀请记录等):过长时单独截断,不把整句撑成好几行;配合 .truncate 与 title 使用 */
+.name-clip { display: inline-block; max-width: 16em; vertical-align: bottom; }
 
 /* ===== 整体布局:标题栏 + 三栏 ===== */
 /* 最左一列是社区栏(登录后才有,.has-rail;未登录时这一列宽 0) */
@@ -514,8 +516,8 @@ audio { display: none; }
 
 
 /* ===== 右键菜单 ===== */
-.context-menu { position: fixed; z-index: 10; min-width: 168px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 30px #0003; }
-.context-menu header { padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); }
+.context-menu { position: fixed; z-index: 10; min-width: 168px; max-width: min(360px, calc(100vw - 16px)); padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 30px #0003; }
+.context-menu header { padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-menu header strong { color: var(--text); }
 .context-menu:has([data-menu^='move-']) { max-height: calc(100dvh - 16px); overflow-y: auto; }
 .context-menu button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: var(--fs-sm); }
@@ -588,7 +590,7 @@ audio { display: none; }
 .obs-row { display: grid; gap: 4px; }
 
 /* ===== 黑名单 ===== */
-.ban-list { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+.ban-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 50vh; overflow: auto; }
 .ban-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .ban-row > div { flex: 1; min-width: 0; }
 .ban-row strong, .ban-row small { display: block; }
@@ -703,8 +705,9 @@ audio { display: none; }
 .pc-head .avatar { margin-top: calc(var(--size) / -2); border: 3px solid var(--panel); }
 .pc-head > div { min-width: 0; padding-top: 4px; }
 .pc-head strong { display: flex; align-items: center; font-size: var(--fs-lg); }
-.pc-head .uname { min-width: 0; overflow-wrap: anywhere; }
-.pc-nick { display: block; overflow-wrap: anywhere; }
+/* 主名可换行,最多 3 行(再长的昵称看悬停提示),免得 128 字的昵称把资料卡拉成一长条 */
+.pc-head .uname { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.pc-nick { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .pc-role { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .pc-body { display: grid; gap: 8px; padding: 10px 14px 14px; }
 .pc-level { display: flex; align-items: center; gap: 6px; }
@@ -1091,7 +1094,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .message.flash { animation: none; outline: 2px solid var(--green); } }
 .composer { flex-wrap: wrap; }
 .composer .attach { flex: none; align-self: center; }
-.draft-bar { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.draft-bar { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .draft-reply, .draft-image { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 4px 2px 8px; border-radius: 6px; background: var(--panel-2); color: var(--muted); font-size: var(--fs-xs); }
 .draft-reply > svg { flex: none; width: 13px; height: 13px; }
 .draft-image img { width: 36px; height: 36px; border-radius: 4px; object-fit: cover; }
