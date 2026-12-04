@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">RallyVox</string>
+    <string name="tagline" translatable="false">Rally your voice, fight as one.</string>
+    <string name="server_hint" translatable="false">https://voice.example.com</string>
+    <string name="connect_title">Connect to a community</string>
+    <string name="connect">Connect</string>
+    <string name="invalid_url">Enter a valid http(s) address.</string>
+    <string name="recent">Recent</string>
+    <string name="recent_empty">No communities yet.</string>
+    <string name="remove">Remove</string>
+    <string name="battery_title">Keep voice alive when locked</string>
+    <string name="battery_desc">Let RallyVox ignore battery optimization so voice stays connected with the screen off or while gaming.</string>
+    <string name="battery_action">Allow</string>
+    <string name="channel_name">Voice connection</string>
+    <string name="channel_desc">Shown while you are in a voice channel.</string>
+    <string name="notif_title">RallyVox · %1$s</string>
+    <string name="notif_text">In channel: %1$s</string>
+    <string name="action_mute">Mute</string>
+    <string name="action_unmute">Unmute</string>
+    <string name="action_leave">Leave voice</string>
+    <string name="mic_denied">Microphone permission is required for voice.</string>
+</resources>

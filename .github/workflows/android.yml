@@ -1,0 +1,109 @@
+# 构建 Android App(mobile/android):全架构通用 APK,始终上传为 Workflow Artifacts;
+# 配了签名 Secrets 时出正式签名包,目标 Release 已存在时一并上传为附件;没配时出调试签名的测试包,只留在 Artifacts
+name: android
+
+on:
+  # 推 v* 标签时与 docker、desktop 并行构建;测试分支 feat/android-app 推送时自动编调试包(合入 main 后移除 branches)
+  push:
+    tags: ["v*"]
+    branches: ["feat/android-app"]
+  # 手动触发:在任意分支上编测试包给真机实测,或为已发布的版本补传 APK
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "上传到哪个 Release(如 v0.7.0);留空则只构建,产物保留在 Workflow Artifacts"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# 同一 ref 被新的构建取代时取消旧构建;标签(发版)的构建不取消
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # 缓存 Gradle,并校验 gradle-wrapper.jar 是官方发布的版本
+      - uses: gradle/actions/setup-gradle@v4
+
+      # 版本号取仓库根目录 package.json(app/build.gradle.kts 同样读它)
+      - name: 构建 APK
+        id: build
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ver=$(node -p "require('../../package.json').version")
+          out="$RUNNER_TEMP/android-dist"
+          mkdir -p "$out"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export RALLYVOX_KEYSTORE="$RUNNER_TEMP/release.jks" RALLYVOX_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" RALLYVOX_KEY_ALIAS="$ANDROID_KEY_ALIAS" RALLYVOX_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+            ./gradlew --no-daemon assembleRelease
+            rm "$RUNNER_TEMP/release.jks"
+            cp app/build/outputs/apk/release/app-release.apk "$out/RallyVox-$ver-android.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD 签名 Secrets:本次只编调试签名的测试包 RallyVox-$ver-android-debug.apk(可直接装到真机实测),不会上传到正式 Release"
+            ./gradlew --no-daemon assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "$out/RallyVox-$ver-android-debug.apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rallyvox-android-apk
+          path: ${{ runner.temp }}/android-dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+      # 测试包先传上去再跑 lint:lint 报错时真机实测不受影响,但不会上传到正式 Release
+      - name: Android Lint
+        run: ./gradlew --no-daemon lintDebug
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: rallyvox-android-lint
+          path: mobile/android/app/build/reports/lint-results-debug.html
+          retention-days: 14
+
+      # 推标签取该标签;手动触发取 release_tag 输入。只上传正式签名包;Release 还没建时只提示,不让构建失败
+      - name: 上传到 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          SIGNED: ${{ steps.build.outputs.signed }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "未指定 Release 标签,产物已保留在 Workflow Artifacts 中"
+            exit 0
+          fi
+          if [ "$SIGNED" != "true" ]; then
+            echo "::notice::本次是调试签名的测试包,不上传到正式 Release $TAG;配置签名 Secrets 后重新触发即可上传正式包"
+            exit 0
+          fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG 尚未创建,产物已保留在 Workflow Artifacts 中;建好 Release 后可手动触发本流程并填写 release_tag 补传"
+            exit 0
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/android-dist/*.apk --clobber

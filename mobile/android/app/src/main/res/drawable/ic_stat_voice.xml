@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标:单色,四根声波条(public/icon.svg 去掉底板,裁到 96..416 区间) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="320"
+    android:viewportHeight="320">
+    <group
+        android:translateX="-96"
+        android:translateY="-96">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M145,192a22,22 0,0 1,22 22v84a22,22 0,0 1,-44 0v-84a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M219,128a22,22 0,0 1,22 22v212a22,22 0,0 1,-44 0v-212a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M293,160a22,22 0,0 1,22 22v148a22,22 0,0 1,-44 0v-148a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M367,192a22,22 0,0 1,22 22v84a22,22 0,0 1,-44 0v-84a22,22 0,0 1,22 -22z" />
+    </group>
+</vector>

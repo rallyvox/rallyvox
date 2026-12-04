@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connect_title">连接社区</string>
+    <string name="connect">连接</string>
+    <string name="invalid_url">请输入有效的 http(s) 地址。</string>
+    <string name="recent">最近连接</string>
+    <string name="recent_empty">还没有连接过的社区。</string>
+    <string name="remove">删除</string>
+    <string name="battery_title">锁屏语音保活</string>
+    <string name="battery_desc">允许 RallyVox 忽略电池优化，锁屏或切去玩游戏时语音更稳。</string>
+    <string name="battery_action">去设置</string>
+    <string name="channel_name">语音连接</string>
+    <string name="channel_desc">在语音频道中时常驻显示。</string>
+    <string name="notif_title">RallyVox · %1$s</string>
+    <string name="notif_text">正在频道：%1$s</string>
+    <string name="action_mute">静音</string>
+    <string name="action_unmute">开麦</string>
+    <string name="action_leave">离开语音</string>
+    <string name="mic_denied">需要麦克风权限才能语音。</string>
+</resources>

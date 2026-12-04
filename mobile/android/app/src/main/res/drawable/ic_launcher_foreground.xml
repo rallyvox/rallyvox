@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图形取自 public/icon.svg(512 坐标)的四根声波条;自适应图标画布 108dp 中可见区约 72dp,
+     故视口取 768(=512×1.5)并平移 128,使原 512 图标区正好落在可见区 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="768"
+    android:viewportHeight="768">
+    <group
+        android:translateX="128"
+        android:translateY="128">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M145,192a22,22 0,0 1,22 22v84a22,22 0,0 1,-44 0v-84a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M219,128a22,22 0,0 1,22 22v212a22,22 0,0 1,-44 0v-212a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M293,160a22,22 0,0 1,22 22v148a22,22 0,0 1,-44 0v-148a22,22 0,0 1,22 -22z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M367,192a22,22 0,0 1,22 22v84a22,22 0,0 1,-44 0v-84a22,22 0,0 1,22 -22z" />
+    </group>
+</vector>

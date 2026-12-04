@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 与网页端 public/styles.css 的浅色变量一致 -->
+<resources>
+    <color name="bg">#F4F6F9</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="line">#1F0F172A</color>
+    <color name="text">#0F172A</color>
+    <color name="muted">#5B6472</color>
+    <color name="accent">#0284C7</color>
+    <color name="on_accent">#FFFFFF</color>
+</resources>
