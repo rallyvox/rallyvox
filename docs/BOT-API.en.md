@@ -12,8 +12,8 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 
 | Scope | Allowed Endpoints |
 | --- | --- |
-| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans` |
-| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id` |
+| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans`, `GET /api/v1/temp-links` |
+| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics` (read-only operational health; unchecked by default) |
 | `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs` (read-only security audit; unchecked by default) |
@@ -267,6 +267,24 @@ Read-only admin log of this community (the server keeps the latest 500 entries p
 ```
 
 `action` and `detail` are stored in Chinese; use `actionCode` to translate.
+
+### 3.12 Temporary guest links: `GET /api/v1/temp-links` (`members:read`), `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge` (`members:write`)
+
+Lets SeAT / AA / custom sites issue time-limited guest links: outsiders open the link, enter a nickname and join voice without an account. They **can only see and enter the single bound channel**, do not count toward the 500-member limit (at most 200 temporary guests per community at a time), and the temporary account is physically deleted when the link expires, is revoked, its channel is deleted, or the guest stays offline for more than 10 minutes.
+
+- `POST /api/v1/temp-links`: body `{ "roomId": "<channel id>", "hours": 6, "label": "Joint event", "maxUses": 0, "allowTalk": true }`. `hours` is an integer from 1 to 24 (default 6; links always expire); `maxUses` is 0–200 (0 = unlimited); `label` is up to 24 characters; `allowTalk` defaults to `true`, `false` means listen only. Each community keeps at most 20 unexpired temporary links (`409 err.tempLinkLimit`); unknown channel `404 err.roomMissing`; out-of-range values `400 err.params`. Returns `201`:
+
+```json
+{ "link": { "id": "<uuid>", "code": "x1y2z3", "roomId": "<channel id>", "label": "Joint event", "allowTalk": true, "maxUses": 0, "uses": 0, "expiresAt": 1763921600000, "by": "SeAT", "at": 1763900000000, "online": 0 },
+  "url": "https://voice.example.com/g/<prefix>#temp=x1y2z3" }
+```
+
+  `url` uses `/g/<prefix>` when the community has a custom domain prefix, otherwise the site root `/#temp=<code>`.
+- `GET /api/v1/temp-links`: `{ "links": [ …as above… ] }`, unexpired links only; `online` is the number of temporary guests online right now.
+- `DELETE /api/v1/temp-links/:id`: revokes the link; with `?purge=1` it also removes the guests who joined with it. Returns `{ "ok": true, "purged": 1 }`; unknown link `404 err.tempLinkMissing`.
+- `POST /api/v1/temp-links/purge`: clears temporary guests. An empty body removes every temporary guest in the community (add `"revokeAll": true` to also revoke all temporary links); `{ "linkId": "<link id>", "revoke": true }` removes only the guests from that link (`revoke` also revokes it). Returns `{ "ok": true, "purged": 3, "revoked": 0 }` and writes one summary audit log entry.
+
+Removed guests are disconnected from voice and the live connection right away and receive `notice.tempPurged` (automatic cleanup after expiry or revocation sends `notice.tempExpired`).
 
 ## 4. Integration Guides
 

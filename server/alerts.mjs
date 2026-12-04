@@ -109,7 +109,8 @@ export function publishAlert(g, actor, input, global, base) {
     targets = g.members.filter(member => inside.has(presence.get(member.id)?.room));
   } else reject(type === 'all' || type === 'roles' ? 403 : 400, type === 'all' || type === 'roles' ? 'err.alertPublish' : 'err.alertScope');
   if (input.external && !global) reject(403, 'err.alertExternal');
-  const ids = targets.map(member => member.id).filter(id => id !== actor.id);
+  // 临时访客是外部人员,不收作战通知
+  const ids = targets.filter(member => !member.temp).map(member => member.id).filter(id => id !== actor.id);
   if (!ids.length) reject(400, 'err.alertNobody');
   limitMember(alertAttempts, actor.id || `bot:${actor.botId}`, 60_000, 3, 'err.alertRate');
   const alert = { id: randomUUID(), title, note: text(input.note, 200), room: room.id, startAt, level: input.level === 'urgent' ? 'urgent' : 'normal',

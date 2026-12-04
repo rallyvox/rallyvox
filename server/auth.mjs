@@ -2,9 +2,9 @@
 import { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { canKickGuild, isGlobal } from '../public/model.js';
+import { canEnter, canKickGuild, canSeeRoom, isGlobal } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
@@ -72,7 +72,8 @@ export async function limit(req, key, run) {
 // 邀请码:数据库中的邀请链接(属于某个社区),或环境变量里的固定邀请码(可选,只作用于默认社区)
 export function findInvite(code) {
   if (invite && matches(code, invite)) return { code: invite, role: 'member', static: true, guildId: defaultGuildId() };
-  const item = data.invites.find(entry => entry.code === code);
+  // 临时访客链接(kind: 'temp')不能拿来注册或加入社区
+  const item = data.invites.find(entry => entry.code === code && entry.kind !== 'temp');
   if (!item || (item.expiresAt && item.expiresAt <= Date.now()) || (item.maxUses && item.uses >= item.maxUses) || !guildData(item.guildId)) return null;
   return item;
 }
@@ -85,11 +86,13 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // 同一邮箱 60 秒冷却单独记(找回时没有这个邮箱也照记,免得借冷却与否探测邮箱是否注册过)
 const bindEmailCodes = new Map();
 const resetEmailCodes = new Map();
+// 更换已绑定邮箱(键 `${账号 id}:${新邮箱}`),验证码发到新邮箱
+const changeEmailCodes = new Map();
 const mailCooldowns = registerLimiter(new Map(), 60_000);
 const bindSends = registerLimiter(new Map(), 60_000);
 setInterval(() => {
   const now = Date.now();
-  for (const codes of [emailCodes, bindEmailCodes, resetEmailCodes]) for (const [key, entry] of codes) if (entry.expiresAt <= now) codes.delete(key);
+  for (const codes of [emailCodes, bindEmailCodes, resetEmailCodes, changeEmailCodes]) for (const [key, entry] of codes) if (entry.expiresAt <= now) codes.delete(key);
 }, 600_000).unref();
 const ipOf = req => (trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress;
 // 去首尾空白、转小写后存;最长 120 字符
@@ -191,6 +194,36 @@ async function sendBindCode(req, res, input, user) {
   await mailCode(bindEmailCodes, `${user.id}:${email}`, { email, userId: user.id, name: user.username || user.name, lang: mailLang(input), kind: 'bind' });
   return reply(res, 200, { ok: true, cooldown: 60 });
 }
+// 更换已绑定邮箱:邮箱验证开启且已绑邮箱时,向新邮箱发验证码(新邮箱须格式正确、与当前不同、没被占用);冷却与限额同补绑
+function changeTarget(input, user) {
+  if (!emailVerifyRequired()) reject(400, 'err.emailVerifyOff');
+  if (!user.email) reject(409, 'err.emailNotBound');
+  const email = validEmail(input.email);
+  if (email === user.email) reject(400, 'err.emailSame');
+  if (data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
+  return email;
+}
+async function sendChangeCode(req, res, input, user) {
+  const email = changeTarget(input, user);
+  limitMember(bindSends, user.id, 60_000, 3, 'err.attempts');
+  limitMember(mailCooldowns, `change:${email}`, 60_000, 1, 'err.emailCooldown');
+  limitMember(emailSends, ipOf(req), 3_600_000, 10, 'err.attempts');
+  await mailCode(changeEmailCodes, `${user.id}:${email}`, { email, userId: user.id, name: user.username || user.name, lang: mailLang(input), kind: 'change' });
+  return reply(res, 200, { ok: true, cooldown: 60 });
+}
+// 凭当前密码(已设密码的账号必填)+ 新邮箱验证码换绑
+async function changeEmail(input, user, key) {
+  const email = changeTarget(input, user);
+  if (user.passwordHash && !(await checkPassword(String(input.password || ''), user.passwordHash))) reject(403, 'err.oldPassword');
+  const codeKey = `${user.id}:${email}`;
+  const entry = checkCode(changeEmailCodes, codeKey, input.code);
+  // 派生期间:账号改了密码或邮箱、新邮箱被别人抢先占用,或这条码已被并发的另一次请求用掉
+  const current = who(key);
+  if (!current || current.id !== user.id || current.passwordHash !== user.passwordHash || current.email !== user.email || changeEmailCodes.get(codeKey)?.hash !== entry.hash) reject(400, 'err.emailCodeInvalid');
+  if (data.users.some(item => item.email === email)) reject(409, 'err.emailTaken');
+  changeEmailCodes.delete(codeKey);
+  persistUser(user.id, { email });
+}
 // 忘记密码:不论邮箱是否注册过都记冷却、都回同样的 200;注册过才真的发信(发信失败 502)
 async function sendResetCode(req, res, input) {
   if (!emailVerifyRequired()) reject(400, 'err.emailVerifyOff');
@@ -245,7 +278,7 @@ export async function register(res, input, username, device) {
     // 旧版无密码的会长账号用恢复码接管，保留原昵称。
     const legacyOwner = isOwner && g.members.find(item => item.role === 'owner');
     if (!legacyOwner && data.users.some(item => item.name.toLowerCase() === name.toLowerCase())) reject(409, 'err.nicknameTaken');
-    if (!legacyOwner && g.members.length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+    if (!legacyOwner && g.members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
     return { entry, legacyOwner, guildId };
   }
   checkRegistration();
@@ -378,6 +411,67 @@ export async function changeAccount(actor, input, username, key) {
   closeRevokedStreams(next);
 }
 
+// ===== 临时访客链接(存在 invites 里,kind: 'temp'):限时、锁定单一频道、免注册;访客账号到期或离线即物理删除(见 core 的 cleanTemps) =====
+// 还能用的临时链接:没过期、没用尽、绑定的频道还在
+export const liveTempLink = code => data.invites.find(item => item.kind === 'temp' && item.code === code && item.expiresAt > Date.now() && (!item.maxUses || item.uses < item.maxUses) && data.rooms.some(room => room.id === item.roomId));
+// 创建临时链接(界面与 Bot 共用):hours 1–24(默认 6)、maxUses 0–200(0 不限)、label 最长 24 字、allowTalk 默认 true;每社区未过期的最多 20 条。
+// visible:界面创建时只能绑定操作者看得到且进得去的频道(看不到的按不存在处理);Bot 不限
+export function createTempLink(g, actor, input, visible) {
+  const room = g.rooms.find(item => item.id === input.roomId);
+  if (!room || (visible && !visible(room))) reject(404, 'err.roomMissing');
+  const hours = input.hours ?? 6;
+  const maxUses = input.maxUses ?? 0;
+  if (!Number.isInteger(hours) || hours < 1 || hours > 24 || !Number.isInteger(maxUses) || maxUses < 0 || maxUses > 200) reject(400, 'err.params');
+  if (input.allowTalk !== undefined && typeof input.allowTalk !== 'boolean') reject(400, 'err.params');
+  const now = Date.now();
+  if (g.invites.filter(item => item.kind === 'temp' && item.expiresAt > now).length >= 20) reject(409, 'err.tempLinkLimit');
+  const link = { id: randomUUID(), guildId: g.id, kind: 'temp', code: randomBytes(8).toString('base64url'), roomId: room.id, label: text(input.label, 24), allowTalk: input.allowTalk !== false, maxUses, uses: 0, expiresAt: now + hours * 3_600_000, by: actor.name, at: now };
+  persistGuild(g, withLog({ ...g, invites: [...g.invites, link] }, actor, 'log.tempLinkCreate', { name: room.name }, link.label, {}, logMeta(g, [room.id])));
+  return link;
+}
+// 吊销临时链接;purge 为真时一并清退经它进来的临时访客。返回清退人数。
+// visible(可选,下同):界面上非 OW / 站长只能动绑定频道看得到的链接与访客,看不到的按不存在处理;Bot 不传,全量
+export function revokeTempLink(g, actor, id, purge, visible) {
+  const link = g.invites.find(item => item.kind === 'temp' && item.id === id && (!visible || visible(g.rooms.find(room => room.id === item.roomId))));
+  if (!link) reject(404, 'err.tempLinkMissing');
+  const count = purge ? purgeTemps(g.members.filter(item => item.temp?.linkId === link.id).map(item => item.id), 'notice.tempPurged') : 0;
+  const fresh = guildData(g.id);
+  persistGuild(fresh, withLog({ ...fresh, invites: fresh.invites.filter(item => item.id !== link.id) }, actor, 'log.tempLinkRevoke', { name: link.label || link.code }, '', {}, logMeta(fresh, [link.roomId])));
+  return count;
+}
+// 一键清场:{ linkId } 只清退经某条链接进来的(revoke 顺带吊销它);不带 linkId 清退本社区全部临时访客(revokeAll 顺带吊销全部临时链接)。只记 1 条汇总日志
+export function purgeGuildTemps(g, actor, input, visible) {
+  const seen = roomId => !visible || visible(g.rooms.find(room => room.id === roomId));
+  const link = input.linkId === undefined ? null : g.invites.find(item => item.kind === 'temp' && item.id === input.linkId && seen(item.roomId));
+  if (input.linkId !== undefined && !link) reject(404, 'err.tempLinkMissing');
+  const revoke = link ? input.revoke === true : input.revokeAll === true;
+  const revoked = new Set(revoke ? g.invites.filter(item => item.kind === 'temp' && (!link || item === link) && seen(item.roomId)).map(item => item.id) : []);
+  const purged = purgeTemps(g.members.filter(item => item.temp && (!link || item.temp.linkId === link.id) && seen(item.temp.roomId)).map(item => item.id), 'notice.tempPurged');
+  const fresh = guildData(g.id);
+  persistGuild(fresh, withLog({ ...fresh, invites: fresh.invites.filter(item => !revoked.has(item.id)) }, actor, 'log.tempPurge', null, '', { count: purged }, link && logMeta(fresh, [link.roomId])));
+  return { purged, revoked: revoked.size };
+}
+// 界面上管理临时链接的可见范围:OW 与站长不限,其余(MA / VP)只限绑定频道看得到的
+const tempScope = (actor, user, g) => (actor.role === 'owner' || user.superAdmin ? undefined : room => canSeeRoom(actor, room, guildView(g), g.rooms));
+// 凭临时链接免注册加入:昵称 1–24 字,重名自动加 #2… 后缀;按昵称 + 设备查本社区黑名单;每社区同时最多 200 名临时访客(不占 500 人永久名额)
+async function tempJoin(res, input, device) {
+  const link = liveTempLink(text(input.code, 64));
+  if (!link) reject(403, 'err.tempExpired');
+  const g = guildData(link.guildId);
+  const base = text(input.name, 24);
+  if (!base) reject(400, 'err.tempName');
+  if (banned(g, base, device)) reject(403, 'err.banned', termParams(g.settings));
+  if (g.members.filter(item => item.temp).length >= 200) reject(409, 'err.tempLimit');
+  let name = base;
+  for (let n = 2; data.users.some(item => item.name.toLowerCase() === name.toLowerCase()); n++) name = `${base}#${n}`;
+  const temp = { guildId: g.id, linkId: link.id, roomId: link.roomId, expiresAt: link.expiresAt, allowTalk: link.allowTalk };
+  const account = startSession(res, { id: randomUUID(), name, createdAt: Date.now(), sessions: [], temp, lastGuildId: g.id }, true, device, true, link.expiresAt);
+  persist({ ...data, users: [...data.users, account], memberships: [...data.memberships, { ...newMembership(g.id, account.id, 'guest'), temp }],
+    invites: data.invites.map(item => (item.id === link.id ? { ...item, uses: item.uses + 1 } : item)) });
+  notify();
+  reply(res, 201, snapshot(account.id, guildData(g.id)));
+}
+
 // 无需登录的接口:注册、登录、会长恢复、注册邮箱验证码(都经 limit() 防爆破)
 export const open = {
   '/api/register': ({ req, res, input, device }) => {
@@ -390,6 +484,8 @@ export const open = {
   },
   '/api/recover': ({ req, res, input, device }) => limit(req, null, () => recover(res, input, device)),
   '/api/auth/email-code': ({ req, res, input }) => limit(req, null, () => sendEmailCode(req, res, input)),
+  // 临时访客免注册加入(凭 #temp=<码>)
+  '/api/temp-join': ({ req, res, input, device }) => limit(req, null, () => tempJoin(res, input, device)),
   // 忘记密码:邮箱验证码找回(只在邮箱验证开启时可用;站长的 /api/recover 不受影响)
   '/api/auth/reset-code': ({ req, res, input }) => limit(req, null, () => sendResetCode(req, res, input)),
   '/api/auth/reset-password': ({ req, res, input, device }) => limit(req, null, () => resetPassword(res, input, device)),
@@ -424,11 +520,14 @@ export const routes = {
   },
   // 改密补绑邮箱:获取绑定验证码
   '/api/account/email-code': ({ req, res, input, user }) => sendBindCode(req, res, input, user),
+  // 更换已绑定邮箱:获取新邮箱的验证码、凭当前密码与验证码换绑
+  '/api/account/change-email-code': ({ req, res, input, user }) => sendChangeCode(req, res, input, user),
+  '/api/account/change-email': ({ req, input, user, key }) => limit(req, user.username || user.id, () => changeEmail(input, user, key)),
   '/api/invites': ({ res, input, actor, g }) => {
     // 邀请链接(属于本社区):MA 及以上可创建,可设有效天数、次数和默认身份
     if (!isGlobal(actor.role)) reject(403, 'err.createInvite');
     if (input.revoke) {
-      const entry = g.invites.find(item => item.code === input.revoke);
+      const entry = g.invites.find(item => item.code === input.revoke && item.kind !== 'temp');
       if (entry) persistGuild(g, withLog({ ...g, invites: g.invites.filter(item => item.code !== entry.code) }, actor, 'log.revokeInvite', null, entry.code));
       return;
     }
@@ -440,6 +539,25 @@ export const routes = {
     persistGuild(g, withLog({ ...g, invites: [...g.invites, entry] }, actor, 'log.createInvite', null, entry.code));
     notify();
     return reply(res, 201, { code: entry.code });
+  },
+  // 临时访客链接:MA 及以上或站长可创建 / 吊销;{ revoke: 链接 id, purge? } 吊销,否则按 roomId / hours / label / maxUses / allowTalk 创建
+  '/api/temp-links': ({ res, input, actor, user, g }) => {
+    if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.tempPermission');
+    const guild = guildView(g);
+    if (input.revoke !== undefined) {
+      const purged = revokeTempLink(g, actor, input.revoke, input.purge === true, tempScope(actor, user, g));
+      notify();
+      return reply(res, 200, { ok: true, purged });
+    }
+    const link = createTempLink(g, actor, input, room => canSeeRoom(actor, room, guild, g.rooms) && canEnter(actor, room, guild, g.rooms));
+    notify();
+    return reply(res, 201, { link });
+  },
+  '/api/temp-links/purge': ({ res, input, actor, user, g }) => {
+    if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.tempPermission');
+    const result = purgeGuildTemps(g, actor, input, tempScope(actor, user, g));
+    notify();
+    return reply(res, 200, { ok: true, ...result });
   },
   '/api/ban': ({ input, actor, g }) => {
     // 拉黑只作用于本社区:移出本社区并禁止再加入,全局账号保留
@@ -470,7 +588,7 @@ export const routes = {
     const allowed = (operator, subject) => Boolean(operator && subject && subject.id !== operator.id && !subject.identities?.length
       && (operator.superAdmin || (operator.role === 'owner' && !subject.superAdmin && guildIdsOf(subject.id).length === 1)));
     const subject = g.members.find(item => item.id === input.member);
-    if (!subject || subject.id === actor.id || subject.identities?.length || (actor.role !== 'owner' && !user.superAdmin)) reject(403, 'err.resetPassword');
+    if (!subject || subject.temp || subject.id === actor.id || subject.identities?.length || (actor.role !== 'owner' && !user.superAdmin)) reject(403, 'err.resetPassword');
     if (!allowed({ ...actor, superAdmin: user.superAdmin }, subject)) reject(403, 'err.resetPasswordCross');
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
     const password = Array.from({ length: 12 }, () => alphabet[randomInt(alphabet.length)]).join('');

@@ -12,8 +12,8 @@
 
 | scope | 允许 |
 | --- | --- |
-| `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans` |
-| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id` |
+| `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans`、`GET /api/v1/temp-links` |
+| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics`(只读运维诊断;创建令牌时默认不勾选) |
 | `audit:read` | `GET /api/v1/alts`、`GET /api/v1/logs`(安全审计只读;创建令牌时默认不勾选) |
@@ -244,6 +244,24 @@ Content-Type: application/json
 ```json
 { "logs": [{ "id": "<uuid>", "at": 1763900000000, "actor": "<成员 id,外部接口为 null>", "actorName": "SeAT", "actionCode": "log.ban", "action": "永久拉黑", "targetName": "007间谍", "detail": "间谍" }] }
 ```
+
+### 3.12 临时访客链接:`GET /api/v1/temp-links`(`members:read`)、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`(`members:write`)
+
+供 SeAT / AA / 自研站生成限时访客链接:外部人员打开链接免注册、填个昵称即进语音,**只看得到、只进得去绑定的这 1 个频道**,不占社区 500 人成员名额(每社区同时最多 200 名临时访客);链接到期、被吊销、绑定频道被删,或访客离线超过 10 分钟,临时账号即被物理删除。
+
+- `POST /api/v1/temp-links`:请求体 `{ "roomId": "<频道 id>", "hours": 6, "label": "联合活动", "maxUses": 0, "allowTalk": true }`。`hours` 为 1–24 的整数(默认 6,不能永不过期);`maxUses` 为 0–200(0 表示不限);`label` 最长 24 字;`allowTalk` 默认 `true`,`false` 为仅收听。每社区未过期的临时链接最多 20 条(超出 `409 err.tempLinkLimit`),频道不存在 `404 err.roomMissing`,参数越界 `400 err.params`。回 `201`:
+
+```json
+{ "link": { "id": "<uuid>", "code": "x1y2z3", "roomId": "<频道 id>", "label": "联合活动", "allowTalk": true, "maxUses": 0, "uses": 0, "expiresAt": 1763921600000, "by": "SeAT", "at": 1763900000000, "online": 0 },
+  "url": "https://voice.example.com/g/<前缀>#temp=x1y2z3" }
+```
+
+  `url` 在社区设了专属域名前缀时走 `/g/<前缀>`,否则为站点根地址 `/#temp=<码>`。
+- `GET /api/v1/temp-links`:`{ "links": [ …同上… ] }`,只列未过期的,`online` 为此刻在线的临时访客数。
+- `DELETE /api/v1/temp-links/:id`:吊销链接;带 `?purge=1` 时同时清退经它进来的临时访客。回 `{ "ok": true, "purged": 1 }`,链接不存在 `404 err.tempLinkMissing`。
+- `POST /api/v1/temp-links/purge`:一键清场。请求体可空(清退本社区全部临时访客,带 `"revokeAll": true` 顺带吊销全部临时链接),或 `{ "linkId": "<链接 id>", "revoke": true }` 只清退某条链接进来的访客(`revoke` 顺带吊销它)。回 `{ "ok": true, "purged": 3, "revoked": 0 }`,并记 1 条汇总管理日志。
+
+被清退的访客立即断开语音与实时连接,收到 `notice.tempPurged`(到期 / 吊销后的自动清理为 `notice.tempExpired`)。
 
 ## 4. 接入步骤
 

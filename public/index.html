@@ -266,6 +266,13 @@
                 <label><span class="truncate" data-i18n="ui.guildTimeZone" data-i18n-title="ui.guildTimeZone"></span><select name="timeZone"></select></label>
               </div>
               <small class="admin-hint" data-i18n="ui.guildLangHint"></small>
+              <!-- 挂机自动移动(独立开关,默认关):超时没开口的人移入挂机频道;关掉时保留已选的频道与超时 -->
+              <label class="inline"><input type="checkbox" name="afkEnabled"><span data-i18n="ui.afkEnabled"></span></label>
+              <div class="hub-pair">
+                <label><span class="truncate" data-i18n="ui.afkRoom" data-i18n-title="ui.afkRoom"></span><select name="afkRoomId"></select></label>
+                <label><span class="truncate" data-i18n="ui.afkMinutes" data-i18n-title="ui.afkMinutes"></span><select name="afkMinutes"></select></label>
+              </div>
+              <small class="admin-hint" data-i18n="ui.afkHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
             <!-- 危险操作:与「保存」分开放;非频道所有者可退出,频道所有者或站长可解散 -->
@@ -302,6 +309,21 @@
                 <button class="button primary" type="submit" data-i18n="ui.generate"></button>
               </form>
               <div id="invite-list" class="ban-list"></div>
+            </div>
+            <!-- 临时访客链接:限时、锁定单一频道、免注册;一键清退全部临时访客 -->
+            <div class="hub-section" id="temp-section">
+              <h3 data-i18n="ui.tempLinks"></h3>
+              <form id="temp-link-form" class="invite-form temp-link-form">
+                <label><span class="truncate" data-i18n="ui.tempRoom"></span><select name="roomId" required></select></label>
+                <label><span class="truncate" data-i18n="ui.tempLabel"></span><input name="label" maxlength="24" data-i18n-placeholder="ui.tempLabelHint"></label>
+                <label><span class="truncate" data-i18n="ui.expiry"></span><select name="hours"></select></label>
+                <label><span class="truncate" data-i18n="ui.uses"></span><select name="maxUses"></select></label>
+                <label class="inline"><input type="checkbox" name="allowTalk" checked><span data-i18n="ui.tempAllowTalk"></span></label>
+                <button class="button primary" type="submit" data-i18n="ui.generate"></button>
+              </form>
+              <div id="temp-link-list" class="ban-list"></div>
+              <button class="button danger block" type="button" id="temp-purge-all"></button>
+              <small class="admin-hint" data-i18n="ui.tempHint"></small>
             </div>
           </section>
           <section class="hub-pane" data-pane="games" hidden>
@@ -503,6 +525,13 @@
               <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
+            <form id="email-change-form" class="hub-form hub-section" hidden>
+              <h3 data-i18n="ui.changeEmail"></h3>
+              <label><span data-i18n="ui.newEmail"></span><span class="eg-join"><input name="email" type="email" required maxlength="120" autocomplete="email"><button class="button" type="button" id="change-code-send" data-i18n="ui.emailCodeSend"></button></span></label>
+              <label><span data-i18n="ui.emailCode"></span><input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="ui.emailCodeHint"></label>
+              <label id="change-password-field"><span data-i18n="ui.currentPassword"></span><input name="password" type="password" maxlength="128" autocomplete="current-password"></label>
+              <button class="button primary" type="submit" data-i18n="ui.changeEmail"></button>
+            </form>
             <!-- 已绑定的游戏账号按游戏插件分组(目前只有 EVE Online) -->
             <section id="account-eve" class="eve-section hub-section" hidden>
               <h3 data-i18n="ui.eveCharacters"></h3>
@@ -689,6 +718,12 @@
         <label><span data-i18n="ui.newPassword"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
         <button class="button primary block" type="submit" data-i18n="ui.resetLogin"></button>
         <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.backToLogin"></button>
+      </form>
+      <form id="temp-form" class="auth-form" data-auth-panel="temp" hidden>
+        <p class="temp-target" id="temp-target"></p>
+        <label><span data-i18n="ui.nickname"></span><input name="name" required maxlength="24" autocomplete="nickname" data-i18n-placeholder="ui.tempNameHint"></label>
+        <button class="button primary block" type="submit" data-i18n="ui.tempJoin"></button>
+        <small class="admin-hint" data-i18n="ui.tempNote"></small>
       </form>
       <div class="auth-hub" id="auth-hub" hidden></div>
       <footer><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>

@@ -1,4 +1,4 @@
-//! RallyVox 集声 · 音频转发服务(SFU)
+//! RallyVox · 音频转发服务(SFU)
 //! 只转发 Opus 音频,不解码、不混音。由 Node 控制面以子进程启动,经 stdin/stdout 交换 JSON 行:
 //!   Node→SFU:{op:"offer",req,peer,sdp} / {op:"route",peer,slots:[speaker|null…]} / {op:"drop",peer}
 //!   SFU→Node:{op:"answer",req,sdp} / {op:"error",req,message} / {op:"state",peer,connected} / {op:"stats",…}

@@ -3,7 +3,7 @@ name = "rallyvox-sfu"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "RallyVox 集声:只转发音频的轻量 SFU,由 Node 控制面经 stdin/stdout 驱动"
+description = "RallyVox:只转发音频的轻量 SFU,由 Node 控制面经 stdin/stdout 驱动"
 
 [dependencies]
 str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }

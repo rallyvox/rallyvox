@@ -7,7 +7,7 @@ import { t, termFor } from '../public/i18n.js';
 import { canAssignGroup, canManageGroups, canSeeRoom, canUseNameColor, maxGroups, dmPolicies, localizedInitialRooms, nameColors, visibilityRoles } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
-import { backupStatus, banned, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 
@@ -89,6 +89,8 @@ export const routes = {
     if (!current) reject(409, 'err.joinVoice');
     const room = g.rooms.find(item => item.id === current.room);
     if (input.target !== null) {
+      // 仅收听的临时访客链接:一律不能开麦
+      if (actor.temp && !actor.temp.allowTalk) reject(403, 'err.tempListenOnly');
       // 游客只能在接待频道的本频道讲话;其他频道、喊话都不行
       if (!guestCanTalk(actor, input.target === 'current' && room ? roomView(room) : null)) reject(403, 'err.guestListen');
       // 分层喊话(branch:<顶级频道>):CA 向自己管辖的频道喊话时,在该频道被禁言也不行
@@ -108,6 +110,7 @@ export const routes = {
     const hold = input.target === null && input.hold === true && current.talking === 'current' && canSpeakIn(actor, roomView(room));
     clearTalk(current);
     current.talking = input.target;
+    current.lastActiveAt = Date.now();
     if (hold) Object.assign(current, { slotHoldUntil: Date.now() + slotHoldMs, slotHoldRoom: current.room });
   },
   // 优先发言开关:只有所在频道的管理者能开;换频道、离开语音、失去管理权时自动关(见 core 的 enforceTalking)
@@ -116,6 +119,7 @@ export const routes = {
     const enabled = input.enabled === true;
     if (enabled && !canPriority(actor, g.rooms.find(item => item.id === current.room))) reject(403, 'err.priorityDenied');
     current.priority = enabled;
+    if (enabled) current.lastActiveAt = Date.now();
   },
   // 个人旁听:人在一个语音频道,另外多听自己管理的频道(最多 2 个,只在转发模式下);是在线位置上的临时状态,
   // 换频道、离开语音、掉线时清零,失去权限时自动收回(见 core 的 enforceTalking)。关闭时不带 room 或 room 为 '*' 即全部停止
@@ -139,7 +143,7 @@ export const routes = {
     const active = subject && presence.get(subject.id)?.guildId === g.id ? presence.get(subject.id) : undefined;
     const subjectRoom = g.rooms.find(item => item.id === active?.room);
     const scopeRoom = g.rooms.find(item => item.id === subject?.scope);
-    if (!subject || !canChangeRole(actor, subject, subjectRoom, scopeRoom) || !assignable(actor.role, subject.role).includes(input.role)) reject(403, 'err.assignRole');
+    if (!subject || subject.temp || !canChangeRole(actor, subject, subjectRoom, scopeRoom) || !assignable(actor.role, subject.role).includes(input.role)) reject(403, 'err.assignRole');
     let scope;
     if (roles[input.role].scoped) {
       const room = g.rooms.find(item => item.id === input.scope);
@@ -154,7 +158,7 @@ export const routes = {
       return room ? { code: 'log.scopedRole', params: { role: name, room: room.name } } : name;
     };
     const detail = [{ code: 'log.roleChange', params: { from: roleName(subject.role, subject.scope), to: roleName(input.role, scope) } }];
-    persistGuild(g, withLog({ ...g, members: g.members.map(item => item.id === subject.id ? { ...item, role: input.role, scope } : item) }, actor, 'log.role', subject, detail));
+    persistGuild(g, withLog({ ...g, members: g.members.map(item => item.id === subject.id ? { ...item, role: input.role, scope } : item) }, actor, 'log.role', subject, detail, {}, logMeta(g, [subject.scope, scope])));
     if (active) active.talking = null;
     evictUnwelcome(g, [subject.id]);
   },
@@ -173,22 +177,23 @@ export const routes = {
       if (!group || (!user.superAdmin && !canAssignGroup(actor, id, g.rooms))) reject(404, 'err.groupMissing');
       return group;
     };
-    const save = (groups, code, name, rest = {}) => persistGuild(g, withLog({ ...g, ...rest, settings: { ...g.settings, groups } }, actor, code, { name }));
+    const save = (groups, code, name, rest = {}, groupIds = []) => persistGuild(g, withLog({ ...g, ...rest, settings: { ...g.settings, groups } }, actor, code, { name }, '', {}, logMeta(g, [], groupIds)));
     if (input.delete !== undefined) {
       const group = target(input.delete);
       if (g.rooms.some(room => room.allowedGroups?.includes(group.id))) reject(409, 'err.groupInUse');
       // 成员身上的这个组一并清掉
       const members = g.members.map(item => (item.groups?.includes(group.id) ? { ...item, groups: item.groups.filter(id => id !== group.id) } : item));
-      return save(list.filter(item => item !== group), 'log.groupDelete', group.name, { members });
+      return save(list.filter(item => item !== group), 'log.groupDelete', group.name, { members }, [group.id]);
     }
     if (input.rename !== undefined) {
       const group = target(input.rename);
       const name = named(input.name);
-      return save(list.map(item => (item === group ? { ...item, name } : item)), 'log.groupRename', `${group.name} → ${name}`);
+      return save(list.map(item => (item === group ? { ...item, name } : item)), 'log.groupRename', `${group.name} → ${name}`, {}, [group.id]);
     }
     const name = named(input.name);
     if (list.length >= maxGroups) reject(409, 'err.groupLimit', { max: maxGroups });
-    save([...list, { id: randomUUID(), name }], 'log.groupCreate', name);
+    const id = randomUUID();
+    save([...list, { id, name }], 'log.groupCreate', name, {}, [id]);
   },
   // 给成员设权限组(整组替换):OW / 站长任意;VP 普通组与自己持有的密室组;MA 只能动普通组(见 model.js 的 canAssignGroup)。
   // 操作者动不了的组原样保留(界面上看不到的密室组不会被顺手清掉);想加上动不了的组返 403。撤销后已无权留下的当场移回接待频道
@@ -196,6 +201,7 @@ export const routes = {
     if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.groupDenied');
     const subject = g.members.find(item => item.id === input.member);
     if (!subject) reject(404, 'err.memberMissing');
+    if (subject.temp) reject(403, 'err.groupDenied');
     if (!Array.isArray(input.groups) || input.groups.length > maxGroups) reject(400, 'err.params');
     const wanted = [...new Set(input.groups)];
     if (wanted.some(id => !(g.settings.groups || []).some(group => group.id === id))) reject(400, 'err.params');
@@ -207,7 +213,7 @@ export const routes = {
     const removed = before.filter(id => !groups.includes(id));
     if (!added.length && !removed.length) return;
     const details = [...(added.length ? [{ code: 'log.groupsAdded', params: { value: groupNames(g, added) } }] : []), ...(removed.length ? [{ code: 'log.groupsRemoved', params: { value: groupNames(g, removed) } }] : [])];
-    persistGuild(g, withLog({ ...g, members: g.members.map(item => (item.id === subject.id ? { ...item, groups } : item)) }, actor, 'log.memberGroups', subject, details));
+    persistGuild(g, withLog({ ...g, members: g.members.map(item => (item.id === subject.id ? { ...item, groups } : item)) }, actor, 'log.memberGroups', subject, details, {}, logMeta(g, [], [...added, ...removed])));
     const active = presence.get(subject.id);
     if (removed.length && active?.guildId === g.id) clearTalk(active);
     evictUnwelcome(g, [subject.id]);
@@ -232,10 +238,14 @@ export const routes = {
         if (!demoted && !cleared) return item;
         return { ...item, ...(demoted ? { role: 'member', scope: undefined } : {}), ...(cleared ? { mutedIn: item.mutedIn.filter(id => !deleted.has(id)) } : {}) };
       });
-      persistGuild(g, withLog({ ...g, rooms, messages, members }, actor, 'log.deleteRoom', { name: room.name }), next => {
+      // 绑定被删频道的临时访客链接连带吊销
+      const invites = g.invites.filter(item => !(item.kind === 'temp' && deleted.has(item.roomId)));
+      persistGuild(g, withLog({ ...g, rooms, messages, members, invites }, actor, 'log.deleteRoom', { name: room.name }, '', {}, logMeta(g, [...deleted])), next => {
         store.dropRoomMessages(deleted);
         store.dropUnusedFiles(next, deletedRooms.map(item => item.image));
       });
+      // 锁在被删频道里的临时访客立刻清退(不挪去接待频道)
+      purgeTemps(g.members.filter(item => item.temp && deleted.has(item.temp.roomId)).map(item => item.id), 'notice.tempPurged');
       for (const id of deleted) {
         clearTimeout(queues.get(id)?.timer);
         queues.delete(id);
@@ -269,7 +279,7 @@ export const routes = {
     const room = { id: randomUUID(), num: Math.max(1000, ...g.rooms.map(item => item.num || 0)) + 1, name, description, parent: parent?.id, mode: 'free', minRole, ...(allowedGroups.length && { allowedGroups }), ...(input.hidden && { hidden: true }) };
     if (room.hidden && !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.manageRoom');
     const details = [...(allowedGroups.length ? [{ code: 'log.roomGroups', params: { value: groupNames(g, allowedGroups) } }] : []), ...(room.hidden ? [{ code: 'log.roomHiddenOn' }] : [])];
-    persistGuild(g, withLog({ ...g, rooms: [...g.rooms, room] }, actor, 'log.createRoom', { name }, details.length ? details : ''));
+    persistGuild(g, withLog({ ...g, rooms: [...g.rooms, room] }, actor, 'log.createRoom', { name }, details.length ? details : '', {}, logMeta({ ...g, rooms: [...g.rooms, room] }, [room.id], allowedGroups)));
   },
   '/api/guild': ({ input, actor, user, g }) => {
     // 公会资料:MA 及以上可编辑
@@ -317,6 +327,24 @@ export const routes = {
       changes.push({ code: `log.${key}`, params: { value: { code: input[key] ? roles[input[key]].name : 'log.allRoles' } } });
       settings[key] = input[key];
     }
+    // 挂机自动移动:独立开关 afkEnabled;超时 5–240 分钟;挂机频道须是本社区未隐藏的频道(空串清除)。开着时须选好挂机频道
+    if (input.afkEnabled !== undefined) {
+      if (typeof input.afkEnabled !== 'boolean') reject(400, 'err.params');
+      if (input.afkEnabled !== Boolean(g.settings.afkEnabled)) changes.push({ code: input.afkEnabled ? 'log.afkOn' : 'log.afkOff' });
+      settings.afkEnabled = input.afkEnabled;
+    }
+    if (input.afkMinutes !== undefined) {
+      if (!Number.isInteger(input.afkMinutes) || input.afkMinutes < 5 || input.afkMinutes > 240) reject(400, 'err.afkMinutes');
+      if (input.afkMinutes !== (g.settings.afkMinutes || 30)) changes.push({ code: 'log.afkMinutes', params: { value: input.afkMinutes } });
+      settings.afkMinutes = input.afkMinutes;
+    }
+    if (input.afkRoomId !== undefined) {
+      const room = input.afkRoomId === '' ? null : g.rooms.find(item => item.id === input.afkRoomId && !item.hidden && !g.rooms.find(parent => parent.id === item.parent)?.hidden);
+      if (input.afkRoomId !== '' && !room) reject(400, 'err.afkRoom');
+      if (input.afkRoomId !== (g.settings.afkRoomId || '') && room) changes.push({ code: 'log.afkRoom', params: { value: room.name } });
+      settings.afkRoomId = input.afkRoomId;
+    }
+    if (settings.afkEnabled && !afkConfig({ ...g, settings }).afkEnabled) reject(400, 'err.afkRoom');
     if (input.lang !== undefined) {
       if (!['zh-CN', 'en'].includes(input.lang)) reject(400, 'err.params');
       if (input.lang !== guildLang(g)) changes.push({ code: 'log.changeLang', params: { value: input.lang === 'en' ? 'English' : '简体中文' } });
@@ -425,7 +453,9 @@ export const routes = {
     if (next.name !== room.name) changes.push({ code: 'log.channelName', params: { value: next.name } });
     if ((next.description || '') !== (room.description || '')) changes.push({ code: 'log.description', params: { value: next.description } });
     const rooms = g.rooms.map(item => item.id === room.id ? next : item);
-    persistGuild(g, changes.length ? withLog({ ...g, rooms }, actor, 'log.editRoom', { name: next.name }, changes) : { ...g, rooms });
+    // 日志按改前改后都算:改名前是隐藏频道的,频道日后被删也只给 OW 看
+    const meta = logMeta({ ...g, rooms }, [room.id, ...(next.listenFrom || []), ...(room.listenFrom || [])], [...(next.allowedGroups || []), ...(room.allowedGroups || [])]);
+    persistGuild(g, changes.length ? withLog({ ...g, rooms }, actor, 'log.editRoom', { name: next.name }, changes, {}, { ...meta, ...(room.hidden && { secret: true }) }) : { ...g, rooms });
     // 改了进入权限或隐藏:本频道与其二级频道里已无权留下的人移回接待频道
     const affected = new Set([room.id, ...(next.hidden || room.hidden ? g.rooms.filter(item => item.parent === room.id).map(item => item.id) : [])]);
     if (next.minRole !== room.minRole || groupsChanged || Boolean(next.hidden) !== Boolean(room.hidden)) evictUnwelcome(g, [...presence].filter(([, spot]) => affected.has(spot.room)).map(([id]) => id));
@@ -497,7 +527,7 @@ export const routes = {
         ...subject,
         mutedIn: muted ? [...new Set([...(subject.mutedIn || []), actor.scope])] : (subject.mutedIn || []).filter(id => id !== actor.scope),
       };
-      persistGuild(g, withLog({ ...g, members: g.members.map(item => item.id === subject.id ? next : item) }, actor, muted ? 'log.mute' : 'log.unmute', subject, channel));
+      persistGuild(g, withLog({ ...g, members: g.members.map(item => item.id === subject.id ? next : item) }, actor, muted ? 'log.mute' : 'log.unmute', subject, channel, {}, logMeta(g, [global ? '' : actor.scope])));
       if (active) active.talking = null;
       const code = muted ? (global ? 'notice.muted' : 'notice.mutedRoom') : 'notice.unmuted';
       tell(subject.id, 'notice', notice(code, { name: actor.name, ...(muted && !global && { room: channel }) }));
@@ -513,13 +543,13 @@ export const routes = {
         if (!manages(actor, room)) reject(403, 'err.roomCooldown', { room: room.name, minutes: Math.ceil((ban.until - Date.now()) / 60_000) });
         roomBans.delete(subject.id);
       }
-      persistGuild(g, withLog(g, actor, 'log.move', subject, `${subjectRoom.name} → ${room.name}`));
+      persistGuild(g, withLog(g, actor, 'log.move', subject, `${subjectRoom.name} → ${room.name}`, {}, logMeta(g, [subjectRoom.id, room.id])));
       leaveRoom(subject.id, true);
       placeIn(subject.id, room);
       tell(subject.id, 'notice', notice('notice.moved', { name: actor.name, room: room.name }));
     } else if (input.action === 'kick-room') {
       if (!active) reject(409, 'err.notInVoice');
-      persistGuild(g, withLog(g, actor, 'log.kickRoom', subject, subjectRoom.name));
+      persistGuild(g, withLog(g, actor, 'log.kickRoom', subject, subjectRoom.name, {}, logMeta(g, [subjectRoom.id])));
       roomBans.set(subject.id, { room: active.room, until: Date.now() + roomBanMs });
       leaveRoom(subject.id);
       tell(subject.id, 'notice', notice('notice.kickedRoom', { name: actor.name }));
@@ -600,7 +630,7 @@ export const routes = {
     if (!memberIn(g.id, user.id)) {
       // 按账号、昵称、当前设备与该账号用过的全部设备查本社区黑名单:同一账号改名换设备也进不来
       if (banned(g, user.name, device, user.id, user.devices, user.identities)) reject(403, 'err.banned', termParams(g.settings));
-      if (g.members.length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+      if (g.members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
       persist({ ...data, memberships: [...data.memberships, newMembership(g.id, user.id, entry ? entry.role || 'member' : 'guest')], invites: useInvite(data.invites, entry) });
     }
     persistUser(user.id, { lastGuildId: g.id });
@@ -659,7 +689,8 @@ export const routes = {
     if (!target) reject(404, 'err.guildMissing');
     if (!user.superAdmin && memberIn(target.id, user.id)?.role !== 'owner') reject(403, 'err.transferOwner');
     const subject = target.members.find(item => item.id === input.member);
-    if (!subject) reject(400, 'err.transferTarget');
+    // 临时访客到期即被删除,不能接手社区
+    if (!subject || subject.temp) reject(400, 'err.transferTarget');
     if (subject.role === 'owner') reject(400, 'err.alreadyOwner');
     const previous = target.members.filter(item => item.role === 'owner');
     const members = target.members.map(item => item.id === subject.id ? { ...item, role: 'owner', scope: undefined } : item.role === 'owner' ? { ...item, role: 'vp', scope: undefined } : item);
@@ -802,6 +833,29 @@ export const routes = {
   },
 };
 
+// ===== 挂机自动移动:定时扫描语音里的人,超时没开口的移入社区设的挂机频道 =====
+// 不移:正在说话的、已在挂机频道的、当前频道麦序首位、临时访客(锁定在绑定频道)、进不去挂机频道的
+// AFK_TICK_MS(扫描间隔)与 AFK_MINUTE_MS(一分钟按多少毫秒算)仅测试用
+const afkMinuteMs = Number(process.env.AFK_MINUTE_MS) || 60_000;
+function moveAfk() {
+  const now = Date.now();
+  let moved = false;
+  for (const [id, spot] of presence) {
+    const g = guildData(spot.guildId);
+    const { afkEnabled, afkRoomId, afkMinutes } = guildView(g);
+    const afk = afkEnabled && g.rooms.find(room => room.id === afkRoomId);
+    if (!afk || spot.room === afk.id || spot.talking || queues.get(spot.room)?.list[0] === id || now - spot.lastActiveAt < afkMinutes * afkMinuteMs) continue;
+    const member = g.members.find(item => item.id === id);
+    if (member.temp || !canEnter(member, afk, guildView(g), g.rooms)) continue;
+    leaveRoom(id, true);
+    placeIn(id, afk);
+    tell(id, 'notice', notice('notice.movedAfk', { room: afk.name }));
+    moved = true;
+  }
+  if (moved) notify();
+}
+setInterval(guarded('挂机自动移动', moveAfk), Number(process.env.AFK_TICK_MS) || 30_000).unref();
+
 // 站长面板的全服概览:统计、全服策略(含环境变量是否强制开启)、发信与中继配置(不含密码与密钥)、转发服务与备份状态、最近运行错误(已抹掉路径)、全部社区(含站长没加入的)
 function adminOverview(user) {
   const voice = new Map();
@@ -839,7 +893,7 @@ export const early = {
     if (!member.superAdmin) reject(403, 'err.superAdminOnly');
     const g = guildData(text(searchParams.get('guild') || '', 64));
     if (!g) reject(404, 'err.guildMissing');
-    const members = g.members.map(item => ({ id: item.id, name: item.name, username: item.username, role: item.role }))
+    const members = g.members.filter(item => !item.temp).map(item => ({ id: item.id, name: item.name, username: item.username, role: item.role }))
       .sort((a, b) => rank(a.role) - rank(b.role) || a.name.localeCompare(b.name));
     return reply(res, 200, { guildId: g.id, guildName: guildView(g).name, ownerId: g.settings.ownerId || null, members });
   },

@@ -157,6 +157,8 @@ function roleTag(role, short = false) {
 const roleMark = role => (role === 'owner' ? '<svg aria-hidden="true"><use href="#i-crown"/></svg>' : '<span class="diamond"></span>');
 // 成员行显示身份小图标，悬停显示完整身份。
 const roleIcon = member => `<span class="role-icon" style="--badge:${roles[member.role].color}" title="${esc(roleTitle(member))}" aria-label="${esc(roleTitle(member))}">${roleMark(member.role)}</span>`;
+// 临时访客:频道树与成员列表里的短标签,悬停给到期时间
+const tempTag = member => (member.temp ? `<span class="mode-tag" title="${esc(tr('app.temp.tagTip', { time: new Intl.DateTimeFormat(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(member.temp.expiresAt) }))}">${tr('app.temp.tag')}</span>` : '');
 const mutedMark = (member, room) => ((room ? isMutedIn(member, room) : member.muted || member.mutedIn?.length) ? `<span class="muted-mark" title="${tr('app.member.muted')}" aria-label="${tr('app.member.muted')}">${icon('chat-off')}</span>` : '');
 // 说话状态类名:本频道说话为 speaking;优先发言(开着优先发言的频道管理者、喊话、分层喊话、全员广播)再加 shouting(橙色)
 const talkClass = member => (!member.talking ? '' : isPrioritySpeaker(member, roomOf(member)) ? 'speaking shouting' : 'speaking');
@@ -332,7 +334,7 @@ function renderTree() {
     // 手机上触屏不好双击:频道行右侧给一个「进语音」按钮(桌面端不显示,仍是双击进入)
     if (self && self.room !== room.id && canEnter(self, room, state.guild)) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${tr('app.room.join', { room: esc(room.name) })}">${icon('head')}</button>` });
     for (const member of occupants) {
-      children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+      children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
     }
     if (open) children.push(...kids.map(kid => row(kid, depth + 1)));
     return { key: `branch:${room.id}`, html: `<div class="branch" style="--depth:${depth}"></div>`, children };
@@ -366,7 +368,7 @@ function renderRoster() {
     }
     const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
     const sub = talkLabel(member) || roomName(member.room) || (member.online ? tr('app.status.online') : tr('app.status.offline'));
-    const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${mutedMark(member)}${roleIcon(member)}`;
+    const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${mutedMark(member)}${roleIcon(member)}`;
     const cls = `member-row ${member.online ? '' : 'offline'}`;
     const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}">${contents}</div>`;
     rows.push({ key: `member:${member.id}`, html });
@@ -420,7 +422,7 @@ function renderVoice() {
         : tapTalk ? ['', tr('app.voice.holdTap')] : ptt ? ['', tr('app.voice.holdKey', { key: keyName(settings.keys.current) })] : ['talking', tr('app.voice.vadActive')])
       : incoming.length ? ['', tr('app.voice.incoming', { names: incoming.map(speaker => speaker.name).join(tr('app.list.separator')) })]
         : isMutedIn(self, myRoom) ? ['blocked', tr('app.voice.muted')]
-          : !guestCanTalk(self, myRoom) ? ['blocked', tr('app.voice.guestOnly')]
+          : !guestCanTalk(self, myRoom) ? ['blocked', self.temp ? tr('app.temp.listenOnly') : tr('app.voice.guestOnly')]
           : blocked && myRoom.mode === 'chair' ? ['blocked', tr('app.voice.moderated')]
             : blocked && myRoom.mode === 'queue' ? ['blocked', tr('app.voice.waitTurn')]
               : blocked ? ['blocked', tr('app.voice.cannotSpeak')]
@@ -561,6 +563,7 @@ function render() {
   renderRegisterEmail();
   renderResetEntry();
   renderBindEmail();
+  renderEmailChange();
   renderEmptyGuild();
   // 登录页:点具体社区的链接进来展示目标社区,裸域名访问优先展示站点名称;页面标题未登录时同此,登录后为正在看的社区
   // 从社区专属入口进来(portal)同样展示目标社区的名称与标志
@@ -570,13 +573,15 @@ function render() {
   setHtml($('#auth-logo'), authLogo);
   const title = state.account ? (state.member ? state.guild.name : tr('product.name')) : authName;
   if (title !== shownTitle) document.title = shownTitle = title;
-  $('#dm-open').toggleAttribute('hidden', !self);
+  $('#dm-open').toggleAttribute('hidden', !self || Boolean(state.account?.temp));
+  $('#chat-form .attach').toggleAttribute('hidden', Boolean(state.account?.temp));
+  for (const section of ['account', 'overlay']) $(`#settings-nav [data-section="${section}"]`).hidden = Boolean(state.account?.temp);
   $('#invites-open').toggleAttribute('hidden', !state.invites);
   $('#sidebar-invite').toggleAttribute('hidden', !state.invites);
   renderInvites();
   renderBotTokens();
   // 旧版无密码账号:提示设置用户名和密码(用 EVE 等外部身份登录的账号不提示,可随时在「账号与安全」补设)
-  if (state.account && !state.account.hasPassword && !state.account.identities.length && !promptedAccount) {
+  if (state.account && !state.account.temp && !state.account.hasPassword && !state.account.identities.length && !promptedAccount) {
     promptedAccount = true;
     openUserSettings('account');
   }
@@ -1379,6 +1384,8 @@ function connectEvents() {
   });
   events.addEventListener('kicked', async message => {
     // 被移出最后一个社区(或社区被解散):断开实时连接与语音。账号还在(登录态不变),换成零社区快照,显示引导页;取不到再回访客状态
+    // 临时访客被清退:账号已删除,回到访客入口并提示通行已结束
+    const wasTemp = Boolean(state.account?.temp);
     events.close();
     stopRetry();
     stopTalk();
@@ -1387,6 +1394,7 @@ function connectEvents() {
     notify(payloadText(JSON.parse(message.data)));
     const next = await api('/api/state').catch(() => null);
     accept(next?.account ? next : { label: state.label, guild: state.guild, member: null });
+    if (wasTemp) showTemp(null);
   });
   events.onerror = () => {
     connected = false;
@@ -1518,6 +1526,8 @@ function openPendingRoom() {
 let promptedAccount = false;
 function showAuth(tab) {
   $('#auth').hidden = false;
+  // 临时访客入口不显示登录 / 注册切换
+  $('#auth .auth-tabs').hidden = tab === 'temp';
   for (const button of document.querySelectorAll('.auth-tabs [data-auth-tab]')) button.setAttribute('aria-selected', String(button.dataset.authTab === tab));
   for (const panel of document.querySelectorAll('[data-auth-panel]')) panel.hidden = panel.dataset.authPanel !== tab;
   const login = $('#login-form').elements;
@@ -1548,7 +1558,9 @@ let portal = null;
 const standalone = () => Boolean(portal?.viaHost && portal.standalone);
 // 社区专属网址:配了根域名用子域名(沿用当前协议与端口),否则用本站的 /g/<slug>;没设前缀为空串
 const guildUrl = (slug, domain = state.baseDomain) => (!slug ? '' : domain ? `${location.protocol}//${slug}.${domain}${location.port ? `:${location.port}` : ''}` : `${location.origin}/g/${slug}`);
-const linkQuery = linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
+// 临时访客链接:#temp=<码>,未登录时显示极简访客入口(社区名、目标频道、昵称与「加入语音」)
+let linkTemp = new URLSearchParams(location.hash.slice(1)).get('temp');
+const linkQuery = linkTemp ? `temp=${encodeURIComponent(linkTemp)}` : linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
 if (linkInvite) {
   $('#register-form').elements.invite.value = linkInvite;
   $('#register-note').hidden = true;
@@ -1653,11 +1665,42 @@ $('#bind-code-send').onclick = async () => {
   if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
   if (await bindCode.send('/api/account/email-code', { email: email.value, lang })) notify(tr('app.email.sent', { email: email.value.trim() }));
 };
+// 临时访客入口:info 为 /api/state?temp= 回的链接信息,链接失效(或访客已被清退)时为 null,只留提示
+function showTemp(info) {
+  showAuth('temp');
+  const form = $('#temp-form');
+  setText($('#temp-target'), info ? `${info.label ? `${info.label} · ` : ''}${tr(info.allowTalk ? 'app.temp.target' : 'app.temp.targetListen', { room: info.roomName })}` : tr('app.temp.invalid'));
+  form.elements.name.disabled = form.querySelector('[type=submit]').disabled = !info;
+}
+bindForm('#temp-form', async values => {
+  const result = await api('/api/temp-join', { code: linkTemp, name: values.name });
+  linkTemp = null;
+  history.replaceState(null, '', location.pathname + location.search);
+  await signedIn(result);
+}, false);
+// 更换已绑定邮箱:邮箱验证开启且已绑邮箱时显示;验证码发到新邮箱,凭当前密码(设过密码的账号)与验证码换绑
+const changeCode = codeButton($('#change-code-send'));
+function renderEmailChange() {
+  const has = Boolean(state.account?.hasPassword);
+  $('#email-change-form').hidden = !(state.emailVerify && state.account?.email);
+  $('#change-password-field').hidden = !has;
+  $('#email-change-form').elements.password.required = has;
+}
+$('#change-code-send').onclick = async () => {
+  const { email } = $('#email-change-form').elements;
+  if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
+  if (await changeCode.send('/api/account/change-email-code', { email: email.value, lang })) notify(tr('app.email.sent', { email: email.value.trim() }));
+};
+bindForm('#email-change-form', async values => {
+  await api('/api/account/change-email', values);
+  changeCode.reset();
+  notify(tr('app.account.emailChanged'));
+}, false);
 // 从社区专属入口登录 / 打开:落到该社区;还不是成员时,社区开放加入就引导一键加入,否则提示后回到自己的社区。
 // 取目标社区不用 api()(它带的 X-Guild-Id 比 ?guild= 优先)
 const stateOf = guildId => fetch(`/api/state?guild=${encodeURIComponent(guildId)}`).then(response => response.json());
 async function enterPortal(next) {
-  if (!portal || !next.account || linkInvite) return next;
+  if (!portal || !next.account || next.account.temp || linkInvite) return next;
   if (next.guild?.id !== portal.guildId) next = await stateOf(portal.guildId);
   if (next.member) return next;
   accept(next);
@@ -2104,7 +2147,7 @@ async function enterRoom(id) {
 function menuItems(member) {
   const self = state.member;
   if (!self || !state.members || member.id === self.id) return [];
-  const items = [{ action: 'dm', label: tr('app.member.dm'), icon: 'message' }];
+  const items = self.temp || member.temp ? [] : [{ action: 'dm', label: tr('app.member.dm'), icon: 'message' }];
   const room = roomOf(member);
   // 麦序管理
   if (room?.mode === 'queue' && manages(self, room)) {
@@ -2117,9 +2160,9 @@ function menuItems(member) {
       items.push({ action: 'q-remove', label: tr('app.queue.removeMember'), icon: 'mic-off' });
     }
   }
-  if (canChangeRole(self, member, room, rooms().find(item => item.id === member.scope))) items.push({ action: 'role', label: tr('app.member.role'), icon: 'badge' });
+  if (!member.temp && canChangeRole(self, member, room, rooms().find(item => item.id === member.scope))) items.push({ action: 'role', label: tr('app.member.role'), icon: 'badge' });
   // 横向权限组:MA 及以上可设(社区里还没有任何组时不出现;能动哪些组由弹窗与服务端按 canAssignGroup 判断)
-  if (isGlobal(self.role) && state.groups?.length) items.push({ action: 'groups', label: tr('app.member.groups'), icon: 'users' });
+  if (!member.temp && isGlobal(self.role) && state.groups?.length) items.push({ action: 'groups', label: tr('app.member.groups'), icon: 'users' });
   if (canModerate(self, member, room)) {
     const muted = isGlobal(self.role) ? member.muted : member.mutedIn.includes(self.scope);
     items.push({ action: muted ? 'unmute' : 'mute', label: muted ? tr('app.member.unmute') : tr('app.member.mute'), icon: 'chat-off' });
@@ -2132,10 +2175,10 @@ function menuItems(member) {
     items.push({ action: 'kick-guild', label: tr('app.member.kick'), icon: 'out', danger: true, confirm: tr('app.member.kickConfirm', { name: member.name }) });
     items.push({ action: 'ban', label: tr('app.member.ban'), icon: 'ban', danger: true });
     // 重置密码仅频道所有者可用;已绑定外部身份的成员走外部登录,不显示
-    if (self.role === 'owner' && !member.gameIdentity) items.push({ action: 'reset-password', label: tr('app.member.resetPassword'), icon: 'lock' });
+    if (self.role === 'owner' && !member.gameIdentity && !member.temp) items.push({ action: 'reset-password', label: tr('app.member.resetPassword'), icon: 'lock' });
   }
   // 转让频道所有者:只有频道所有者能把它转给本社区的其他成员
-  if (self.role === 'owner') items.push({ action: 'transfer-owner', label: tr('app.member.transferOwner'), icon: 'crown', danger: true });
+  if (self.role === 'owner' && !member.temp) items.push({ action: 'transfer-owner', label: tr('app.member.transferOwner'), icon: 'crown', danger: true });
   return items;
 }
 
@@ -2236,7 +2279,7 @@ function renderHub() {
 }
 // 登录后把当前站点记到书签最前;社区名、主色变了也重写
 function saveHub() {
-  if (!hubDomain || !state.member) return;
+  if (!hubDomain || !state.member || state.account.temp) return;
   const entry = { h: location.host, n: [...state.guild.name].slice(0, 24).join(''), c: state.guild.accent || '#0284c7' };
   const key = JSON.stringify(entry);
   if (key === hubSaved) return;
@@ -2276,7 +2319,7 @@ function guildTip(item) {
   return [item.name, tr(roles[item.role]?.name || 'role.member'), item.inVoice && tr('app.guilds.inVoice')].filter(Boolean).join(' · ');
 }
 function renderRail() {
-  const list = state.account && !standalone() ? state.guilds || [] : null;
+  const list = state.account && !state.account.temp && !standalone() ? state.guilds || [] : null;
   $('#guild-rail').hidden = !list;
   $('#admin-top').hidden = !(standalone() && state.superAdmin);
   setTip($('#admin-top'), tr('ui.adminTitle'));
@@ -2987,4 +3030,10 @@ api(pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => 
   renderHub();
   if (next.member) connectEvents();
   if (next.account && linkInvite) acceptInviteLink();
+  // 已登录的账号打开临时访客链接:保持原账号不动,只提示(临时访客链接只给未登录的访客)
+  if (linkTemp && next.account) {
+    if (!next.account.temp) notify(tr('app.temp.signedIn'));
+    linkTemp = null;
+    history.replaceState(null, '', location.pathname + location.search);
+  } else if (linkTemp) showTemp(next.tempLink);
 }).catch(error => notify(error.message));

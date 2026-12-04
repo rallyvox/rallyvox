@@ -661,6 +661,11 @@ audio { display: none; }
 .invite-form label { display: grid; gap: 4px; font-size: var(--fs-sm); font-weight: 600; }
 .invite-form select { min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 @media (max-width: 400px) { .invite-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* 临时访客链接表单:两列(频道 + 标签、有效期 + 次数),最后一行左边「允许说话」、右边「生成」 */
+.temp-link-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.temp-link-form input:not([type=checkbox]) { min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.temp-link-form label.inline { display: flex; align-items: center; gap: 6px; align-self: center; font-weight: 400; }
+.temp-link-form [type=submit] { justify-self: end; }
 .ban-row .button + .button { margin-left: -4px; }
 
 /* ===== 隐藏程序内滚动条(仍可用滚轮或触控板滚动) ===== */

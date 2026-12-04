@@ -128,7 +128,12 @@ store.save(loaded, data, store.dropUnusedFiles);
 export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
 // 社区资料:未登录也可见(登录窗口用)
 export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', countMinRole: g.settings.countMinRole || '', peekMinRole: g.settings.peekMinRole || '', lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId),
-  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone) });
+  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g) });
+// 挂机自动移动:独立开关 afkEnabled(默认关),关掉时保留已选的挂机频道与超时(默认 30 分钟);挂机频道被删或改成隐藏(含上级隐藏)时按关闭处理
+export function afkConfig(g) {
+  const room = g.rooms.find(item => item.id === g.settings.afkRoomId && !item.hidden && !g.rooms.find(parent => parent.id === item.parent)?.hidden);
+  return { afkEnabled: Boolean(g.settings.afkEnabled && room), afkRoomId: room?.id || '', afkMinutes: g.settings.afkMinutes || 30 };
+}
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
 const eveDefaults = { enabled: false, clientId: '', clientSecret: '', authority: 'builtin', scopeMode: 'corp', primary: null, allowSameAlliance: false, sameAllianceRole: 'vip',
   primaryAllianceId: null, primaryAllianceName: '', rules: [], unmatched: 'deny', onLeave: 'guest', syncNickname: true, protectAdmins: true };
@@ -173,6 +178,8 @@ function splitMember(member, guildId) {
     if (key === 'reads' || key === 'guildId' || value === undefined) continue;
     if (membershipKeys.includes(key)) membership[key] = value;
     else user[key] = value;
+    // 临时访客标记账号与成员关系各存一份(同一内容):全局接口按账号拦截,社区规则按成员关系判断
+    if (key === 'temp') user.temp = value;
   }
   const reads = Object.entries(member.reads || {});
   const read = Object.fromEntries(reads.filter(([key]) => !key.startsWith('dm:')));
@@ -284,8 +291,9 @@ export const guarded = (name, run) => () => {
   }
 };
 
-export function withLog(next, actor, actionCode, target, detail = '', actionParams = {}) {
-  const log = { id: randomUUID(), at: Date.now(), actor: actor.id, actorName: actor.name, actionCode, actionParams, action: t('zh-CN', actionCode, actionParams), targetName: target?.name || '' };
+// meta(可选,用 logMeta 生成):日志涉及的频道与权限组,快照按查看者视角过滤(见 visibleLogs)
+export function withLog(next, actor, actionCode, target, detail = '', actionParams = {}, meta) {
+  const log = { id: randomUUID(), at: Date.now(), actor: actor.id, actorName: actor.name, actionCode, actionParams, action: t('zh-CN', actionCode, actionParams), targetName: target?.name || '', ...meta };
   if (Array.isArray(detail)) {
     log.details = detail;
     log.detail = detail.map(({ code, params }) => t('zh-CN', code, params)).join('、');
@@ -351,7 +359,8 @@ function logVoice(guildId, userId, action, spot, from) {
 // 从别的社区过来,原社区记 leave、新社区记 join(各记各的,原社区的日志里不出现新社区的频道名)
 export function placeIn(id, room) {
   const prev = presence.get(id);
-  const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null };
+  // lastActiveAt:进 / 换频道、开麦、停麦、开优先发言时刷新(挂机自动移动按它算)
+  const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now() };
   if (prev?.guildId === next.guildId) {
     if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
   } else {
@@ -499,6 +508,8 @@ export function publicMember(member) {
     avatar: member.avatar ?? null, bio: member.bio || '', tags: member.tags || [], nameColor: member.nameColor || '',
     // 横向权限组 id(本社区);防间谍分桶时剔除看不到的密室组(见 privacyView)
     groups: member.groups || [],
+    // 临时访客:界面打「临」标签并在悬停里给到期时间;绑定的频道 id 只给本人(见 snapshot)
+    ...(member.temp && { temp: { linkId: member.temp.linkId, expiresAt: member.temp.expiresAt, allowTalk: Boolean(member.temp.allowTalk) } }),
     voiceSeconds: Math.floor((member.voiceSeconds || 0) / 3600) * 3600, level: levelOf(member.voiceSeconds), active: weekSeconds(member) >= activeSeconds, joinedAt: member.joinedAt ?? null,
   };
 }
@@ -537,6 +548,17 @@ const talkRoom = talking => (talking && talking !== 'current' && talking !== 'al
 export function privacyView(self, lookup) {
   const { shared } = lookup;
   const { guild, rooms } = shared;
+  // 临时访客:只下发绑定的 1 个频道(去掉上级关系)与此刻在该频道语音里的成员(另含本人),不下发权限组、旁听与管辖频道
+  if (self.temp) {
+    const roomId = lookup.ownById.get(self.id).temp.roomId;
+    const key = `temp|${roomId}|${self.room === roomId ? '' : self.id}`;
+    if (!lookup.views.has(key)) {
+      const members = shared.members.filter(member => member.room === roomId || member.id === self.id)
+        .map(member => ({ ...member, groups: [], listening: [], scope: null, ...(talkRoom(member.talking) && talkRoom(member.talking) !== roomId && { talking: null }) }));
+      lookup.views.set(key, { key, rooms: rooms.filter(room => room.id === roomId).map(room => ({ ...room, parent: undefined, listenFrom: undefined })), members, groups: [] });
+    }
+    return lookup.views.get(key);
+  }
   if (!guild.peekMinRole && !rooms.some(room => room.hidden)) return null;
   // 按组隐藏的密室看不看得到取决于本人持有的密室组(被隐藏频道引用的组):分桶键带上它们
   lookup.secret ??= new Set(rooms.filter(room => room.hidden).flatMap(room => room.allowedGroups || []));
@@ -563,6 +585,28 @@ export function privacyView(self, lookup) {
   const groups = hide.size ? shared.groups.filter(group => !hide.has(group.id)) : shared.groups;
   lookup.views.set(key, view = { key, rooms: visibleRooms, members, groups });
   return view;
+}
+
+// 日志涉及的频道(roomIds)与权限组(groupIds);写日志时其中有隐藏频道(含上级隐藏)或私密组就记 secret:
+// 这些频道 / 组以后被删了,无从判断查看者能否看到,带 secret 的日志就只给 OW 与站长
+export function logMeta(g, roomIds = [], groupIds = []) {
+  const ids = [...new Set(roomIds.filter(Boolean))];
+  const secret = ids.some(id => {
+    const room = g.rooms.find(item => item.id === id);
+    return Boolean(room && (room.hidden || g.rooms.find(item => item.id === room.parent)?.hidden));
+  }) || groupIds.some(id => isSecretGroup(id, g.rooms));
+  return { ...(ids.length && { roomIds: ids }), ...(groupIds.length && { groupIds: [...new Set(groupIds)] }), ...(secret && { secret: true }) };
+}
+// 管理日志按查看者视角过滤(OW 与站长看全量):涉及看不到的频道或私密组(与 privacyView 同一口径)的整条剔除;没有 meta 的历史日志照常保留
+function visibleLogs(g, self, superAdmin) {
+  if (self.role === 'owner' || superAdmin || !g.logs.some(log => log.roomIds || log.groupIds)) return g.logs;
+  const guild = guildView(g);
+  const seen = g.rooms.filter(room => canSeeRoom(self, room, guild, g.rooms));
+  const secret = new Set(g.rooms.filter(room => room.hidden).flatMap(room => room.allowedGroups || []));
+  const shown = new Set([...seen.flatMap(room => room.allowedGroups || []), ...self.groups]);
+  const roomOk = id => (g.rooms.some(room => room.id === id) ? seen.some(room => room.id === id) : null);
+  const groupOk = id => ((g.settings.groups || []).some(group => group.id === id) ? !secret.has(id) || shown.has(id) : null);
+  return g.logs.filter(log => [...(log.roomIds || []).map(roomOk), ...(log.groupIds || []).map(groupOk)].every(ok => ok ?? !log.secret));
 }
 
 const banViews = new WeakMap();
@@ -618,7 +662,7 @@ export function voiceOf(userId, viewGuildId) {
 }
 // 全局账号的本人视图:未登录为 null;外部身份(含小号)只给本人
 const accountView = user => user && { id: user.id, username: user.username || null, name: user.name, avatar: user.avatar ?? null, bio: user.bio || '', tags: user.tags || [], nameColor: user.nameColor || '',
-  superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [], email: user.email || null };
+  superAdmin: Boolean(user.superAdmin), hasPassword: Boolean(user.passwordHash), identities: user.identities || [], email: user.email || null, temp: Boolean(user.temp) };
 export const canCreateGuild = user => Boolean(user && (user.superAdmin || allowUserCreateGuild()));
 
 // 同设备多号:只在本社区成员范围内,把用过同一设备(账号 devices 里的 SHA-256 指纹,空值不算)的成员并成连通分量,每组至少 2 人;
@@ -653,7 +697,8 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const { shared, publicById, ownById } = lookup;
   if (!id) return { label: shared.label, guild: shared.guild, member: null, account: null, emailVerify: shared.emailVerify, siteName: shared.siteName, baseDomain: shared.baseDomain, allowGuildSlug: shared.allowGuildSlug, needsSetup: needsSetup() };
   const user = userById(id);
-  const self = publicById.get(id);
+  // 临时访客本人的成员视图带上绑定的频道(共享规则据此只放行这 1 个频道)
+  const self = ownById.get(id)?.temp ? { ...publicById.get(id), temp: ownById.get(id).temp } : publicById.get(id);
   const personal = { account: accountView(user), guilds: skip.guilds ? undefined : guildSummaries(id), voice: voiceOf(id, g?.id), superAdmin: Boolean(user?.superAdmin), canCreateGuild: canCreateGuild(user), now: Date.now() };
   // 不是该社区成员(一个社区都没加入,或在看还没加入的社区):只给公开资料与本人账号
   if (!self) return { label: shared.label, guild: shared.guild, member: null, rooms: [], members: [], messages: [], reads: {}, iceRelayOnly: shared.iceRelayOnly, sfu: shared.sfu, emailVerify: shared.emailVerify, siteName: shared.siteName, baseDomain: shared.baseDomain, allowGuildSlug: shared.allowGuildSlug, ...personal };
@@ -666,8 +711,10 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const own = ownById.get(id);
   // 插件配置只给 MA+,密钥只告知是否已设置
   const plugins = isGlobal(self?.role) ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig(g)) } : undefined;
-  const invites = isGlobal(self?.role) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())) : undefined;
-  const logs = isGlobal(self?.role) && !skip.logs ? g.logs.slice(-100) : undefined;
+  // 临时访客链接:非 OW / 站长只给绑定频道看得到的(看不到的私密频道的链接码不能外泄)
+  const invites = isGlobal(self?.role) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())
+    && (item.kind !== 'temp' || self.role === 'owner' || user?.superAdmin || canSeeRoom(self, g.rooms.find(room => room.id === item.roomId), shared.guild, g.rooms))) : undefined;
+  const logs = isGlobal(self?.role) && !skip.logs ? visibleLogs(g, self, user?.superAdmin).slice(-100) : undefined;
   // 已读位置只发给本人
   const reads = own?.reads || {};
   // 作战通知:目标、发布者与 MA+ 可见最近 24 小时的;外部推送地址只给 MA+
@@ -822,7 +869,7 @@ export function flushNotify() {
 export function listSources(self, g, userId) {
   const who = `${self?.role}|${self?.scope ?? ''}`;
   const hour = Math.floor(Date.now() / 3_600_000);
-  return { messages: [g.messages, g.rooms, g.settings, who], alerts: [g.alerts, who, hour], invites: [g.invites, who, hour], bans: [g.bans, who], logs: [g.logs, who],
+  return { messages: [g.messages, g.rooms, g.settings, who], alerts: [g.alerts, who, hour], invites: [g.invites, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`, hour], bans: [g.bans, who], logs: [g.logs, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`],
     // 社区摘要:任一社区的消息、成员关系(已读、身份)、社区资料、频道,或本人语音所在社区变了才重算
     guilds: [data.messages, data.memberships, data.guilds, data.rooms, presence.get(userId)?.guildId ?? ''] };
 }
@@ -1012,6 +1059,42 @@ export function finishKick(g, member, actor, payload = notice('notice.kickedGuil
   streams.delete(member.id);
 }
 
+// ===== 临时访客:清退与定时清理(零残留:账号与成员关系物理删除,不进永久成员表) =====
+// 离线起算时间只记在内存:清理器每轮看到不在线就记下,重新上线就清掉
+const tempIdle = new Map();
+const tempIdleMs = Number(process.env.TEMP_IDLE_MS) || 600_000;
+// 断开这些临时访客的语音与实时连接(推送 code 对应的提示),再一次写库删掉账号与成员关系;不推送,调用方随后 notify()。返回人数
+export function purgeTemps(ids, code) {
+  const gone = new Set(ids);
+  if (!gone.size) return 0;
+  for (const id of gone) {
+    if (presence.has(id)) leaveRoom(id);
+    roomBans.delete(id);
+    tempIdle.delete(id);
+    tell(id, 'kicked', notice(code));
+    for (const stream of [...(streams.get(id) || []), ...(overlays.get(id) || [])]) stream.end();
+    streams.delete(id);
+    overlays.delete(id);
+  }
+  persist({ ...data, users: data.users.filter(user => !gone.has(user.id)), memberships: data.memberships.filter(item => !gone.has(item.userId)) });
+  return gone.size;
+}
+// 每分钟一轮:到期、链接已吊销、绑定的频道已删、已不是社区成员(被踢 / 拉黑),或离线超过 TEMP_IDLE_MS(默认 10 分钟)的临时访客一律清除
+function cleanTemps() {
+  const now = Date.now();
+  const doomed = [];
+  for (const user of data.users) {
+    if (!user.temp) continue;
+    if (streams.has(user.id) || presence.has(user.id)) tempIdle.delete(user.id);
+    else if (!tempIdle.has(user.id)) tempIdle.set(user.id, now);
+    const gone = !data.invites.some(item => item.id === user.temp.linkId) || !data.rooms.some(room => room.id === user.temp.roomId) || !data.memberships.some(item => item.userId === user.id);
+    if (now >= user.temp.expiresAt || gone || now - (tempIdle.get(user.id) ?? now) >= tempIdleMs) doomed.push(user.id);
+  }
+  if (purgeTemps(doomed, 'notice.tempExpired')) notify();
+}
+// TEMP_CLEAN_MS 仅测试用
+setInterval(guarded('清理临时访客', cleanTemps), Number(process.env.TEMP_CLEAN_MS) || 60_000).unref();
+
 export function text(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
@@ -1040,17 +1123,18 @@ setInterval(sweepLimiters, 60_000).unref();
 
 // 登录成功:签发会话 Cookie;remember=false 时为浏览器会话 Cookie
 // only=true(登录):单端顶号,只保留本次新签发的会话;按本次请求访问的域名决定 Cookie 是否挂到根域名(res.req,见 cookieDomain)
-export function startSession(res, account, remember, device, only = false) {
+// until(临时访客):会话与 Cookie 到这个时间为止,且只发单域 Cookie
+export function startSession(res, account, remember, device, only = false, until = 0) {
   const key = randomBytes(32).toString('hex');
   const createdAt = Date.now();
-  const session = { hash: digest(key), createdAt, expiresAt: createdAt + (remember === false ? 1 : 30) * sessionDay };
+  const session = { hash: digest(key), createdAt, expiresAt: until || createdAt + (remember === false ? 1 : 30) * sessionDay };
   const sessions = only ? [session] : [...account.sessions.filter(item => item.expiresAt > createdAt).slice(-7), session];
   const devices = account.devices || [];
-  const domain = cookieDomain(res.req);
+  const domain = until ? '' : cookieDomain(res.req);
   const root = rootCookieDomain(res.req);
   // 改挂根域名时先清掉同名的老单域 Cookie;独立门户反过来先清掉历史的根域名 Cookie:两条并存时浏览器先带旧的那条,会被当成已失效的会话
   if (domain) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}`);
   else if (root) res.appendHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure()}${root}`);
-  res.appendHeader('Set-Cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict${remember === false ? '' : '; Max-Age=2592000'}${secure()}${domain}`);
+  res.appendHeader('Set-Cookie', `${cookieName}=${key}; Path=/; HttpOnly; SameSite=Strict${until ? `; Max-Age=${Math.ceil((until - createdAt) / 1000)}` : remember === false ? '' : '; Max-Age=2592000'}${secure()}${domain}`);
   return { ...account, sessions, devices: !device || devices.includes(device) ? devices : [...devices.slice(-7), device] };
 }

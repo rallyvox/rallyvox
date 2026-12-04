@@ -1,5 +1,5 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
-import { assignable, canAssignGroup, canManageGroups, canSetListenFrom,canShout, isGlobal, manages, modes, rank, roles, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
+import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom,canShout, isGlobal, manages, modes, rank, roles, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, setHtml } from '../overlay-view.js';
 
@@ -229,7 +229,7 @@ export function initDialogs(ctx) {
     access.elements.dmPolicy.value = guild.dmPolicy;
     // 危险操作区:非频道所有者可退出;频道所有者或站长可解散(服务器上只剩这一个社区时服务端会拒绝)
     const role = ctx.state.member.role;
-    $('#guild-leave').hidden = role === 'owner';
+    $('#guild-leave').hidden = role === 'owner' || ctx.state.account.temp;
     $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
     // 防间谍两项:只有 OW / VP 或站长能改;MA 只读置灰(禁用的下拉不随表单提交,服务端保留原值)
     const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: tr(roles[id].name) })])]
@@ -250,6 +250,12 @@ export function initDialogs(ctx) {
     const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
     form.elements.timeZone.replaceChildren(...zones.map(zone => new Option(zone === 'UTC' ? tr('app.guild.utcEve') : zone, zone)));
     form.elements.timeZone.value = guild.timeZone;
+    const open = rooms().filter(room => !room.hidden && !rooms().find(parent => parent.id === room.parent)?.hidden);
+    form.elements.afkRoomId.innerHTML = `<option value="">${tr('app.afk.none')}</option>${open.map(room => `<option value="${esc(room.id)}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('')}`;
+    form.elements.afkRoomId.value = guild.afkRoomId;
+    form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${tr('app.afk.minutes', { count: value })}</option>`).join('');
+    form.elements.afkMinutes.value = guild.afkMinutes;
+    form.elements.afkEnabled.checked = guild.afkEnabled;
   }
   // 专属网址实时预览(前缀按服务端规则去空白、转小写)
   function previewGuildUrl() {
@@ -266,7 +272,7 @@ export function initDialogs(ctx) {
     // 带了前缀(有权限)才提交 slug / standalone;清空前缀时独立门户一并关掉
     const { slug, standalone, ...rest } = values;
     const domain = slug === undefined ? {} : { slug, standalone: standalone === 'on' && Boolean(slug.trim()) };
-    const { guild } = await api('/api/guild', { ...rest, ...domain, ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
+    const { guild } = await api('/api/guild', { ...rest, ...domain, afkEnabled: values.afkEnabled === 'on', afkMinutes: Number(values.afkMinutes), ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 准入:/api/guild 不带名称和称呼时按改资料处理、要校验名称,所以附上已保存的名称、简介、主色(不带「概览与资料」里没保存的草稿);
@@ -331,7 +337,7 @@ export function initDialogs(ctx) {
   let shareInvite = '';
   function shareContent() {
     const room = rooms().find(item => item.id === ctx.selected);
-    const link = `${location.origin}${location.pathname}#${shareInvite ? `invite=${encodeURIComponent(shareInvite)}&` : ''}c=${room.num}`;
+    const link = `${inviteBase(ctx.state.guild.slug)}#${shareInvite ? `invite=${encodeURIComponent(shareInvite)}&` : ''}c=${room.num}`;
     return tr('app.share.content', { name: ctx.state.guild.name, number: ctx.state.guild.number, room: room.name, id: room.num, description: room.description ? `\n${room.description}` : '', action: tr(shareInvite ? 'app.share.join' : 'app.share.open'), link });
   }
   function openShare() {
@@ -411,10 +417,60 @@ export function initDialogs(ctx) {
       setHtml($('#invite-list'), '');
       return;
     }
+    renderTempLinks();
+    const invites = ctx.state.invites.filter(item => item.kind !== 'temp');
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
-    setHtml($('#invite-list'), ctx.state.invites.length ? ctx.state.invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: esc(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
+    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: esc(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
   }
   $('#invites-open').onclick = $('#sidebar-invite').onclick = () => openGuildSettings('access');
+
+  // ===== 临时访客链接(MA 及以上):限时、锁定单一频道、免注册;列表带在线人数,一键清退全部临时访客 =====
+  const tempUrl = code => `${inviteBase(ctx.state.guild.slug)}#temp=${encodeURIComponent(code)}`;
+  // 只算看得到的链接带进来的访客(与服务端一键清场的范围一致:私密频道的链接与访客对 MA / VP 不在范围内)
+  const tempGuests = () => members().filter(member => member.temp && ctx.state.invites.some(item => item.id === member.temp.linkId));
+  function renderTempLinks() {
+    $('#temp-section').hidden = !ctx.state.invites;
+    if (!ctx.state.invites) return;
+    const form = $('#temp-link-form');
+    // 只能绑定自己看得到且进得去的频道;选项随频道变化重画,保留已选的
+    const options = rooms().filter(room => canEnter(ctx.state.member, room, ctx.state.guild, rooms())).map(room => `<option value="${esc(room.id)}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
+    if (form.elements.roomId.dataset.options !== options) {
+      const kept = form.elements.roomId.value;
+      form.elements.roomId.innerHTML = options;
+      form.elements.roomId.dataset.options = options;
+      if (kept) form.elements.roomId.value = kept;
+    }
+    if (!form.elements.hours.options.length) {
+      form.elements.hours.innerHTML = [1, 3, 6, 12, 24].map(value => `<option value="${value}"${value === 6 ? ' selected' : ''}>${tr('app.temp.hours', { count: value })}</option>`).join('');
+      form.elements.maxUses.innerHTML = [0, 10, 50, 200].map(value => `<option value="${value}">${value ? tr('app.temp.uses', { count: value }) : tr('ui.unlimited')}</option>`).join('');
+    }
+    const time = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const links = ctx.state.invites.filter(item => item.kind === 'temp');
+    setHtml($('#temp-link-list'), links.length ? links.map(item => {
+      const online = tempGuests().filter(member => member.temp.linkId === item.id && member.online).length;
+      const summary = tr('app.temp.summary', { room: esc(roomName(item.roomId) || tr('app.temp.roomGone')), online, uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, time: time.format(item.expiresAt) });
+      return `<div class="ban-row"><div><strong class="truncate">${esc(item.label || item.code)}</strong><small>${summary}${item.allowTalk ? '' : ` · ${tr('app.temp.listenOnly')}`}</small></div><button class="button" type="button" data-copy-temp="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke-temp="${esc(item.id)}">${tr('app.invites.revoke')}</button></div>`;
+    }).join('') : `<p class="empty">${tr('app.temp.empty')}</p>`);
+    const count = tempGuests().filter(member => member.online).length;
+    setText($('#temp-purge-all'), tr('app.temp.purgeAll', { count }));
+    $('#temp-purge-all').disabled = !tempGuests().length;
+  }
+  bindForm('#temp-link-form', async values => {
+    const { link } = await api('/api/temp-links', { roomId: values.roomId, label: values.label, hours: Number(values.hours), maxUses: Number(values.maxUses), allowTalk: values.allowTalk === 'on' });
+    await copyText(tempUrl(link.code), tr('app.temp.created'));
+  }, false);
+  $('#temp-link-list').onclick = async event => {
+    const copy = event.target.closest('[data-copy-temp]')?.dataset.copyTemp;
+    const revoke = event.target.closest('[data-revoke-temp]')?.dataset.revokeTemp;
+    if (copy) copyText(tempUrl(copy), tr('app.temp.copied'));
+    // 吊销时一并清退经这条链接进来的访客
+    if (revoke && await ctx.confirmBox(tr('app.temp.revokeConfirm'), { danger: true })) api('/api/temp-links', { revoke, purge: true }).catch(error => notify(error.message));
+  };
+  $('#temp-purge-all').onclick = async () => {
+    if (await ctx.confirmBox(tr('app.temp.purgeConfirm', { count: tempGuests().length }), { danger: true })) {
+      api('/api/temp-links/purge', {}).then(result => notify(tr('app.temp.purged', { count: result.purged }))).catch(error => notify(error.message));
+    }
+  };
 
   $('#invite-list').onclick = async event => {
     const copy = event.target.closest('[data-copy-invite]')?.dataset.copyInvite;
@@ -623,7 +679,7 @@ export function initDialogs(ctx) {
       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}
       <span class="quality"></span>
       ${ctx.coarse && !self ? ctx.memberVolume(member) : ''}
-      <div class="pc-actions${self ? " self" : ""}">${self ? `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button><button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>
+      <div class="pc-actions${self ? " self" : ""}">${self ? `${ctx.state.account?.temp ? '' : `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button>`}<button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member && !ctx.state.account?.temp && !member.temp ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>
     </div>`;
     profilePoint = point;
     card.hidden = false;

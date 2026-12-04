@@ -6,6 +6,7 @@ import { canEnter } from './public/model.js';
 import { baseDomain, body, clearTalk, data, sent, deviceOf, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
+import { liveTempLink } from './server/auth.mjs';
 import * as rooms from './server/rooms.mjs';
 import * as chat from './server/chat.mjs';
 import * as alerts from './server/alerts.mjs';
@@ -21,9 +22,13 @@ const early = new Map(Object.entries({ ...auth.early, ...chat.early, ...integrat
 const open = new Map(Object.entries(auth.open));
 const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat.routes, ...alerts.routes, ...integrations.routes }));
 // 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
-const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code']);
+const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code', '/api/account/change-email-code', '/api/account/change-email']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
 const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
+// 临时访客只能用这些接口(白名单):进出绑定的频道、说话、语音信令、频道聊天、麦序与退出;其余(私聊、作战通知、跨社区、账号、资料、上传、管理)一律 403。
+// GET 里放行频道历史与私聊列表(前端登录后自动拉取;临时访客收发不了私聊,列表恒为空)
+const tempRoutes = new Set(['/api/logout', '/api/room', '/api/talk', '/api/voice/offer', '/api/signal', '/api/message', '/api/read', '/api/typing', '/api/react', '/api/message-delete', '/api/queue']);
+const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/setup/status', 'GET /api/auth/activate', 'POST /api/auth/activate']);
 
 // 网状直连约 12 人到顶;配置转发服务后默认 300,可用 MAX_ONLINE 调整
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 300 : 12);
@@ -145,17 +150,21 @@ async function handle(req, res) {
     // 浏览哪个社区:指定的(?guild= / X-Guild-Id,或 ?invite= 邀请码所属社区)→ ?slug=(/g/<slug> 页面传入)→ 访问的社区子域名 → 本人默认;
     // 指定了还没加入的社区时只给它的公开资料(登录 / 注册 / 加入页展示目标社区用)
     const code = searchParams.get('invite');
+    // 临时访客落地页(?temp=):链接有效时给社区与目标频道名,失效为 null
+    const temp = searchParams.has('temp') ? liveTempLink(searchParams.get('temp')) || null : undefined;
     const bySlug = guildBySlug((searchParams.get('slug') || '').toLowerCase()) || null;
     const byHost = hostGuild(req);
     const hit = bySlug || byHost;
-    const wanted = requestGuild(req, searchParams) || (code && data.invites.find(item => item.code === code)?.guildId) || hit?.id || '';
+    const wanted = temp?.guildId || requestGuild(req, searchParams) || (code && data.invites.find(item => item.code === code)?.guildId) || hit?.id || '';
     const guildId = guildData(wanted) ? wanted : pickGuild(member);
     // portal:经 slug 或子域名命中的社区(社区专属入口);viaHost 为经子域名访问
     const portal = hit && { guildId: hit.id, slug: hit.slug, standalone: Boolean(hit.standalone), viaHost: hit === byHost };
-    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host), ...(portal && { portal }) });
+    const tempLink = temp && { roomName: data.rooms.find(room => room.id === temp.roomId).name, label: temp.label, allowTalk: temp.allowTalk, expiresAt: temp.expiresAt };
+    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host), ...(portal && { portal }), ...(temp !== undefined && { tempLink }) });
   }
   if (early.has(`${req.method} ${path}`)) {
     // 请求体解析前分发的接口:g 为指定或默认的社区,self 为本人在其中的成员视图(不是成员为 undefined),member 为全局账号
+    if (member?.temp && !tempEarly.has(`${req.method} ${path}`)) reject(403, 'err.tempDenied');
     const g = guildData(requestGuild(req, searchParams)) || guildData(pickGuild(member));
     return early.get(`${req.method} ${path}`)({ req, res, member, self: member && memberIn(g.id, member.id), g, searchParams, device });
   }
@@ -215,7 +224,9 @@ async function handle(req, res) {
     }
     // 不在任何语音里时照旧自动进入所浏览社区的接待频道;已在别的社区语音里则不动(跨社区浏览不断语音)
     const g = guildData(viewId);
-    const reception = receptionRoom(g);
+    // 临时访客打开即直接进入链接绑定的频道
+    const temp = memberIn(g.id, member.id).temp;
+    const reception = temp ? g.rooms.find(room => room.id === temp.roomId) : receptionRoom(g);
     const ban = roomBans.get(member.id);
     if (!presence.has(member.id) && reception && canEnter(memberIn(g.id, member.id), reception, guildView(g), g.rooms) && !(ban?.room === reception.id && ban.until > Date.now())) placeIn(member.id, reception);
     if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
@@ -244,6 +255,7 @@ async function handle(req, res) {
   if (open.has(path)) return open.get(path)({ req, res, input, device, searchParams });
   const user = who(key);
   if (!user) reject(401, 'err.join', termParams());
+  if (user.temp && !tempRoutes.has(path)) reject(403, 'err.tempDenied');
   const route = routes.get(path);
   if (!route) reject(404, 'err.action');
   // 本次请求作用于哪个社区:语音类接口跟着本人当前的语音(可能不是正在浏览的社区);其余按指定的社区,没指定则本人默认。

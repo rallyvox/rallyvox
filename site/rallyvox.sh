@@ -241,7 +241,8 @@ load_config() {
   [ -n "$PORT" ] || PORT=7419
   # 按真实服务列表判断:接入外部共享 Caddy 时 compose.yaml 里的「networks: caddy:」不算内置 Caddy
   if printf '%s\n' "$services" | grep -qx caddy; then PROXY=caddy; else PROXY=none; fi
-  if grep -q '^  coturn:' "$DIR/compose.yaml"; then TURN=1; else TURN=0; fi
+  # coturn 同样按服务列表判断(networks: / volumes: 下同名的键不算)
+  if printf '%s\n' "$services" | grep -qx coturn; then TURN=1; else TURN=0; fi
   if [ -n "$(env_get SFU_BIN)" ]; then SFU=1; else SFU=0; fi
 }
 healthy() { curl -fs -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/api/state"; }

@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canDmInGuild, canEnter, canSeeRoom, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { altGroups, data, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -288,7 +288,7 @@ export const routes = {
       if (found.image) store.dropFile(found.image);
     };
     // 管理员删他人消息记日志:只记频道与原作者,不记正文
-    persistGuild(g, found.author === actor.id ? next : withLog(next, actor, 'log.deleteMessage', { name: author?.name || found.authorName || '' }, channel.name), write);
+    persistGuild(g, found.author === actor.id ? next : withLog(next, actor, 'log.deleteMessage', { name: author?.name || found.authorName || '' }, channel.name, {}, logMeta(g, [channel.id])), write);
     const guild = guildView(g);
     for (const streamId of streams.keys()) {
       const member = g.members.find(item => item.id === streamId);

@@ -7,6 +7,7 @@ import { activeSeconds, isGlobal, levelOf, maxGroups, roles } from '../public/mo
 import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, memberIn, notice, notify, origin, overlays, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { publishAlert } from './alerts.mjs';
+import { createTempLink, purgeGuildTemps, revokeTempLink } from './auth.mjs';
 
 // ===== EVE 集成(每个社区各自配置):角色归属刷新、规则同步、退团处置 =====
 const eveStates = new Map();
@@ -139,7 +140,7 @@ async function eveCallback(res, pending, code) {
       next = result.next;
     } else {
       if (cfg.authority !== 'builtin') eveFail('externalOnly');
-      if (g.members.length >= 500) eveFail('memberLimit');
+      if (g.members.filter(item => !item.temp).length >= 500) eveFail('memberLimit');
       if (banned(g, holderUser.name, pending.device, holderUser.id, holderUser.devices, holderUser.identities)) eveFail('banned');
       const hit = eve.evaluate(cfg, [identity], g.rooms);
       if (!hit && cfg.unmatched !== 'guest') eveFail('notAllowed');
@@ -153,7 +154,7 @@ async function eveCallback(res, pending, code) {
   }
   // 新账号:外部接管模式不自动建号;内置规则模式按规则给身份,陌生人按策略拒绝或设为游客
   if (cfg.authority !== 'builtin') eveFail('externalOnly');
-  if (g.members.length >= 500) eveFail('memberLimit');
+  if (g.members.filter(item => !item.temp).length >= 500) eveFail('memberLimit');
   const hit = eve.evaluate(cfg, [identity], g.rooms);
   if (!hit && cfg.unmatched !== 'guest') eveFail('notAllowed');
   const base = cfg.syncNickname ? eve.nickname(identity) : [...character.name].slice(0, 24).join('');
@@ -294,7 +295,7 @@ function syncMember(g, members, input) {
   const holders = [anyHolder(provider, externalId), ...(given || []).map(item => anyHolder(item.provider, item.id))].filter(Boolean);
   if (holders.some(user => !owners.has(members.find(member => member.id === user.id)))) reject(409, 'err.eveBoundOther');
   if (!existing) {
-    if (members.length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+    if (members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
     const baseName = nick || [...externalId].slice(0, 24).join('');
     const name = uniqueName(baseName, undefined, members) || `${[...baseName].slice(0, 19).join('')}#${randomBytes(2).toString('hex')}`;
     const fresh = { id: randomUUID(), username: null, name, role: input.role, ...(scope && { scope }), ...(groups?.length && { groups }), joinedAt: Date.now(), sessions: [],
@@ -416,6 +417,20 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     notify();
     return reply(res, 200, { ok: true });
   }
+  // 临时访客链接:列表带此刻在线的访客数;完整链接社区设了前缀时走 /g/<前缀>
+  const tempView = link => ({ id: link.id, code: link.code, roomId: link.roomId, label: link.label, allowTalk: link.allowTalk, maxUses: link.maxUses, uses: link.uses, expiresAt: link.expiresAt, by: link.by, at: link.at,
+    online: g.members.filter(member => member.temp?.linkId === link.id && streams.has(member.id)).length });
+  const tempUrl = link => `${base}/${g.settings.slug ? `g/${g.settings.slug}` : ''}#temp=${link.code}`;
+  if (req.method === 'GET' && path === '/api/v1/temp-links') {
+    need('members:read');
+    return reply(res, 200, { links: g.invites.filter(item => item.kind === 'temp' && item.expiresAt > Date.now()).map(tempView) });
+  }
+  if (req.method === 'DELETE' && path.startsWith('/api/v1/temp-links/')) {
+    need('members:write');
+    const purged = revokeTempLink(g, actor, tail('/api/v1/temp-links/'), ['1', 'true'].includes(searchParams.get('purge')));
+    notify();
+    return reply(res, 200, { ok: true, purged });
+  }
   if (req.method !== 'POST') reject(404, 'err.notFound');
   // 批量同步放宽到 256 KB(100 人的身份列表),其余接口仍是默认 32 KB
   const input = await body(req, path === '/api/v1/members/sync-batch' ? 262_144 : 32_768);
@@ -488,7 +503,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     case '/api/v1/members/activate': {
       need('members:write');
       const subject = input.memberId !== undefined ? g.members.find(item => item.id === input.memberId) : find(input.provider, text(String(input.externalId ?? ''), 64));
-      if (!subject) reject(404, 'err.memberMissing');
+      if (!subject || subject.temp) reject(404, 'err.memberMissing');
       if (botProtected(subject.role)) reject(403, 'err.botProtectedRole');
       if (sharedAccount(subject)) reject(403, 'err.botCrossGuild');
       const now = Date.now();
@@ -501,6 +516,18 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       persistGuild(g, withLog(g, actor, 'log.botActivate', subject));
       notify();
       return reply(res, 200, { url: `${base}/api/auth/activate?token=${raw}`, expiresAt });
+    }
+    case '/api/v1/temp-links': {
+      need('members:write');
+      const link = createTempLink(g, actor, input);
+      notify();
+      return reply(res, 201, { link: tempView(link), url: tempUrl(link) });
+    }
+    case '/api/v1/temp-links/purge': {
+      need('members:write');
+      const result = purgeGuildTemps(g, actor, input);
+      notify();
+      return reply(res, 200, { ok: true, ...result });
     }
     case '/api/v1/alerts': {
       need('alerts:write');

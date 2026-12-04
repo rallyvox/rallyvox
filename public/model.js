@@ -75,7 +75,7 @@ export function canModerate(actor, subject, subjectRoom) {
 }
 // 调频道的目的地(在 canModerate 之外另加的条件):自己管理的频道;或者对方本来就进得去的频道——
 // 子频道管理员可以把自己频道里的人请到大厅、分队频道这类公开频道,但不能塞进对方进不去、自己也不管的频道
-export const canMoveTo = (actor, subject, room, guild, rooms) => Boolean(actor && subject && room && (manages(actor, room) || canEnter(subject, room, guild, rooms)));
+export const canMoveTo = (actor, subject, room, guild, rooms) => Boolean(actor && subject && room && (subject.temp ? room.id === subject.temp.roomId : manages(actor, room) || canEnter(subject, room, guild, rooms)));
 // 踢出公会仅限 MA 及以上
 export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(actor.role) < rank(subject?.role);
 // 定向喊话、全公会广播
@@ -99,8 +99,11 @@ export function canAssignGroup(actor, groupId, rooms) {
   return actor?.role === 'ma' && !secret;
 }
 
+// 临时访客(成员关系带 temp):硬隔离在链接绑定的单一频道,不含上级与其他二级频道
+export const isTemp = member => Boolean(member?.temp);
 // 进频道的身份规则:管理者不受限,否则看频道最低身份;设了权限组的频道须同时达到最低身份并持有其中一组
 function enterRule(member, room, guild) {
+  if (member.temp) return room.id === member.temp.roomId;
   if (guild?.guestsReceptionOnly && member.role === 'guest' && room.id !== guild.reception) return false;
   if (room?.allowedGroups?.length) return manages(member, room) || (meetsRole(member, room) && inGroups(member, room));
   return !room?.minRole || manages(member, room) || rank(member.role) <= rank(room.minRole);
@@ -114,6 +117,7 @@ export const visibilityRoles = ['owner', 'vp', 'ma', 'ca', 'member'];
 // 能否看到某频道:上级频道看不到,二级频道一并看不到;隐藏频道对无权进入者整个不可见。
 // owner / vp 级隐藏频道严格按身份,不走管理者后门(MA 管全部频道也看不到 VP 密室)
 export function canSeeRoom(member, room, guild, rooms) {
+  if (member?.temp) return room.id === member.temp.roomId;
   const parent = room.parent && rooms?.find(item => item.id === room.parent);
   if (parent && !canSeeRoom(member, parent, guild, rooms)) return false;
   if (!room.hidden) return true;
@@ -140,7 +144,8 @@ export function canPeekRoom(member, room, guild, rooms) {
 export const isMutedIn = (member, room) => Boolean(member.muted || (room && member.mutedIn?.some(id => id === room.id || id === room.parent)));
 
 // 游客(白马甲)只能在接待频道发言,其他频道只能听;room.guestTalk 由服务端在下发频道时按接待频道标出(core.mjs 的 roomView)
-export const guestCanTalk = (member, room) => member?.role !== 'guest' || Boolean(room?.guestTalk);
+// 临时访客不走游客规则,按链接的 allowTalk(仅收听的链接一律不能开麦)
+export const guestCanTalk = (member, room) => (member?.temp ? Boolean(member.temp.allowTalk) : member?.role !== 'guest' || Boolean(room?.guestTalk));
 
 // 当前频道能否发言:被禁言者不能;游客只在接待频道能;主席模式仅管理者;麦序模式管理者或未控麦时的首位麦序
 export function canSpeakIn(member, room) {
@@ -188,6 +193,8 @@ export const dmPolicies = { all: 'ui.dmPolicyAll', noGuest: 'ui.dmPolicyNoGuest'
 // 社区级私聊限制(guild.dmPolicy,缺省 'all'):'noGuest' 游客只能私聊 MA+;'staffOnly' 双方至少一方是 MA+。
 // actor / peer 是两人在该社区里的成员视图;服务端只要有一个共同社区放行即允许
 export function canDmInGuild(actor, peer, guild) {
+  // 临时访客不收发私聊
+  if (actor.temp || peer.temp) return false;
   const policy = guild?.dmPolicy || 'all';
   if (policy === 'noGuest') return actor.role !== 'guest' || isGlobal(peer.role);
   if (policy === 'staffOnly') return isGlobal(actor.role) || isGlobal(peer.role);
