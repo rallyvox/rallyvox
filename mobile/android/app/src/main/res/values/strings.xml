@@ -20,4 +20,8 @@
     <string name="action_unmute">Unmute</string>
     <string name="action_leave">Leave voice</string>
     <string name="mic_denied">Microphone permission is required for voice.</string>
+    <string name="connecting">Connecting to community…</string>
+    <string name="connect_failed">Could not reach the server. Check your network or address.</string>
+    <string name="retry">Retry</string>
+    <string name="switch_server">Switch server</string>
 </resources>

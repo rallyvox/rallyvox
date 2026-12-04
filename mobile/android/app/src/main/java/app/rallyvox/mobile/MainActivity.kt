@@ -12,15 +12,19 @@ import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 
 // 主界面:整页 WebView 加载用户连接的社区,界面全部复用网页端(手机版 375px 布局)
 class MainActivity : AppCompatActivity() {
@@ -32,16 +36,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private lateinit var loading: View
+    private lateinit var loadingHost: TextView
+    private lateinit var loadingSpinner: View
+    private lateinit var loadingStatus: TextView
+    private lateinit var loadingActions: View
     private lateinit var url: String
     private var origin: String? = null
+    private var pageFailed = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        webView = WebView(this)
-        val root = FrameLayout(this).apply { addView(webView) }
-        setContentView(root)
-        applySystemInsets(this, root)
+        setContentView(R.layout.activity_main)
+        applySystemInsets(this, findViewById(R.id.root))
+        webView = findViewById(R.id.webview)
+        loading = findViewById(R.id.loading)
+        loadingHost = findViewById(R.id.loading_host)
+        loadingSpinner = findViewById(R.id.loading_spinner)
+        loadingStatus = findViewById(R.id.loading_status)
+        loadingActions = findViewById(R.id.loading_actions)
+        findViewById<Button>(R.id.btn_retry).setOnClickListener { load(url) }
+        findViewById<Button>(R.id.btn_switch_server).setOnClickListener { openServerList() }
+        // 统一深浅底色,避免 WebView 首帧渲染前闪纯白
+        webView.setBackgroundColor(getColor(R.color.bg))
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -56,7 +74,7 @@ class MainActivity : AppCompatActivity() {
         }
         // 返回键:网页有历史就后退,没有就回服务器列表
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = if (webView.canGoBack()) webView.goBack() else openServerList()
+            override fun handleOnBackPressed() = if (!pageFailed && webView.canGoBack()) webView.goBack() else openServerList()
         })
         val initial = intent.getStringExtra(EXTRA_URL) ?: Servers.current(this)
         if (initial == null) {
@@ -90,7 +108,34 @@ class MainActivity : AppCompatActivity() {
     private fun load(next: String) {
         url = next
         origin = Servers.origin(next)
+        showLoading(next)
         webView.loadUrl(next)
+    }
+
+    private fun showLoading(target: String) {
+        pageFailed = false
+        loading.animate().cancel()
+        loading.alpha = 1f
+        loading.isVisible = true
+        loadingHost.text = Uri.parse(target).host ?: target
+        loadingSpinner.isVisible = true
+        loadingStatus.setText(R.string.connecting)
+        loadingActions.isVisible = false
+    }
+
+    private fun hideLoading() {
+        if (pageFailed || !loading.isVisible) return
+        loading.animate().alpha(0f).setDuration(180).withEndAction { loading.isVisible = false }.start()
+    }
+
+    private fun showLoadError() {
+        pageFailed = true
+        loading.animate().cancel()
+        loading.alpha = 1f
+        loading.isVisible = true
+        loadingSpinner.isVisible = false
+        loadingStatus.setText(R.string.connect_failed)
+        loadingActions.isVisible = true
     }
 
     // 当前主框架页面是不是用户连接的社区
@@ -166,7 +211,19 @@ class MainActivity : AppCompatActivity() {
 
     private val client = object : WebViewClient() {
         // 页面重新加载或跳走:原页面里的语音已随之结束,通知与保活一并收起
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = VoiceForegroundService.stop(this@MainActivity)
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            VoiceForegroundService.stop(this@MainActivity)
+        }
+
+        // 首帧可见即平滑淡出原生加载页(比等全部图片加载完更快,且零白屏)
+        override fun onPageCommitVisible(view: WebView, url: String) = hideLoading()
+
+        override fun onPageFinished(view: WebView, url: String) = hideLoading()
+
+        // 主框架连接失败:盖住系统默认白底报错页,给用户重试与切换服务器按钮
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) showLoadError()
+        }
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val target = request.url

@@ -17,4 +17,8 @@
     <string name="action_unmute">开麦</string>
     <string name="action_leave">离开语音</string>
     <string name="mic_denied">需要麦克风权限才能语音。</string>
+    <string name="connecting">正在连接社区…</string>
+    <string name="connect_failed">无法连接到社区，请检查网络或服务器地址。</string>
+    <string name="retry">重试</string>
+    <string name="switch_server">切换服务器</string>
 </resources>
