@@ -46,7 +46,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .desktop-app .win-controls .tb-button { width: 32px; }
 #m-settings { display: grid; }
 #m-me { display: grid; place-items: center; width: 36px; height: 38px; padding: 0; border: 0; border-radius: 8px; background: transparent; }
-#m-me .avatar { --size: 28px; box-shadow: 0 0 0 1.5px #ffffff8c; }
+#m-me .avatar { --size: 28px; box-shadow: 0 0 0 1.5px var(--line); }
 
 /* ===== 三、作战通知横幅:顶栏下面,任何 Tab 都看得到 ===== */
 #alert-banner { grid-area: alert; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 8px 12px; }
@@ -68,7 +68,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .tabbar {
   grid-area: tabs; display: grid; grid-template-columns: repeat(3, 1fr);
   height: calc(var(--tab-h) + var(--safe-b)); padding-bottom: var(--safe-b);
-  background: var(--panel); border-top: 1px solid var(--line);
+  background: var(--bar); border-top: 1px solid var(--line);
 }
 .tabbar button {
   position: relative; display: grid; justify-items: center; align-content: center; gap: 2px;
@@ -82,7 +82,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .tabbar button[aria-current]::before { content: ''; position: absolute; top: -1px; width: 28px; height: 3px; border-radius: 0 0 3px 3px; background: var(--green); }
 .tab-badge {
   position: absolute; top: 4px; left: calc(50% + 9px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 99px;
-  background: var(--green); color: #fff; font-size: var(--fs-xs); line-height: 17px; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--panel);
+  background: var(--green); color: #fff; font-size: var(--fs-xs); line-height: 17px; font-weight: 700; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px var(--bar);
 }
 .tab-badge.mention { background: var(--danger); }
 .tab-badge.quiet { background: var(--panel-2); color: var(--muted); font-weight: 600; }
@@ -93,7 +93,13 @@ html, body { overflow: hidden; overscroll-behavior: none; }
    不画每行的喇叭;顶层频道加重;子频道与频道里的人挂在左侧引导线上;频道行 46px 且上下留缝,手指粗也不容易点到隔壁 ===== */
 .side-head { height: 44px; padding: 0 8px 0 16px; font-size: var(--fs-sm); }
 .side-head .ghost-icon { width: 36px; height: 36px; }
-#sidebar-invite { min-height: 40px; margin: 10px 12px 0; }
+/* 邀请成员:手机上不单独占一行(整行按钮占地方,下面的频道树滚动时还会贴着它的下沿被裁掉半截),
+   用负外边距提进「频道」标题行,收成「+」左边的一颗图标按钮;没有「+」(不能建频道的人)时贴右。文字留给读屏,不显示 */
+#sidebar-invite { position: relative; align-self: flex-end; width: 36px; height: 36px; min-height: 36px; margin: -40px 46px 4px 0; padding: 0; border: 0; border-radius: 6px; background: transparent; -webkit-tap-highlight-color: transparent; }
+.side-head:has(#channel-add[hidden]) + #sidebar-invite { margin-right: 8px; }
+#sidebar-invite:active { background: var(--hover); }
+#sidebar-invite svg { width: 18px; height: 18px; }
+#sidebar-invite span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .channels { max-height: none; padding: 8px 10px calc(16px + var(--safe-b)); overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .branch { position: relative; }
 /* 子频道整组缩进并画引导线(层级靠线,不靠每行各自的缩进) */
@@ -153,12 +159,14 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 /* 自由说话时没有「按住说话」按钮:麦克风按钮加宽,里面显示实时音量条 */
 .statusbar:not(:has(.tap-talk)) .mic-btn:not(.off) { grid-column: 5 / 7; display: flex; gap: 6px; width: 104px; padding: 0 12px; border-radius: 22px; justify-content: flex-start; }
 .statusbar:not(:has(.tap-talk)) .mic-btn:not(.off) .mic-meter { display: block; flex: 1; }
-/* 按住说话:拇指最顺手的一颗,主色实心;按下变说话绿并外扩一圈 */
+/* 按住说话:拇指最顺手的一颗,主色实心;按下换成说话绿的浅底 + 内描边 + 绿字(不用实心亮绿与外扩光环:深色下白字看不清,整颗突然变色也太跳) */
 .statusbar .tap-talk {
   grid-column: 6; grid-row: 1 / 3; height: var(--touch); min-width: 96px; padding: 0 14px; border: 0; border-radius: 22px;
   background: var(--green); color: #fff; font-size: var(--fs-md); font-weight: 700; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
-.statusbar .tap-talk.active, .statusbar .tap-talk:active:not(:disabled) { background: var(--speak); color: #fff; box-shadow: 0 0 0 4px color-mix(in srgb, var(--speak) 28%, transparent); }
+.statusbar .tap-talk.active, .statusbar .tap-talk:active:not(:disabled) { background: color-mix(in srgb, var(--speak) 20%, var(--panel)); color: color-mix(in srgb, var(--speak) 60%, var(--text)); box-shadow: inset 0 0 0 2px var(--speak); }
+/* 按住类按钮(点击说话、定向喊话、广播)与说话方式切换:关掉浏览器自带的点按高亮——那是一个不跟圆角走的矩形色块,按下瞬间会在椭圆按钮上闪一个方形 */
+.talk-button, .vc-mode button { -webkit-tap-highlight-color: transparent; }
 .statusbar .panel-btn[data-action='settings'], .statusbar .panel-btn.hang { display: none; }
 #voice-expand { grid-column: 7; width: 36px; background: transparent; color: var(--muted); }
 #voice-expand svg { width: 20px; height: 20px; }
@@ -181,11 +189,15 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .stage .tile .avatar { --size: 28px; }
 .stage .tile .who { max-width: 8em; }
 .stage-empty { flex: 1 0 auto; }
-.stage .tile ~ .stage-empty { position: sticky; right: 0; flex: none; margin-left: auto; padding-left: 12px; background: linear-gradient(90deg, transparent, var(--panel-2) 12px); }
-.stage .tile ~ .stage-empty .grow { display: none; }
+/* 看的不是自己所在的频道(头像条后面跟着「切换」按钮):头像改为折行(最多露两行半,多了在条内上下滑),提示与按钮独占下面一行,不再悬浮压住头像 */
+.stage:has(.tile ~ .stage-empty) { flex-wrap: wrap; max-height: 148px; overflow: hidden auto; }
+/* 这一行吸在头像条的底边:人多(或麦序面板很高)要在条内上下滑时,「切换」按钮始终看得见;它独占整行,不会横向压住头像 */
+.stage .tile ~ .stage-empty { flex: 1 0 100%; position: sticky; bottom: 0; padding: 4px 0 2px; background: var(--panel-2); }
 .stage .button.primary { height: 34px; min-height: 34px; border-radius: 17px; }
 /* 麦序频道:排麦面板单独占一行,下面的头像改为折行 */
 .stage:has(.queue-panel) { flex-wrap: wrap; overflow-x: visible; }
+/* 看别的麦序频道:排麦面板本身就接近 148px,高度上限放宽,不把面板、头像和「切换」按钮裁出去 */
+.stage:has(.queue-panel):has(.tile ~ .stage-empty) { max-height: 45dvh; }
 .app.stage-off .stage > .tile, .app.stage-off .stage > .queue-panel { display: none; }
 .app.stage-off .stage:not(:has(.stage-empty)) { display: none; }
 .messages { padding: 10px 10px 22px; overscroll-behavior: contain; }
@@ -261,7 +273,7 @@ body:has(#context-menu:not([hidden])) #sheet-backdrop, body:has(#profile-card:no
 #context-menu:not([hidden]), #profile-card:not([hidden]) { animation: sheet-up .2s ease-out; }
 #context-menu { padding: 8px 10px calc(12px + var(--safe-b)); }
 /* 顶上一小段拖拽指示条 */
-#context-menu::before, .statusbar.expanded::before { content: ''; display: block; width: 36px; height: 4px; margin: 0 auto 8px; border-radius: 2px; background: var(--line); }
+#context-menu::before, .statusbar.expanded::before { content: ''; display: block; width: 36px; height: 4px; margin: 0 auto 8px; border-radius: 2px; background: var(--track); }
 .statusbar.expanded::before { grid-area: grip; margin-bottom: -4px; }
 #context-menu header { padding: 6px 10px 10px; font-size: var(--fs-md); }
 #context-menu button { min-height: 46px; gap: 12px; padding: 0 12px; border-radius: 10px; font-size: var(--fs-md); }

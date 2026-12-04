@@ -2773,6 +2773,8 @@ document.addEventListener('input', event => {
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   $('#theme-toggle use').setAttribute('href', theme === 'dark' ? '#i-sun' : '#i-moon');
+  // 手机浏览器的状态栏颜色跟着轻顶栏(--bar)走
+  document.querySelector('meta[name=theme-color]').setAttribute('content', theme === 'dark' ? '#0b0d11' : '#f4f6f9');
 }
 applyTheme(document.documentElement.dataset.theme);
 $('#theme-toggle').onclick = () => {

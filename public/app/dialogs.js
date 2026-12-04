@@ -364,7 +364,6 @@ export function initDialogs(ctx) {
     const color = localStorage.getItem('echo-accent') || ctx.state.guild?.accent || '';
     if (color) document.documentElement.style.setProperty('--accent', color);
     else document.documentElement.style.removeProperty('--accent');
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', color || '#0284c7');
   }
   // customId:自定义颜色框的 id(社区资料与新建社区两处各自一个,不能重名)
   function renderAccents(row, value, customId) {
