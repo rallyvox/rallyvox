@@ -36,6 +36,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 唤起:rallyvox://open?url=<编码后的完整地址>(网页「在客户端打开」与 IT 分发的链接),先预检再打开 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rallyvox" android:host="open" />
+            </intent-filter>
         </activity>
 
         <!-- 旋转 / 深浅切换不重建,语音不中断 -->

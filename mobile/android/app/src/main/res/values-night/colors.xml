@@ -8,4 +8,5 @@
     <color name="muted">#8B93A1</color>
     <color name="accent">#0EA5E9</color>
     <color name="on_accent">#FFFFFF</color>
+    <color name="danger">#E5484D</color>
 </resources>

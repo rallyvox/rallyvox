@@ -25,4 +25,12 @@ class RallyVoxBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun requestIgnoreBatteryOptimization() = onCommunity { Battery.request(activity) }
+
+    // 网页首次状态处理完(登录页、主界面或开服向导已就绪):淡出原生加载页
+    @JavascriptInterface
+    fun onAppReady() = onCommunity { activity.onAppReady() }
+
+    // 网页「无法访问麦克风」引导里的「去开启麦克风权限」
+    @JavascriptInterface
+    fun requestMicPermission() = onCommunity { activity.requestMicPermission() }
 }

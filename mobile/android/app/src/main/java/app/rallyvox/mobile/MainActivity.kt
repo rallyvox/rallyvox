@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -19,7 +20,6 @@ import android.webkit.WebViewClient
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -128,6 +128,14 @@ class MainActivity : AppCompatActivity() {
         loading.animate().alpha(0f).setDuration(180).withEndAction { loading.isVisible = false }.start()
     }
 
+    // 社区页面等网页报告 onAppReady(首次状态处理完)再淡出加载页,免得先闪出半截界面;旧版服务器不会报告,4 秒兜底
+    private val readyFallback = Runnable { hideLoading() }
+
+    fun onAppReady() {
+        loading.removeCallbacks(readyFallback)
+        hideLoading()
+    }
+
     private fun showLoadError() {
         pageFailed = true
         loading.animate().cancel()
@@ -164,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         }.filterNot { granted(it) }
         askedOptional = true
         if (wanted.isEmpty()) return done()
+        if (Manifest.permission.RECORD_AUDIO in wanted) permissionPrefs().edit().putBoolean("micAsked", true).apply()
         // 已有一次申请在等用户选:排在它后面,不重复弹窗
         val previous = afterPermissions
         afterPermissions = { previous?.invoke(); done() }
@@ -174,6 +183,16 @@ class MainActivity : AppCompatActivity() {
     fun enterVoice(guild: String, room: String, muted: Boolean) =
         withVoicePermissions { VoiceForegroundService.update(this, guild, room, muted) }
 
+    private fun permissionPrefs() = getSharedPreferences("permissions", MODE_PRIVATE)
+
+    // 网页「无法访问麦克风」引导里的按钮:系统还会弹授权框就直接申请;问过且已被永久拒绝(不再弹框)就打开本应用的系统权限详情页
+    fun requestMicPermission() {
+        if (granted(Manifest.permission.RECORD_AUDIO)) return
+        if (permissionPrefs().getBoolean("micAsked", false) && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        } else withVoicePermissions {}
+    }
+
     // ===== 选图(聊天发图的 <input type="file">)=====
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val fileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -182,18 +201,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val chrome = object : WebChromeClient() {
-        // 只给当前社区页面放行麦克风,且先拿到系统 RECORD_AUDIO 权限;其他来源或其他资源一律拒绝
+        // 只给当前社区页面放行麦克风,且先拿到系统 RECORD_AUDIO 权限;其他来源或其他资源一律拒绝。
+        // 已有系统权限就直接放行(不再等通知 / 蓝牙这些可选权限的弹窗);被拒时由网页的「无法访问麦克风」引导接手
         override fun onPermissionRequest(request: PermissionRequest) {
             if (Servers.origin(request.origin.toString()) != origin || !request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
                 return request.deny()
             }
+            if (granted(Manifest.permission.RECORD_AUDIO)) return request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
             withVoicePermissions {
-                if (granted(Manifest.permission.RECORD_AUDIO)) {
-                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                } else {
-                    request.deny()
-                    Toast.makeText(this@MainActivity, R.string.mic_denied, Toast.LENGTH_SHORT).show()
-                }
+                if (granted(Manifest.permission.RECORD_AUDIO)) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
             }
         }
 
@@ -215,10 +231,12 @@ class MainActivity : AppCompatActivity() {
             VoiceForegroundService.stop(this@MainActivity)
         }
 
-        // 首帧可见即平滑淡出原生加载页(比等全部图片加载完更快,且零白屏)
-        override fun onPageCommitVisible(view: WebView, url: String) = hideLoading()
-
-        override fun onPageFinished(view: WebView, url: String) = hideLoading()
+        // 社区页面加载完后等网页报告 onAppReady 再淡出原生加载页(4 秒兜底);站外页面(SSO 登录等)不会报告,加载完即淡出
+        override fun onPageFinished(view: WebView, url: String) {
+            if (Servers.origin(url) != origin) return hideLoading()
+            loading.removeCallbacks(readyFallback)
+            loading.postDelayed(readyFallback, 4000)
+        }
 
         // 主框架连接失败:盖住系统默认白底报错页,给用户重试与切换服务器按钮
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {

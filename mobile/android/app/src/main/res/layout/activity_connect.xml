@@ -51,14 +51,48 @@
             android:textColor="@color/text"
             android:textColorHint="@color/muted" />
 
+        <!-- 剪贴板里像是 https 链接时的一键填入条(不自动填) -->
+        <TextView
+            android:id="@+id/clip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/card"
+            android:clickable="true"
+            android:focusable="true"
+            android:padding="12dp"
+            android:text="@string/clipboard_paste"
+            android:textColor="@color/accent"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/connect_hint"
+            android:textColor="@color/muted"
+            android:textSize="12sp" />
+
+        <!-- 地址为空、预检进行中时不可点 -->
         <Button
             android:id="@+id/connect"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:backgroundTint="@color/accent"
+            android:enabled="false"
             android:text="@string/connect"
             android:textColor="@color/on_accent" />
+
+        <!-- 预检中 / 预检没通过的原因 -->
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textSize="13sp"
+            android:visibility="gone" />
 
         <TextView
             android:layout_width="wrap_content"

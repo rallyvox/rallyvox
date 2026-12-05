@@ -2,7 +2,14 @@
 <resources>
     <string name="connect_title">连接社区</string>
     <string name="connect">连接</string>
-    <string name="invalid_url">请输入有效的 http(s) 地址。</string>
+    <string name="invalid_url">请输入有效的 HTTPS 地址。只有本机回环地址可以使用 HTTP。</string>
+    <string name="connect_hint">服务器地址请向社区管理员获取，也可以直接粘贴邀请链接。</string>
+    <string name="clipboard_paste">粘贴剪贴板中的链接</string>
+    <string name="checking">正在检查服务器…</string>
+    <string name="probe_unreachable">无法连接到该服务器，请检查地址与网络。</string>
+    <string name="probe_not_rallyvox">该地址不是 RallyVox 服务器，请向社区管理员确认。</string>
+    <string name="probe_tls">服务器的 HTTPS 证书无效或不受信任，请联系服主。</string>
+    <string name="switch_confirm">此链接要把 RallyVox 从 %1$s 切换到另一台服务器 %2$s。请确认是你信任的社区地址，再点「连接」。</string>
     <string name="recent">最近连接</string>
     <string name="recent_empty">还没有连接过的社区。</string>
     <string name="remove">删除</string>
@@ -16,7 +23,6 @@
     <string name="action_mute">静音</string>
     <string name="action_unmute">开麦</string>
     <string name="action_leave">离开语音</string>
-    <string name="mic_denied">需要麦克风权限才能语音。</string>
     <string name="connecting">正在连接社区…</string>
     <string name="connect_failed">无法连接到社区，请检查网络或服务器地址。</string>
     <string name="retry">重试</string>

@@ -5,7 +5,14 @@
     <string name="server_hint" translatable="false">https://voice.example.com</string>
     <string name="connect_title">Connect to a community</string>
     <string name="connect">Connect</string>
-    <string name="invalid_url">Enter a valid http(s) address.</string>
+    <string name="invalid_url">Enter a valid HTTPS address. HTTP is allowed only for this device (localhost).</string>
+    <string name="connect_hint">Ask your community admin for the server address. You can also paste an invite link.</string>
+    <string name="clipboard_paste">Paste the link from your clipboard</string>
+    <string name="checking">Checking the server…</string>
+    <string name="probe_unreachable">Could not reach this server. Check the address and your network.</string>
+    <string name="probe_not_rallyvox">This address is not a RallyVox server. Check with your community admin.</string>
+    <string name="probe_tls">The server’s HTTPS certificate is invalid or untrusted. Contact the server owner.</string>
+    <string name="switch_confirm">This link switches RallyVox from %1$s to another server, %2$s. Make sure you trust this address, then tap Connect.</string>
     <string name="recent">Recent</string>
     <string name="recent_empty">No communities yet.</string>
     <string name="remove">Remove</string>
@@ -19,7 +26,6 @@
     <string name="action_mute">Mute</string>
     <string name="action_unmute">Unmute</string>
     <string name="action_leave">Leave voice</string>
-    <string name="mic_denied">Microphone permission is required for voice.</string>
     <string name="connecting">Connecting to community…</string>
     <string name="connect_failed">Could not reach the server. Check your network or address.</string>
     <string name="retry">Retry</string>
