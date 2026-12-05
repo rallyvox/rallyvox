@@ -13,7 +13,7 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 | Scope | Allowed Endpoints |
 | --- | --- |
 | `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans`, `GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge`, `POST /api/v1/groups` |
+| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge`, `POST /api/v1/groups`, `POST /api/v1/role-names`, `POST /api/v1/rooms/:id/access` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics` (read-only operational health; unchecked by default) |
 | `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs`, `GET /api/v1/voice-logs` (read-only security audit; unchecked by default) |
@@ -44,6 +44,9 @@ Content-Type: application/json
 | 401 | `err.botToken` | Missing, invalid, or revoked token |
 | 403 | `err.botScope` | Token lacks the required scope |
 | 400 | `err.groupName` | Empty access group name |
+| 400 | `err.roleName` | Role display name longer than 20 characters or containing control characters or `` < > & " ' ` `` (see 3.15) |
+| 400 | `err.seeNeedHidden` / `err.hiddenNeedRole` | A channel with a visibility rule cannot be unhidden / a channel without join or visibility rules cannot be hidden (see 3.16) |
+| 400 | `err.reception` | The reception channel cannot have join or visibility limits, and its parent cannot be hidden (see 3.16) |
 | 403 | `err.botLocalOnly` | `BOT_API_LOCAL_ONLY=1` is set and the request came through a reverse proxy or from a public address |
 | 403 | `err.botProtectedRole` | Target member is OW / VP / MA (VP / MA can be removed when the community allows it; see 3.5) |
 | 403 | `err.botCrossGuild` | Issuing an activation link for a member who also belongs to other communities (or is the site admin); see 3.4 |
@@ -51,8 +54,10 @@ Content-Type: application/json
 | 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
 | 404 | `err.groupMissing` | The access group to rename does not exist |
+| 404 | `err.roomMissing` | Channel not found |
 | 409 | `err.eveBoundOther` | An external character is already bound to another member (including more than one holder, or a holder in another community or the site admin; see 3.3) |
 | 409 | `err.groupDuplicate` / `err.groupLimit` | Duplicate access group name / already 100 groups |
+| 409 | `err.roleNameDuplicate` | Two roles would share a display name (see 3.15) |
 | 409 | `err.memberLimit` | Instance reached the 500-member limit |
 | 413 | `err.tooLarge` | Request body too large |
 | 429 | `err.botRate` | Rate limit exceeded |
@@ -66,15 +71,16 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 ```json
 {
   "guild": { "name": "Alpha Fleet", "number": 12345678, "reception": "<room-id>", "lang": "en", "timeZone": "UTC" },
-  "rooms": [{ "id": "<id>", "num": 1001, "name": "Lobby", "parent": null, "mode": "free", "minRole": null, "hidden": false, "allowedGroups": [] }],
+  "rooms": [{ "id": "<id>", "num": 1001, "name": "Lobby", "parent": null, "mode": "free", "hidden": false, "minRole": null, "allowedGroups": [], "seeMinRole": null, "seeGroups": [], "peekMinRole": null, "peekGroups": [] }],
   "groups": [{ "id": "<group-id>", "name": "Supers" }],
-  "roles": [{ "id": "ca", "name": "子频道管理员", "nameEn": "Channel Admin" }]
+  "roles": [{ "id": "ca", "name": "子频道管理员", "nameEn": "Channel Admin" }],
+  "roleNames": { "ma": "Commander" }
 }
 ```
 
 `rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by MA or above and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
 
-`groups` lists every access group of the community (created under Community settings → Access & invites → Access groups, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join.
+`groups` lists every access group of the community (created under Community settings → Access & invites → Access groups, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join; `seeMinRole` / `seeGroups` and `peekMinRole` / `peekGroups` are the channel's visibility and occupancy rules (see 3.16). `roleNames` holds this community's custom role display names (see 3.15), `{}` when none are set.
 
 `roles` lists only the 5 bot-assignable roles. Use `rooms[].id` for `ca` / `ca2` `scope` (`parent: null` indicates a top-level channel).
 
@@ -327,6 +333,49 @@ Incrementally pulls this community's voice join / move / leave records for atten
 
 - `action`: `join` joined voice, `move` switched channels in the same community (`fromRoomId` / `fromRoomName` are the previous channel, `null` for other actions), `leave` left voice.
 - `userName` / `roomName` are the names at the time of the record. As in 3.1, records from hidden channels are included; do not forward them to regular members as is.
+
+### 3.15 `POST /api/v1/role-names` (`members:write`)
+
+Shows roles under your external system's names in this community's UI (for example, MA shown as a squad name). **Display only; permissions do not change.** Custom names are sent only in the signed-in snapshot of this community's members (`guild.roleNames`). Signed-out pages, public static files, other communities and temporary guests never receive them.
+
+```json
+{ "roleNames": { "ma": "Commander", "ca": "Squad Lead", "member": "" } }
+```
+
+- Keys are `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip` / `guest`; only the roles you send change. An empty string restores the default name. Unknown keys or non-string values return `400 err.params`.
+- After trimming, names are at most 20 characters and cannot contain control characters or `` < > & " ' ` ``; otherwise `400 err.roleName`.
+- No two roles may end up with the same display name (case-insensitive). Roles still using their default are compared by their Chinese and English full and short names (such as 全频道管理员, Server Admin, MA); otherwise `409 err.roleNameDuplicate`. Nothing is saved unless the whole request is valid.
+- Short codes such as OW / VP / MA / CA / CA2 are not replaced in the UI. Each change writes one audit log entry. Returns `200`:
+
+```json
+{ "roleNames": { "ma": "Commander", "ca": "Squad Lead" }, "changed": ["ma", "ca"] }
+```
+
+`roleNames` is the community's full set of custom names after the change; `changed` lists the roles this request actually changed.
+
+### 3.16 `POST /api/v1/rooms/:id/access` (`members:write`)
+
+Sets a channel's three independent access rules. Each rule is a minimum role plus access groups: every condition you set must be met, and holding any one of the listed groups is enough. A rule with neither set is off.
+
+| Rule | Fields | Meaning |
+| --- | --- | --- |
+| Join | `minRole`, `allowedGroups` | Who can join the channel; same as Who can join and Only these access groups can join on the web (admins who manage the channel are not limited) |
+| Visible | `seeMinRole`, `seeGroups` | Who can see a hidden channel. When set, it alone decides visibility, so members can see a channel they cannot join. The channel owner always sees it; other admins are not exempt. Subchannels of a channel you cannot see stay hidden too |
+| Occupants | `peekMinRole`, `peekGroups` | Who can see how many people are in the channel and who they are. Overrides the community-wide setting for other channels' members, stricter or looser; the channel owner and members already in the channel always see them |
+
+```json
+{ "minRole": "ma", "seeGroups": ["<group id>"], "peekMinRole": "vp", "peekGroups": ["<group id>"] }
+```
+
+- Only the fields you send change. Roles take `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip` (not `guest`); `""` or `null` clears them. Groups take an array of existing group ids in this community (up to 100); `[]` clears them. `hidden` is a boolean. Invalid values return `400 err.params`; an unknown channel returns `404 err.roomMissing`.
+- Consistency: a channel with a visibility rule is hidden automatically, and `hidden: false` then returns `400 err.seeNeedHidden` (on the web, Hide this channel is greyed out and stays checked, and the external rules are shown read-only). Hiding needs a join or visibility rule; `hidden: true` without either returns `400 err.hiddenNeedRole`, and clearing all rules unhides the channel.
+- The reception channel cannot have join or visibility limits, and its parent cannot be hidden (`400 err.reception`); occupancy rules are allowed.
+- After saving, anyone in the channel or its subchannels who may no longer stay is moved back to the reception channel with a notice, and online members' views update live. Each change writes one audit log entry (entries about hidden channels are shown only to members who can see them).
+- Access groups used by any of the three rules cannot be deleted on the web (`409 err.groupInUse`). Returns `200`:
+
+```json
+{ "room": { "id": "<channel id>", "name": "War Room", "hidden": true, "minRole": "ma", "allowedGroups": [], "seeMinRole": null, "seeGroups": ["<group id>"], "peekMinRole": "vp", "peekGroups": ["<group id>"] }, "changed": true }
+```
 
 ## 4. Integration Guides
 

@@ -4,7 +4,7 @@ import { createReadStream, statSync, unlink } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
-import { canAssignGroup, canManageGroups, canSeeRoom, canUseNameColor, maxGroups, dmPolicies, localizedInitialRooms, nameColors, visibilityRoles } from '../public/model.js';
+import { canAssignGroup, canManageGroups, canSeeRoom, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
@@ -53,7 +53,7 @@ function roomGroups(g, actor, user, value, before = []) {
   if (!user.superAdmin && changed.some(id => !canAssignGroup(actor, id, g.rooms))) reject(403, 'err.groupDenied');
   return ids;
 }
-const groupNames = (g, ids) => ids.map(id => g.settings.groups.find(group => group.id === id).name).join('、');
+export const groupNames = (g, ids) =>ids.map(id => g.settings.groups.find(group => group.id === id).name).join('、');
 
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
@@ -184,7 +184,7 @@ export const routes = {
     const save = (groups, code, name, rest = {}, groupIds = []) => persistGuild(g, withLog({ ...g, ...rest, settings: { ...g.settings, groups } }, actor, code, { name }, '', {}, logMeta(g, [], groupIds)));
     if (input.delete !== undefined) {
       const group = target(input.delete);
-      if (g.rooms.some(room => room.allowedGroups?.includes(group.id))) reject(409, 'err.groupInUse');
+      if (g.rooms.some(room => ruleGroups(room).includes(group.id))) reject(409, 'err.groupInUse');
       // 成员身上的这个组一并清掉
       const members = g.members.map(item => (item.groups?.includes(group.id) ? { ...item, groups: item.groups.filter(id => id !== group.id) } : item));
       return save(list.filter(item => item !== group), 'log.groupDelete', group.name, { members }, [group.id]);
@@ -311,7 +311,7 @@ export const routes = {
     }
     if (input.reception !== undefined) {
       // 隐藏频道下的二级频道也不能当接待频道(游客看不到它)
-      if (!g.rooms.some(room => room.id === input.reception && ((!room.minRole && !room.allowedGroups?.length) || room.id === g.settings.reception) && !g.rooms.find(item => item.id === room.parent)?.hidden)) reject(400, 'err.reception');
+      if (!g.rooms.some(room => room.id === input.reception && ((!room.minRole && !room.allowedGroups?.length && !room.hidden) || room.id === g.settings.reception) && !g.rooms.find(item => item.id === room.parent)?.hidden)) reject(400, 'err.reception');
       settings.reception = input.reception;
     }
     if (typeof input.guestsReceptionOnly === 'boolean') settings.guestsReceptionOnly = input.guestsReceptionOnly;
@@ -425,11 +425,13 @@ export const routes = {
       if (ids.length && room.id === receptionRoom(g).id) reject(400, 'err.reception');
       next.allowedGroups = ids.length ? ids : undefined;
     }
-    // 隐藏频道:须设了进入权限或权限组,且不是接待频道;两者都清空时自动取消隐藏;改完后操作者自己须仍看得到它
+    // 隐藏频道:须设了进入权限、权限组或可见规则,且不是接待频道;都没有时自动取消隐藏;改完后操作者自己须仍看得到它。
+    // 可见规则(外部接口设的 seeMinRole / seeGroups)只对隐藏频道有意义:设了它的频道不能在这里取消隐藏
     if (input.hidden !== undefined && typeof input.hidden !== 'boolean') reject(400, 'err.params');
-    if (input.hidden === true && ((!next.minRole && !next.allowedGroups) || room.id === receptionRoom(g).id || room.id === receptionRoom(g).parent)) reject(400, 'err.hiddenNeedRole');
+    if (input.hidden === false && hasSeeRule(room)) reject(400, 'err.seeNeedHidden');
+    if (input.hidden === true && ((!next.minRole && !next.allowedGroups && !hasSeeRule(room)) || room.id === receptionRoom(g).id || room.id === receptionRoom(g).parent)) reject(400, 'err.hiddenNeedRole');
     if (input.hidden !== undefined) next.hidden = input.hidden || undefined;
-    if (!next.minRole && !next.allowedGroups) next.hidden = undefined;
+    if (!next.minRole && !next.allowedGroups && !hasSeeRule(room)) next.hidden = undefined;
     const groupsChanged = (next.allowedGroups || []).join() !== (room.allowedGroups || []).join();
     // 按组隐藏只有 OW / VP / 站长能开或改:给设了组的频道开隐藏,或改动隐藏频道的权限组
     if (!canManageGroups(actor) && !user.superAdmin && ((next.hidden && next.allowedGroups && !room.hidden) || ((next.hidden || room.hidden) && groupsChanged))) reject(403, 'err.groupPermission');

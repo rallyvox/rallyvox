@@ -1,5 +1,5 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
-import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom,canShout, isGlobal, manages, modes, rank, roles, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
+import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom,canShout, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, setHtml } from '../overlay-view.js';
 
@@ -39,8 +39,8 @@ export function initDialogs(ctx) {
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     setHtml($('#log-list'), ctx.state.logs.length ? [...ctx.state.logs].reverse().map(log => {
-      const action = log.actionCode ? t(ctx.lang, log.actionCode, log.actionParams) : log.action;
-      const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, entry.params)).join(tr('app.list.separator')) : log.detail;
+      const action = log.actionCode ? t(ctx.lang, log.actionCode, ctx.withRoleNames(log.actionParams)) : log.action;
+      const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, ctx.withRoleNames(entry.params))).join(tr('app.list.separator')) : log.detail;
       return `<div class="ban-row"><div><strong>${nameClip(log.actorName)} ${esc(action)}${log.targetName ? ` ${nameClip(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
     }).join('') : `<p class="empty">${tr('app.logs.empty')}</p>`);
   }
@@ -235,7 +235,7 @@ export function initDialogs(ctx) {
     $('#guild-leave').hidden = role === 'owner' || ctx.state.account.temp;
     $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
     // 防间谍两项:只有 OW / VP 或站长能改;MA 只读置灰(禁用的下拉不随表单提交,服务端保留原值)
-    const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: tr(roles[id].name) })])]
+    const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(id) })])]
       .map(([id, label]) => `<option value="${id}"${id === current ? ' selected' : ''}>${label}</option>`).join('');
     access.elements.countMinRole.innerHTML = privacyOptions('app.privacy.countAll', guild.countMinRole);
     access.elements.peekMinRole.innerHTML = privacyOptions('app.privacy.peekAll', guild.peekMinRole);
@@ -433,7 +433,7 @@ export function initDialogs(ctx) {
     renderTempLinks();
     const invites = ctx.state.invites.filter(item => item.kind !== 'temp');
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
-    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${tr(roles[item.role].name)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: nameClip(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
+    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${ctx.roleLabel(item.role)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: nameClip(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
   }
   $('#invites-open').onclick = $('#sidebar-invite').onclick = () => openGuildSettings('access');
 
@@ -510,7 +510,7 @@ export function initDialogs(ctx) {
 
   // 身份选项:CA 需选子频道,CA2 需选二级子频道,只列出自己管理的
   // 进入权限:「仅频道所有者」只列给 OW(或编辑本来就是 OW 级的频道时),免得别人误选后自己进不去、开隐藏时被拒
-  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && (id !== 'owner' || ctx.state.member.role === 'owner' || current === 'owner')).map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: tr(roles[id].name) })}</option>`).join('')}`;
+  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && (id !== 'owner' || ctx.state.member.role === 'owner' || current === 'owner')).map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(id) })}</option>`).join('')}`;
   function syncScope() {
     const form = $('#role-form');
     const role = form.elements.role.value;
@@ -542,6 +542,12 @@ export function initDialogs(ctx) {
   // 编辑本来就按组隐藏的频道时置灰保留原状(置灰的不随表单提交,服务端保持不变)
   function syncHidden(form, reception) {
     const box = form.elements.hidden;
+    // 外部系统设了可见规则的频道必须隐藏:置灰并保持勾选(置灰的不随表单提交)
+    if (form.dataset.seeRule) {
+      box.disabled = box.checked = true;
+      box.closest('label').hidden = false;
+      return;
+    }
     const groups = pickedGroups(form).length > 0;
     const manager = Boolean(canManageGroups(ctx.state.member) || ctx.state.superAdmin);
     box.disabled = groups && !manager && form.dataset.groupHidden === '1';
@@ -588,6 +594,13 @@ export function initDialogs(ctx) {
     form.elements.minRole.closest('label').hidden = room.id === ctx.state.guild?.reception;
     form.elements.hidden.checked = Boolean(room.hidden);
     form.dataset.groupHidden = room.hidden && room.allowedGroups?.length ? '1' : '';
+    // 外部系统设的可见 / 看人数规则(Bot API rooms/:id/access)只读显示;最低身份与权限组要同时满足,组之间满足其一
+    form.dataset.seeRule = hasSeeRule(room) ? '1' : '';
+    const rule = (minRole, groups) => [minRole && tr(minRole === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(minRole) }),
+      (groups || []).map(id => esc(groupList().find(group => group.id === id)?.name || '')).filter(Boolean).join(' / ')].filter(Boolean).join(' + ');
+    const lines = [hasSeeRule(room) && tr('app.room.seeRule', { value: rule(room.seeMinRole, room.seeGroups) }), hasPeekRule(room) && tr('app.room.peekRule', { value: rule(room.peekMinRole, room.peekGroups) })].filter(Boolean);
+    $('#room-rules').hidden = !lines.length;
+    setHtml($('#room-rules'), lines.length ? [...lines, tr('app.room.externalRules')].join('<br>') : '');
     form.elements.minRole.onchange = () => syncHidden(form, room.id === ctx.state.guild?.reception);
     fillRoomGroups(form, room.allowedGroups || [], room.id === ctx.state.guild?.reception);
     form.elements.minRole.onchange();
@@ -606,7 +619,7 @@ export function initDialogs(ctx) {
     const manage = Boolean(canManageGroups(ctx.state.member) || ctx.state.superAdmin);
     $('#group-form').hidden = !manage;
     setHtml($('#group-list'), groupList().length ? groupList().map(group => {
-      const summary = tr('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => item.allowedGroups?.includes(group.id)).length });
+      const summary = tr('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => ruleGroups(item).includes(group.id)).length });
       const actions = manage && freeGroup(group.id) ? `<button class="button" type="button" data-group-rename="${esc(group.id)}">${tr('app.groups.rename')}</button><button class="button" type="button" data-group-delete="${esc(group.id)}">${tr('app.groups.delete')}</button>` : '';
       return `<div class="ban-row"><div><strong class="truncate" title="${esc(group.name)}">${esc(group.name)}</strong><small class="truncate">${summary}</small></div>${actions}</div>`;
     }).join('') : `<p class="empty">${tr('app.groups.empty')}</p>`);
@@ -791,9 +804,9 @@ export function initDialogs(ctx) {
   function openRoleDialog(member) {
     const id = member.id;
     const form = $('#role-form');
-    $('#role-subject').textContent = tr('app.member.currentRole', { name: member.name, role: tr(roles[member.role].name) });
+    $('#role-subject').textContent = tr('app.member.currentRole', { name: member.name, role: ctx.roleLabel(member.role) });
     form.elements.member.value = id;
-    form.elements.role.innerHTML = assignable(ctx.state.member.role, member.role).map(role => `<option value="${role}" ${role === member.role ? 'selected' : ''}>${tr(roles[role].short)} · ${tr(roles[role].name)}</option>`).join('');
+    form.elements.role.innerHTML = assignable(ctx.state.member.role, member.role).map(role => `<option value="${role}" ${role === member.role ? 'selected' : ''}>${ctx.roleLabel(role, true)} · ${ctx.roleLabel(role)}</option>`).join('');
     syncScope();
     $('#role-dialog').showModal();
   };

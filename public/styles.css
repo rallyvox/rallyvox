@@ -264,7 +264,7 @@ a.button.block { display: flex; }
 .priority-mark svg { width: 13px; height: 13px; }
 
 /* ===== 马甲与头像 ===== */
-.badge { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 0 6px; height: 18px; border-radius: 4px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+.badge { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 100%; padding: 0 6px; height: 18px; border-radius: 4px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
   color: color-mix(in srgb, var(--badge) var(--ink-mix), var(--ink-base));
   background: color-mix(in srgb, var(--badge) 18%, transparent); }
 .diamond { width: 5px; height: 5px; border-radius: 1px; background: var(--badge); transform: rotate(45deg); }

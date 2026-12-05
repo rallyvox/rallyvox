@@ -76,7 +76,7 @@ export function initIntegrations(ctx) {
   // ===== EVE 集成设置(MA+) =====
   let eveDraft;
   const eveRoles = ['member', 'vip', 'guest'];
-  const roleOptions = (list, value) => list.map(role => `<option value="${role}"${role === value ? ' selected' : ''}>${esc(tr(roles[role].name))}</option>`).join('');
+  const roleOptions = (list, value) => list.map(role => `<option value="${role}"${role === value ? ' selected' : ''}>${ctx.roleLabel(role)}</option>`).join('');
   const eveMain = () => ctx.state.account?.identities?.find(item => item.provider === 'eve' && item.main);
   function openEve() {
     const cfg = ctx.state.plugins.eve;

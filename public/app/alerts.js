@@ -50,7 +50,7 @@ export function initAlerts(ctx) {
   const nameOf = id => members().find(member => member.id === id)?.name || tr('app.member.left');
   function alertScopeText(alert) {
     if (alert.scope.type === 'all') return tr('app.alert.scopeAll');
-    if (alert.scope.type === 'roles') return alert.scope.roles.map(role => tr(roles[role].name)).join(tr('app.list.separator'));
+    if (alert.scope.type === 'roles') return alert.scope.roles.map(role => ctx.roleLabel(role)).join(tr('app.list.separator'));
     return alert.scope.rooms.map(roomName).join(tr('app.list.separator'));
   }
 
@@ -254,7 +254,7 @@ export function initAlerts(ctx) {
     const type = alertForm.elements.scope.value;
     const pick = $('#alert-pick');
     pick.toggleAttribute('hidden', type === 'all');
-    const options = type === 'roles' ? Object.keys(roles).map(role => [role, tr(roles[role].name)])
+    const options = type === 'roles' ? Object.keys(roles).map(role => [role, ctx.roleLabel(role)])
       : rooms().filter(room => manages(ctx.state.member, room)).map(room => [room.id, room.name]);
     pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
   }

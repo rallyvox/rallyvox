@@ -3,11 +3,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
-import { activeSeconds, isGlobal, levelOf, maxGroups, roles } from '../public/model.js';
-import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { activeSeconds, hasSeeRule, isGlobal, levelOf, maxGroups, roles, ruleGroups } from '../public/model.js';
+import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { publishAlert } from './alerts.mjs';
 import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
+import { groupNames } from './rooms.mjs';
 
 // ===== EVE 集成(每个社区各自配置):角色归属刷新、规则同步、退团处置 =====
 const eveStates = new Map();
@@ -193,8 +194,12 @@ function botMember(member) {
     voiceSeconds: Math.floor(member.voiceSeconds || 0), weekVoiceSeconds: Math.floor(weekSeconds(member)), active: weekSeconds(member) >= activeSeconds, level: levelOf(member.voiceSeconds) };
 }
 
+// 频道的三条访问规则(进入 / 可见 / 看人数),meta 与 rooms/:id/access 共用
+const roomAccess = room => ({ hidden: Boolean(room.hidden), minRole: room.minRole || null, allowedGroups: room.allowedGroups || [], seeMinRole: room.seeMinRole || null, seeGroups: room.seeGroups || [],
+  peekMinRole: room.peekMinRole || null, peekGroups: room.peekGroups || [] });
+
 // Bot 看到的黑名单条目:不含设备指纹
-const botBan = ban => ({ id: ban.id, name: ban.name, userId: ban.userId || null, externalIds: ban.externalIds || [], reason: ban.reason || '', by: ban.by || '', at: ban.at });
+const botBan =ban => ({ id: ban.id, name: ban.name, userId: ban.userId || null, externalIds: ban.externalIds || [], reason: ban.reason || '', by: ban.by || '', at: ban.at });
 
 // 拉黑社区内的成员:移出本社区、写黑名单(账号、昵称、设备与全部外部身份),对方收到被拉黑提示;返回黑名单条目
 function banMember(g, subject, actor, reason) {
@@ -364,9 +369,10 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     const guild = guildView(g);
     return reply(res, 200, {
       guild: { name: guild.name, number: guild.number, reception: guild.reception, lang: guild.lang, timeZone: guild.timeZone },
-      rooms: g.rooms.map(room => ({ id: room.id, num: room.num, name: room.name, parent: room.parent || null, mode: room.mode, minRole: room.minRole || null, hidden: Boolean(room.hidden), allowedGroups: room.allowedGroups || [] })),
+      rooms: g.rooms.map(room => ({ id: room.id, num: room.num, name: room.name, parent: room.parent || null, mode: room.mode, ...roomAccess(room) })),
       groups: (g.settings.groups || []).map(({ id, name }) => ({ id, name })),
       roles: botRoles.map(id => ({ id, name: t('zh-CN', roles[id].name), nameEn: t('en', roles[id].name) })),
+      roleNames: g.settings.roleNames || {},
     });
   }
   if (req.method === 'GET' && path === '/api/v1/members') {
@@ -463,6 +469,56 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
   if (req.method !== 'POST') reject(404, 'err.notFound');
   // 批量同步放宽到 256 KB(100 人的身份列表),其余接口仍是默认 32 KB
   const input = await body(req, path === '/api/v1/members/sync-batch' ? 262_144 : 32_768);
+  // 频道三条访问规则:hidden、进入 minRole / allowedGroups、可见 seeMinRole / seeGroups、看人数 peekMinRole / peekGroups。
+  // 只改传了的字段(身份传 '' 或 null 清除,组传 [] 清除);设了可见规则的频道自动隐藏、不能取消隐藏;隐藏须有进入或可见规则,都没有时自动取消隐藏;
+  // 接待频道不能设进入限制或隐藏,它的上级不能隐藏。写库后本频道与其二级频道里已无权留下的人当场移回接待频道
+  const access = /^\/api\/v1\/rooms\/([^/]+)\/access$/.exec(path);
+  if (access) {
+    need('members:write');
+    const room = g.rooms.find(item => item.id === access[1]);
+    if (!room) reject(404, 'err.roomMissing');
+    const next = { ...room };
+    for (const key of ['minRole', 'seeMinRole', 'peekMinRole']) {
+      if (input[key] === undefined) continue;
+      if (input[key] !== null && input[key] !== '' && (!Object.hasOwn(roles, input[key]) || input[key] === 'guest')) reject(400, 'err.params');
+      next[key] = input[key] || undefined;
+    }
+    for (const key of ['allowedGroups', 'seeGroups', 'peekGroups']) {
+      if (input[key] === undefined) continue;
+      if (!Array.isArray(input[key]) || input[key].length > maxGroups || input[key].some(id => !(g.settings.groups || []).some(group => group.id === id))) reject(400, 'err.params');
+      next[key] = input[key].length ? [...new Set(input[key])] : undefined;
+    }
+    if (input.hidden !== undefined && typeof input.hidden !== 'boolean') reject(400, 'err.params');
+    const see = hasSeeRule(next);
+    const enter = Boolean(next.minRole || next.allowedGroups);
+    if (input.hidden === false && see) reject(400, 'err.seeNeedHidden');
+    if (input.hidden === true && !see && !enter) reject(400, 'err.hiddenNeedRole');
+    next.hidden = see || ((input.hidden ?? Boolean(room.hidden)) && enter) || undefined;
+    const reception = receptionRoom(g);
+    if ((room.id === reception.id && (enter || next.hidden)) || (room.id === reception.parent && next.hidden)) reject(400, 'err.reception');
+    const same = key => JSON.stringify(next[key] ?? null) === JSON.stringify(room[key] ?? null);
+    const role = value => ({ code: value ? roles[value].name : 'log.allRoles' });
+    const groups = ids => (ids ? groupNames(g, ids) : { code: 'log.groupsNone' });
+    const changes = [
+      !same('hidden') && { code: next.hidden ? 'log.roomHiddenOn' : 'log.roomHiddenOff' },
+      !same('minRole') && { code: 'log.minRole', params: { value: role(next.minRole) } },
+      !same('allowedGroups') && (next.allowedGroups ? { code: 'log.roomGroups', params: { value: groupNames(g, next.allowedGroups) } } : { code: 'log.roomGroupsClear' }),
+      !same('seeMinRole') && { code: 'log.roomSeeMinRole', params: { value: role(next.seeMinRole) } },
+      !same('seeGroups') && { code: 'log.roomSeeGroups', params: { value: groups(next.seeGroups) } },
+      !same('peekMinRole') && { code: 'log.roomPeekMinRole', params: { value: role(next.peekMinRole) } },
+      !same('peekGroups') && { code: 'log.roomPeekGroups', params: { value: groups(next.peekGroups) } },
+    ].filter(Boolean);
+    if (changes.length) {
+      const rooms = g.rooms.map(item => (item.id === room.id ? next : item));
+      // 改前或改后是隐藏频道的,日志只给看得到它的人(频道日后被删则只给 OW 与站长)
+      const meta = logMeta({ ...g, rooms }, [room.id], [...ruleGroups(room), ...ruleGroups(next)]);
+      persistGuild(g, withLog({ ...g, rooms }, actor, 'log.botRoomAccess', { name: room.name }, changes, {}, { ...meta, ...(room.hidden && { secret: true }) }));
+      const affected = new Set([room.id, ...g.rooms.filter(item => item.parent === room.id).map(item => item.id)]);
+      evictUnwelcome(g, [...presence].filter(([, spot]) => affected.has(spot.room)).map(([id]) => id));
+      notify();
+    }
+    return reply(res, 200, { room: { id: room.id, name: room.name, ...roomAccess(next) }, changed: changes.length > 0 });
+  }
   switch (path) {
     case '/api/v1/members/sync': {
       need('members:write');
@@ -564,6 +620,34 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
         notify();
       }
       return reply(res, 200, { groups: list.map(({ id, name }) => ({ id, name })), created, renamed });
+    }
+    // 本社区的自定义身份显示名(只改显示、不改权限):roleNames 为 { 身份: 名称 },只改传了的身份,空字符串恢复默认。
+    // 1–20 字,不能含控制字符与 < > & " ' `;生效后各身份不能显示成同一个名字(仍用默认名的身份按中英文的全称与简称算)。
+    // 只随本社区成员的快照下发(guild.roleNames),不进公开的 /i18n.js
+    case '/api/v1/role-names': {
+      need('members:write');
+      const wanted = input.roleNames;
+      if (!wanted || typeof wanted !== 'object' || Array.isArray(wanted) || Object.entries(wanted).some(([role, name]) => !Object.hasOwn(roles, role) || typeof name !== 'string')) reject(400, 'err.params');
+      const names = { ...g.settings.roleNames };
+      const changed = [];
+      for (const [role, value] of Object.entries(wanted)) {
+        const name = value.trim();
+        if ([...name].length > 20 || /[\p{Cc}<>&"'`]/u.test(name)) reject(400, 'err.roleName');
+        if ((names[role] || '') === name) continue;
+        if (name) names[role] = name;
+        else delete names[role];
+        changed.push(role);
+      }
+      for (const lang of ['zh-CN', 'en']) {
+        const labels = Object.keys(roles).flatMap(role => (names[role] ? [names[role]] : [...new Set([roles[role].name, roles[role].short])].map(key => t(lang, key))).map(label => [label.toLowerCase(), role]));
+        if (labels.some(([label, role]) => labels.some(([other, id]) => other === label && id !== role))) reject(409, 'err.roleNameDuplicate');
+      }
+      if (changed.length) {
+        const details = changed.map(role => (names[role] ? { code: 'log.roleNameSet', params: { role: role.toUpperCase(), value: names[role] } } : { code: 'log.roleNameReset', params: { role: role.toUpperCase() } }));
+        persistGuild(g, withLog({ ...g, settings: { ...g.settings, roleNames: Object.keys(names).length ? names : undefined } }, actor, 'log.botRoleNames', null, details));
+        notify();
+      }
+      return reply(res, 200, { roleNames: names, changed });
     }
     case '/api/v1/members/activate': {
       need('members:write');

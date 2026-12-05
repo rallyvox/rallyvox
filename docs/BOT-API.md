@@ -13,7 +13,7 @@
 | scope | 允许 |
 | --- | --- |
 | `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans`、`GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`、`POST /api/v1/groups` |
+| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`、`POST /api/v1/groups`、`POST /api/v1/role-names`、`POST /api/v1/rooms/:id/access` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics`(只读运维诊断;创建令牌时默认不勾选) |
 | `audit:read` | `GET /api/v1/alts`、`GET /api/v1/logs`、`GET /api/v1/voice-logs`(安全审计只读;创建令牌时默认不勾选) |
@@ -44,6 +44,9 @@ Content-Type: application/json
 | 401 | `err.botToken` | 令牌缺失、无效或已吊销 |
 | 403 | `err.botScope` | 令牌没有该权限范围 |
 | 400 | `err.groupName` | 权限组名称为空 |
+| 400 | `err.roleName` | 身份显示名超过 20 字或含控制字符、`` < > & " ' ` ``(见 3.15) |
+| 400 | `err.seeNeedHidden` / `err.hiddenNeedRole` | 设了可见规则的频道不能取消隐藏 / 没有进入或可见规则的频道不能隐藏(见 3.16) |
+| 400 | `err.reception` | 接待频道不能设进入或可见限制,它的上级不能隐藏(见 3.16) |
 | 403 | `err.botLocalOnly` | 开了 `BOT_API_LOCAL_ONLY=1`,而请求经过反向代理或来自公网 |
 | 403 | `err.botProtectedRole` | 目标是 OW / VP / MA(VP / MA 在社区允许时可移出,见 3.5) |
 | 403 | `err.botCrossGuild` | 签发激活链接时,对方还加入了其他社区(或是站长),见 3.4 |
@@ -51,8 +54,10 @@ Content-Type: application/json
 | 404 | `err.banMissing` | 黑名单条目不存在 |
 | 404 | `err.memberMissing` | 成员不存在 |
 | 404 | `err.groupMissing` | 要改名的权限组不存在 |
+| 404 | `err.roomMissing` | 频道不存在 |
 | 409 | `err.eveBoundOther` | 某个外部角色已绑定到其他成员(含持有者不止一个、还在其他社区或是站长的情况,见 3.3) |
 | 409 | `err.groupDuplicate` / `err.groupLimit` | 权限组重名 / 已满 100 个 |
+| 409 | `err.roleNameDuplicate` | 生效后两个身份显示成同一个名字(见 3.15) |
 | 409 | `err.memberLimit` | 成员已满 500 人 |
 | 413 | `err.tooLarge` | 请求体超过上限 |
 | 429 | `err.botRate` | 调用太频繁 |
@@ -66,15 +71,16 @@ Content-Type: application/json
 ```json
 {
   "guild": { "name": "Alpha 军团", "number": 12345678, "reception": "<频道 id>", "lang": "zh-CN", "timeZone": "Asia/Shanghai" },
-  "rooms": [{ "id": "<id>", "num": 1001, "name": "大厅", "parent": null, "mode": "free", "minRole": null, "hidden": false, "allowedGroups": [] }],
+  "rooms": [{ "id": "<id>", "num": 1001, "name": "大厅", "parent": null, "mode": "free", "hidden": false, "minRole": null, "allowedGroups": [], "seeMinRole": null, "seeGroups": [], "peekMinRole": null, "peekGroups": [] }],
   "groups": [{ "id": "<组 id>", "name": "超旗组" }],
-  "roles": [{ "id": "ca", "name": "子频道管理员", "nameEn": "Channel Admin" }]
+  "roles": [{ "id": "ca", "name": "子频道管理员", "nameEn": "Channel Admin" }],
+  "roleNames": { "ma": "指挥官" }
 }
 ```
 
 `rooms` 列出社区的全部频道,包括设了「对无权进入者隐藏此频道」的隐藏频道(机器人令牌由 MA 及以上创建,按服务器侧集成看待,不按身份过滤);请勿把这份清单原样转发给普通成员。
 
-`groups` 是社区的全部横向频道权限组(在「社区设置 → 准入与邀请 → 频道权限组」里建,最多 100 个),供 SeAT `seat-connector:sync:sets` / AA 把自己的组或角色一对一映射过来;`rooms[].allowedGroups` 为限定准入的组 id(空数组为不限),`hidden` 表示对无权进入者隐藏。
+`groups` 是社区的全部横向频道权限组(在「社区设置 → 准入与邀请 → 频道权限组」里建,最多 100 个),供 SeAT `seat-connector:sync:sets` / AA 把自己的组或角色一对一映射过来;`rooms[].allowedGroups` 为限定准入的组 id(空数组为不限),`hidden` 表示对无权进入者隐藏;`seeMinRole` / `seeGroups`、`peekMinRole` / `peekGroups` 是频道的可见与看人数规则(见 3.16)。`roleNames` 是本社区的自定义身份显示名(见 3.15),没设时为 `{}`。
 
 `roles` 只列 Bot 可授予的 5 个身份。`ca` / `ca2` 的 `scope` 取 `rooms[].id`(`parent` 为 `null` 的是顶级子频道)。
 
@@ -304,6 +310,49 @@ Content-Type: application/json
 
 - `action`:`join` 进入语音、`move` 同社区换频道(`fromRoomId` / `fromRoomName` 为原频道,其余动作为 `null`)、`leave` 离开语音。
 - `userName` / `roomName` 是记录当时的名称;与 3.1 一样包含隐藏频道的记录,请勿原样转发给普通成员。
+
+### 3.15 `POST /api/v1/role-names`(`members:write`)
+
+把身份在本社区界面上的显示名改成外部系统的叫法(如把 MA 显示成小队名)。**只改显示,不改权限**。自定义名只随本社区成员登录后的快照下发(`guild.roleNames`),未登录页面、公开静态文件、其他社区与临时访客都拿不到。
+
+```json
+{ "roleNames": { "ma": "指挥官", "ca": "分队长", "member": "" } }
+```
+
+- 键为 `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip` / `guest`,只改传了的身份;空字符串恢复默认名。键不认识或值不是字符串 `400 err.params`。
+- 名称去掉首尾空白后最多 20 字,不能含控制字符与 `` < > & " ' ` ``,否则 `400 err.roleName`。
+- 生效后不能有两个身份显示成同一个名字(不分大小写);仍用默认名的身份按中英文的全称与简称一起比(如「全频道管理员」「Server Admin」「MA」),否则 `409 err.roleNameDuplicate`。整批全部校验通过才写库。
+- 界面里 OW / VP / MA / CA / CA2 这类简称代号不被替换。有变化时记 1 条管理日志。返回 `200`:
+
+```json
+{ "roleNames": { "ma": "指挥官", "ca": "分队长" }, "changed": ["ma", "ca"] }
+```
+
+`roleNames` 是改动后本社区的全部自定义名,`changed` 是这次实际改了的身份。
+
+### 3.16 `POST /api/v1/rooms/:id/access`(`members:write`)
+
+设置频道的三条相互独立的访问规则。每条规则由「最低身份 + 权限组」组成:设了的条件都要满足,组之间满足其一即可;两项都没设表示这条规则不启用。
+
+| 规则 | 字段 | 含义 |
+| --- | --- | --- |
+| 进入 | `minRole`、`allowedGroups` | 谁能进频道,与网页的「进入权限」「仅限指定权限组进入」相同(管辖该频道的管理者不受限) |
+| 可见 | `seeMinRole`、`seeGroups` | 隐藏频道对谁可见。设了它就只按它判断,可以「看得见、进不去」;频道所有者始终可见,其他管理者不例外;上级频道看不到时二级频道一并看不到 |
+| 看人数 | `peekMinRole`、`peekGroups` | 谁能看到频道里有几个人、是谁。覆盖社区级的「其他频道成员可见范围」,可以更严也可以更宽;频道所有者与已在频道里的人始终看得到 |
+
+```json
+{ "minRole": "ma", "seeGroups": ["<组 id>"], "peekMinRole": "vp", "peekGroups": ["<组 id>"] }
+```
+
+- 只改传了的字段。身份传 `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip`(不能是 `guest`),传 `""` 或 `null` 清除;组传本社区已有的组 id 数组(最多 100 个),`[]` 清除;`hidden` 为布尔值。不合法 `400 err.params`,频道不存在 `404 err.roomMissing`。
+- 一致性:设了可见规则的频道自动隐藏,这时传 `hidden: false` 回 `400 err.seeNeedHidden`(网页上「隐藏此频道」也置灰保持勾选,外部规则只读显示);隐藏须有进入或可见规则,都没有时传 `hidden: true` 回 `400 err.hiddenNeedRole`,规则清空后自动取消隐藏。
+- 接待频道不能设进入或可见限制,它的上级不能隐藏(`400 err.reception`);看人数规则可以设。
+- 写库后,本频道与其二级频道里已无权留下的人当场移回接待频道并收到提示,在线成员的界面实时更新。有变化时记 1 条管理日志(涉及隐藏频道的只给看得到它的人)。
+- 被三条规则引用的权限组不能在网页里删除(`409 err.groupInUse`)。返回 `200`:
+
+```json
+{ "room": { "id": "<频道 id>", "name": "密室", "hidden": true, "minRole": "ma", "allowedGroups": [], "seeMinRole": null, "seeGroups": ["<组 id>"], "peekMinRole": "vp", "peekGroups": ["<组 id>"] }, "changed": true }
+```
 
 ## 4. 接入步骤
 
