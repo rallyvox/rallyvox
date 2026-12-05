@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
 import { activeSeconds, isGlobal, levelOf, maxGroups, roles } from '../public/model.js';
-import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, memberIn, notice, notify, origin, overlays, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { publishAlert } from './alerts.mjs';
-import { createTempLink, purgeGuildTemps, revokeTempLink } from './auth.mjs';
+import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
 
 // ===== EVE 集成(每个社区各自配置):角色归属刷新、规则同步、退团处置 =====
 const eveStates = new Map();
@@ -27,6 +27,8 @@ function uniqueName(base, selfId, members = []) {
 const mainOf = member => (member.identities || []).find(item => item.provider === 'eve' && item.main);
 // 账号还加入了别的社区(或是站长):单个社区的 Bot / EVE 同步只能改本社区的身份,不能改全局的昵称与外部身份
 const sharedAccount = member => Boolean(member.superAdmin || guildIdsOf(member.id).length > 1);
+// 社区开了「锁定外部身份」:外部身份是全局账号字段,本人加入的任一社区锁定即不能自助绑定、解绑或更换主角色
+const identitiesLocked = userId => guildIdsOf(userId).some(id => guildData(id).settings.lockExternalIdentities);
 
 // 按社区 g 的规则算出成员的新记录;返回 { next } 或 { kick: true }。外部接管模式只刷新归属,不动身份
 function eveApply(g, member, cfg = eveConfig(g)) {
@@ -285,7 +287,7 @@ function syncMember(g, members, input) {
   // 外部 ID 与身份列表里的角色只能属于同一个成员
   const owners = new Set([find(provider, externalId), ...(given || []).map(item => find(item.provider, item.id))].filter(Boolean));
   if (owners.size > 1) reject(409, 'err.eveBoundOther');
-  const [existing] = owners;
+  let [existing] = owners;
   const nick = text(input.name, 128);
   // 防回流(先于外部身份占用检查,被拉黑的角色一律回 403):已拉黑的账号、昵称或外部身份(含预拉黑的角色)不能被定时同步再拉回社区
   const identities = given || existing?.identities || [{ provider, id: externalId }];
@@ -293,15 +295,22 @@ function syncMember(g, members, input) {
   // 外部身份全服只属于一个账号:已绑在不是本社区成员的账号上就拒绝,不能借 Bot 把别人拉进来或抢走身份
   const anyHolder = (p, id) => data.users.find(user => user.identities?.some(item => item.provider === p && item.id === id));
   const holders = [anyHolder(provider, externalId), ...(given || []).map(item => anyHolder(item.provider, item.id))].filter(Boolean);
-  if (holders.some(user => !owners.has(members.find(member => member.id === user.id)))) reject(409, 'err.eveBoundOther');
-  if (!existing) {
-    if (members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+  // 孤儿账号自动接回:本社区没人持有这些身份,而全服恰好 1 个账号持有、它已不属于任何社区(被移出后留下的全局账号)且不是站长——
+  // 接回本社区(保留用户名、密码与语音统计),再按正常同步刷新资料、身份与权限组;持有者不止一个、还在别的社区或是站长时照旧 409
+  const orphan = !existing && holders.length && holders.every(user => user === holders[0]) && !holders[0].superAdmin && !guildIdsOf(holders[0].id).length
+    && !members.some(member => member.id === holders[0].id) ? holders[0] : null;
+  if (!orphan && holders.some(user => !owners.has(members.find(member => member.id === user.id)))) reject(409, 'err.eveBoundOther');
+  if (orphan && banned(g, orphan.name, null, orphan.id, orphan.devices, orphan.identities)) reject(403, 'err.banned', termParams(g.settings));
+  if (!existing && members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+  if (!existing && !orphan) {
     const baseName = nick || [...externalId].slice(0, 128).join('');
     const name = uniqueName(baseName, undefined, members) || `${[...baseName].slice(0, 123).join('')}#${randomBytes(2).toString('hex')}`;
     const fresh = { id: randomUUID(), username: null, name, role: input.role, ...(scope && { scope }), ...(groups?.length && { groups }), joinedAt: Date.now(), sessions: [],
       identities: given || [{ provider, id: externalId, name: text(input.name, 37) || externalId, main: true, syncedAt: Date.now() }] };
     return { member: fresh, created: true, changed: true, members: [...members, fresh] };
   }
+  // 接回的孤儿账号按「本社区还没有身份、没有组」的新成员关系起算,下面照常算出身份、昵称、外部身份与组
+  if (orphan) existing = { ...orphan, joinedAt: Date.now() };
   // OW / VP / MA 受保护:保留原身份与管辖频道,只刷新昵称与身份列表。
   // 权限组以外部系统为准(单一事实来源):显式传了 groups 时受保护身份也照常刷新,免得高管退出 SIG 后语音标签忘了撤
   const guarded = botProtected(existing.role);
@@ -318,7 +327,8 @@ function syncMember(g, members, input) {
   const idsKey = list => JSON.stringify(list?.map(({ syncedAt, ...item }) => item));
   const changed = roleChanged || groupsChanged || next.name !== existing.name || idsKey(next.identities) !== idsKey(existing.identities);
   if (!changed) next = existing;
-  return { member: next, existing, created: false, guarded, shared, roleChanged, groupsChanged, removed, changed, members: changed ? members.map(item => (item.id === existing.id ? next : item)) : members };
+  return { member: next, existing, created: false, ...(orphan && { reattached: true }), guarded, shared, roleChanged, groupsChanged, removed, changed,
+    members: orphan ? [...members, next] : changed ? members.map(item => (item.id === existing.id ? next : item)) : members };
 }
 // 同步写库之后的善后(只管本社区的语音):降为游客按游客处理;身份变了或被撤了组,收回说话态;已无权留在当前频道的移回接待频道
 function afterSync(g, results) {
@@ -394,20 +404,39 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     const picked = since === null ? sorted.slice(-limit).reverse() : sorted.filter(log => log.at > since).slice(0, limit);
     return reply(res, 200, { logs: picked.map(({ id, at, actor, actorName, actionCode, action, targetName, detail }) => ({ id, at, actor, actorName, actionCode, action, targetName, detail })) });
   }
+  // 语音进出日志(audit:read):按写入顺序从旧到新;seq 是自增游标,after=<seq> 只取它之后的,limit 1–500(默认 100),供考勤 / 点名增量归档
+  if (req.method === 'GET' && path === '/api/v1/voice-logs') {
+    need('audit:read');
+    const after = Number(searchParams.get('after') ?? 0);
+    const limit = Number(searchParams.get('limit') ?? 100);
+    if (!Number.isSafeInteger(after) || after < 0 || !Number.isFinite(limit)) reject(400, 'err.params');
+    return reply(res, 200, { logs: store.voiceLogsAfter(g.id, after, Math.min(500, Math.max(1, Math.floor(limit)))) });
+  }
   if (req.method === 'DELETE' && path.startsWith('/api/v1/members/')) {
     need('members:write');
     const subject = g.members.find(item => item.id === tail('/api/v1/members/'));
     if (!subject) reject(404, 'err.memberMissing');
-    if (botProtected(subject.role)) reject(403, 'err.botProtectedRole');
+    // 频道所有者永远不能被外部接口移出;VP / MA 须社区开了「允许外部接口移出总管理与全频道管理员」(botCanRemoveProtected)
+    if (subject.role === 'owner' || (botProtected(subject.role) && !g.settings.botCanRemoveProtected)) reject(403, 'err.botProtectedRole');
+    // ?deleteOrphan=1(不带时看 BOT_DELETE_ORPHAN=1,默认关):移出后该账号已不属于任何社区且不是站长,就连同会话物理删除账号
+    const orphanParam = searchParams.get('deleteOrphan');
+    const dropOrphan = orphanParam === null ? process.env.BOT_DELETE_ORPHAN === '1' : ['1', 'true'].includes(orphanParam);
+    const dropAccount = () => {
+      if (!dropOrphan || guildIdsOf(subject.id).length || userById(subject.id).superAdmin) return {};
+      persist({ ...data, users: data.users.filter(user => user.id !== subject.id) });
+      return { accountDeleted: true };
+    };
     // ?ban=1:移出的同时拉黑(带外部身份与设备,防 SeAT / AA 定时器再同步回来);默认仍只移出
     if (['1', 'true'].includes(searchParams.get('ban'))) {
       const ban = banMember(g, subject, actor, text(searchParams.get('reason') || '', 80));
+      const dropped = dropAccount();
       notify();
-      return reply(res, 200, { ok: true, ban: botBan(ban) });
+      return reply(res, 200, { ok: true, ban: botBan(ban), ...dropped });
     }
     kickMember(g, subject, actor, 'log.botKick');
+    const dropped = dropAccount();
     notify();
-    return reply(res, 200, { ok: true });
+    return reply(res, 200, { ok: true, ...dropped });
   }
   if (req.method === 'DELETE' && path.startsWith('/api/v1/bans/')) {
     need('members:write');
@@ -442,7 +471,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       afterSync(g, [result]);
       if (result.changed) notify();
       if (result.created) return reply(res, 201, { member: botMember(result.member), created: true });
-      return reply(res, 200, { member: botMember(result.member), created: false, protected: result.guarded, ...(result.shared && { sharedAccount: true }) });
+      return reply(res, 200, { member: botMember(result.member), created: false, protected: result.guarded, ...(result.shared && { sharedAccount: true }), ...(result.reattached && { reattached: true }) });
     }
     // 批量同步(SeAT / AA 全团定时任务):整批只计 1 次限流;逐条顺序处理,单条失败不中断;整批只写一次库、只推送一次、最多记 1 条汇总日志
     case '/api/v1/members/sync-batch': {
@@ -455,7 +484,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
           const result = syncMember(g, members, item);
           members = result.members;
           done.push(result);
-          return { index, ok: true, created: result.created, protected: Boolean(result.guarded), ...(result.shared && { sharedAccount: true }), member: result.member };
+          return { index, ok: true, created: result.created, protected: Boolean(result.guarded), ...(result.shared && { sharedAccount: true }), ...(result.reattached && { reattached: true }), member: result.member };
         } catch (error) {
           if (!error.status) throw error;
           return { index, ok: false, status: error.status, code: error.code, error: t(guildLang(g), error.code, error.params) };
@@ -500,6 +529,42 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       notify();
       return reply(res, 201, { ban: botBan(ban), created: true });
     }
+    // 批量建 / 改名权限组(不开放删除,免得误删频道授权):groups 为 [{ id?, name }]——带 id 改名,不带 id 按名称建(已有同名的组视为已存在,幂等)。
+    // 名称与上限与社区设置同一套规则(1–20 字、不分大小写不重名、最多 100 个);全部校验通过才写库,只记 1 条汇总日志,返回最新的组列表
+    case '/api/v1/groups': {
+      need('members:write');
+      if (!Array.isArray(input.groups) || !input.groups.length || input.groups.length > maxGroups) reject(400, 'err.params');
+      let list = g.settings.groups || [];
+      const touched = [];
+      let created = 0;
+      for (const item of input.groups) {
+        if (!item || typeof item !== 'object') reject(400, 'err.params');
+        const name = text(item.name, 20);
+        if (!name) reject(400, 'err.groupName');
+        const same = list.find(group => group.name.toLowerCase() === name.toLowerCase());
+        if (item.id === undefined) {
+          if (same) continue;
+          if (list.length >= maxGroups) reject(409, 'err.groupLimit', { max: maxGroups });
+          const id = randomUUID();
+          list = [...list, { id, name }];
+          touched.push(id);
+          created++;
+          continue;
+        }
+        const group = list.find(entry => entry.id === item.id);
+        if (!group) reject(404, 'err.groupMissing');
+        if (same && same !== group) reject(409, 'err.groupDuplicate');
+        if (group.name === name) continue;
+        list = list.map(entry => (entry === group ? { ...entry, name } : entry));
+        touched.push(group.id);
+      }
+      const renamed = touched.length - created;
+      if (touched.length) {
+        persistGuild(g, withLog({ ...g, settings: { ...g.settings, groups: list } }, actor, 'log.botGroups', null, '', { created, renamed }, logMeta(g, [], touched)));
+        notify();
+      }
+      return reply(res, 200, { groups: list.map(({ id, name }) => ({ id, name })), created, renamed });
+    }
     case '/api/v1/members/activate': {
       need('members:write');
       const subject = input.memberId !== undefined ? g.members.find(item => item.id === input.memberId) : find(input.provider, text(String(input.externalId ?? ''), 64));
@@ -543,6 +608,8 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
 export async function handleBot(req, res, path, searchParams) {
   let auth;
   try {
+    // BOT_API_LOCAL_ONLY=1:只答本机 / 内网直连(与 /internal/tls-ask 同一口径),带转发头(经公网反代)或公网来源一律 403;先于令牌校验,不给公网探测令牌是否有效
+    if (process.env.BOT_API_LOCAL_ONLY === '1' && !localRequest(req)) reject(403, 'err.botLocalOnly');
     auth = botAuth(req);
     await botRoute(req, res, path, searchParams, auth);
   } catch (error) {
@@ -558,6 +625,8 @@ export const early = {
     if (!cfg.enabled || !cfg.clientId) reject(404, 'err.eveDisabled');
     const intent = searchParams.get('intent') === 'bind' ? 'bind' : 'login';
     if (intent === 'bind' && !self) reject(401, 'err.join', termParams(g.settings));
+    // 外部身份已锁定:这是页面跳转,按 SSO 失败的口径带原因跳回首页提示
+    if (intent === 'bind' && identitiesLocked(member.id)) return res.writeHead(302, { Location: '/#eve_err=locked', 'Cache-Control': 'no-store' }).end();
     const state = randomBytes(24).toString('base64url');
     const nonce = randomBytes(24).toString('base64url');
     const { verifier, challenge } = eve.pkce();
@@ -600,28 +669,46 @@ export const early = {
     // 一次性免密激活的确认页:只展示按钮,不消费令牌(聊天软件的链接预览会先抓一次链接)
     const token = searchParams.get('token') || '';
     if (!token) return res.writeHead(302, { Location: '/#eve_err=state', 'Cache-Control': 'no-store' }).end();
-    const owner = guildData(activateTokens.get(digest(token))?.guildId) || guildData(pickGuild());
+    const entry = activateTokens.get(digest(token));
+    const owner = guildData(entry?.guildId) || guildData(pickGuild());
     const lang = guildLang(owner);
     const name = escapeHtml(guildView(owner).name);
+    // 有登录名的账号(忘了密码的老成员)可以顺带重设密码,留空只登录;没有登录名的外部同步账号登录后到「账号与安全」设置用户名和密码
+    const username = entry?.expiresAt > Date.now() && owner.members.find(item => item.id === entry.memberId)?.username;
+    // 本页只能用行内样式(CSP 不放行 <style>):light-dark() 随系统深浅色切换,取值同主界面的主题变量;按钮用社区主色
+    const muted = 'color:light-dark(#5b6472,#8b93a1)';
+    const line = 'light-dark(rgb(15 23 42/.08),rgb(255 255 255/.07))';
+    const password = username ? `<div style="display:grid;gap:12px;padding-top:16px;border-top:1px solid ${line}">`
+      + `<div style="display:flex;justify-content:space-between;gap:12px"><span style="${muted}">${escapeHtml(t(lang, 'activate.username'))}</span><strong style="overflow-wrap:anywhere">${escapeHtml(username)}</strong></div>`
+      + `<label style="display:grid;gap:6px;font-weight:600">${escapeHtml(t(lang, 'activate.password'))}<input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" `
+      + `style="box-sizing:border-box;width:100%;height:40px;padding:0 12px;border:1px solid light-dark(#cbd5e1,#2a3140);border-radius:8px;background:light-dark(#fff,#161b24);color:inherit;font:inherit;font-size:16px;font-weight:400">`
+      + `<small style="font-size:12px;font-weight:400;${muted}">${escapeHtml(t(lang, 'activate.passwordHint'))}</small></label></div>` : '';
     // 表单提交要带真实 Origin 供同源校验,本页的 Referrer-Policy 不能是 no-referrer
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
       'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; style-src-attr 'unsafe-inline'" });
     res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>${name}</title></head>`
-      + `<body style="margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,sans-serif"><form method="post" action="/api/auth/activate" style="max-width:320px;padding:24px;text-align:center">`
-      + `<h1 style="margin:0 0 8px;font-size:20px">${name}</h1><p style="margin:0 0 20px;font-size:14px;opacity:.75">${escapeHtml(t(lang, 'activate.hint'))}</p>`
-      + `<input type="hidden" name="token" value="${escapeHtml(token)}"><button type="submit" style="height:36px;padding:0 24px;border:0;border-radius:6px;background:#16a34a;color:#fff;font-size:14px;cursor:pointer">${escapeHtml(t(lang, 'activate.button'))}</button></form></body></html>`);
+      + `<body style="margin:0;min-height:100vh;min-height:100dvh;box-sizing:border-box;display:grid;place-items:center;padding:16px;color-scheme:light dark;background:light-dark(#eef2f6,#0b0d11);`
+      + `color:light-dark(#0f172a,#e8eef6);font:14px/1.5 'Segoe UI Variable','Segoe UI','Microsoft YaHei UI','PingFang SC',system-ui,sans-serif">`
+      + `<form method="post" action="/api/auth/activate" style="box-sizing:border-box;width:min(100%,400px);display:grid;gap:20px;padding:28px 24px;border:1px solid ${line};border-radius:14px;background:light-dark(#fff,#1a1f2a)">`
+      + `<div style="display:grid;gap:6px;text-align:center;text-wrap:balance;overflow-wrap:anywhere"><h1 style="margin:0;font-size:18px;font-weight:600">${name}</h1><p style="margin:0;${muted}">${escapeHtml(t(lang, 'activate.hint'))}</p></div>`
+      + `<input type="hidden" name="token" value="${escapeHtml(token)}">${password}`
+      + `<button type="submit" style="height:40px;border:0;border-radius:8px;background:${guildView(owner).accent || '#0284c7'};color:#fff;font:inherit;font-weight:600;cursor:pointer">${escapeHtml(t(lang, 'activate.button'))}</button></form></body></html>`);
     return;
   },
   'POST /api/auth/activate': async ({ req, res, device }) => {
-    // 确认页提交:同源校验后立即消费令牌,签发会话(单端顶号)并回到首页
-    if (req.headers.origin !== (origin || `http://${req.headers.host}`)) reject(403, 'err.origin');
+    // 确认页提交:同源校验后消费令牌,签发会话(单端顶号)并回到首页
+    if (req.headers.origin !== (origin || `http://${req.headers.host}`) && !extraOrigins.includes(req.headers.origin)) reject(403, 'err.origin');
     let form = '';
     for await (const chunk of req) {
       form += chunk;
       if (form.length > 4096) reject(413, 'err.tooLarge');
     }
     const back = hash => res.writeHead(302, { Location: `/${hash}`, 'Cache-Control': 'no-store' }).end();
-    const tokenKey = digest(new URLSearchParams(form).get('token') || '');
+    const params = new URLSearchParams(form);
+    const tokenKey = digest(params.get('token') || '');
+    // 选填的新密码:令牌有效才派生(不给无效令牌白耗 scrypt);不合规回 400 且不消耗令牌;派生期间令牌可能已被并发的另一次提交用掉,派生完再取
+    if (!activateTokens.has(tokenKey)) return back('#eve_err=state');
+    const passwordHash = params.get('password') ? await hashPassword(validPassword(params.get('password'))) : null;
     const entry = activateTokens.get(tokenKey);
     activateTokens.delete(tokenKey);
     const g = entry && guildData(entry.guildId);
@@ -630,7 +717,8 @@ export const early = {
     // 签发后的 15 分钟内对方可能已升为受保护身份或加入了别的社区:消费时按最新数据再核一遍(与签发时同一条规则)
     if (botProtected(subject.role) || sharedAccount(subject)) return back('#eve_err=state');
     if (banned(g, subject.name, device, subject.id, subject.devices, subject.identities)) return back('#eve_err=banned');
-    const account = startSession(res, { ...subject, lastGuildId: g.id }, true, device, true);
+    // 重设密码只对有登录名的账号生效(单端顶号本就作废其他会话);账号 id、语音时长与身份照旧
+    const account = startSession(res, { ...subject, lastGuildId: g.id, ...(passwordHash && subject.username && { passwordHash }) }, true, device, true);
     persistGuild(g, { ...g, members: g.members.map(item => item.id === account.id ? account : item) });
     closeRevokedStreams(userById(account.id), notice('notice.replacedLogin'));
     notify();
@@ -662,7 +750,8 @@ export const routes = {
     return reply(res, 201, { token, entry });
   },
   '/api/account/eve': ({ input, actor, g }) => {
-    // 本人管理已绑定的 EVE 角色:设为主角色 / 解绑
+    // 本人管理已绑定的 EVE 角色:设为主角色 / 解绑(外部身份已锁定时都不行)
+    if (identitiesLocked(actor.id)) reject(403, 'err.eveBindLocked');
     const list = actor.identities || [];
     const target = list.find(item => item.provider === 'eve' && item.id === String(input.id));
     if (!target) reject(404, 'err.eveCharacter');

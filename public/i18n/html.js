@@ -387,6 +387,11 @@ export const zh = {
   'ui.setupSoloDone': '站长账号已创建,当前未加入任何社区。',
   'ui.setupOpenAdmin': '打开站长管理',
   'ui.setupEnterPlain': '进入界面',
+  'ui.externalPolicy': '外部系统接管',
+  'ui.lockExternalIdentities': '成员不能自助绑定或解绑外部身份',
+  'ui.lockSyncedNames': '外部同步的成员不能自助改昵称',
+  'ui.botCanRemoveProtected': '允许外部接口移出总管理与全频道管理员',
+  'ui.externalPolicyHint': '由外部成员管理系统统一管理成员时开启,默认全部关闭。频道所有者始终不能被外部接口移出,外部接口也不能授予、修改或激活频道所有者、总管理与全频道管理员;最后一项只有频道所有者或站长能修改。',
 };
 
 export const en = {
@@ -775,4 +780,9 @@ export const en = {
   'ui.setupSoloDone': 'Your admin account is ready. You have not joined any community yet.',
   'ui.setupOpenAdmin': 'Open server admin',
   'ui.setupEnterPlain': 'Continue',
+  'ui.externalPolicy': 'External management',
+  'ui.lockExternalIdentities': "Members can't link or unlink external identities",
+  'ui.lockSyncedNames': "Synced members can't change their display name",
+  'ui.botCanRemoveProtected': 'Allow the API to remove Head Admins and Server Admins',
+  'ui.externalPolicyHint': 'Turn these on when an external membership system manages your members. All are off by default. The API can never remove the channel owner, and it can never grant, change or activate the channel owner, Head Admins or Server Admins. Only the channel owner or the server admin can change the last option.',
 };

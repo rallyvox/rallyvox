@@ -636,6 +636,8 @@ audio { display: none; }
 .auth-form { display: grid; gap: 12px; padding: 18px 22px 22px; }
 .auth-form label { display: grid; gap: 5px; font-size: var(--fs-sm); font-weight: 600; }
 .auth-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+/* 外部系统接管:没权限改的那一项整行变灰(只有复选框灰、文字不灰会被当成能点) */
+#external-policy-form label.inline:has(input:disabled) { opacity: .45; cursor: not-allowed; }
 .auth-form input:not([type=checkbox]) { width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .auth-form input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .auth-form input[type=checkbox] { accent-color: var(--green); }

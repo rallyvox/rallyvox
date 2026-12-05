@@ -1,6 +1,7 @@
 // 音频转发服务:Rust 子进程的生命周期与语音槽位路由
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { isIP } from 'node:net';
 import { createInterface } from 'node:readline';
 import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank } from '../public/model.js';
 import { guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, roomView, sfuBin, sfuSlots, tell } from './core.mjs';
@@ -22,6 +23,17 @@ let stopping = false;
 const loopback = ['', 'localhost', '127.0.0.1', '::1', '[::1]'];
 export const sfuLocalOnly = Boolean(sfuBin && origin && !loopback.includes(new URL(origin).hostname) && loopback.includes(process.env.SFU_PUBLIC_IP || ''));
 if (sfuLocalOnly) console.warn('⚠️ 已启用音频转发但 SFU_PUBLIC_IP 未设置(默认 127.0.0.1):外网玩家连不上语音,请在环境变量里填服务器公网 IP。');
+// 多入口(可选):SFU_PUBLIC_IPS=主机名=IP,…。按访问的主机名把 Answer 里转发服务的 UDP host 候选地址改写成该入口节点的 IP
+// (入口节点转发 UDP,源站 IP 不外露);没匹配上的主机名保持 SFU_PUBLIC_IP。Answer 的 o= / c= 行固定是 0.0.0.0,不用改
+const entryIps = new Map((process.env.SFU_PUBLIC_IPS || '').split(',').map(item => item.trim()).filter(Boolean).map(item => {
+  const [name, ip] = item.split('=').map(part => part.trim().toLowerCase());
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name) || !isIP(ip || '')) throw new Error('SFU_PUBLIC_IPS 格式为「主机名=IP」,多个用逗号分隔(如 cn.voice.example.com=1.2.3.4)。');
+  return [name, ip];
+}));
+export function entryAnswer(req, sdp) {
+  const ip = entryIps.get((req.headers.host || '').toLowerCase().replace(/:\d+$/, ''));
+  return ip ? sdp.replace(/^(a=candidate:\S+ \d+ udp \d+ )\S+( \d+ typ host)/gim, `$1${ip}$2`) : sdp;
+}
 // 运行态摘要(给诊断接口):各工作线程最近一帧统计在读取时求和
 const status = { workers: 0, port: 0, restarts: 0, lastExitCode: null, lastExitAt: null };
 const workerStats = new Map();
@@ -106,7 +118,7 @@ export function dropVoice(memberId) {
 // 语音 UDP 连通性自测(开服向导与站长面板共用):用一次性的探针 id 换转发服务的 Answer,不进任何房间、不参与路由;
 // 12 秒后无论连没连上都释放这个连接。key 为限流键(向导按 IP、站长按账号),每分钟 6 次
 const probeAttempts = registerLimiter(new Map(), 60_000);
-export async function voiceProbe(res, input, key) {
+export async function voiceProbe(req, res, input, key) {
   limitMember(probeAttempts, key, 60_000, 6, 'err.attempts');
   if (!sfuBin) return reply(res, 200, { mode: 'mesh' });
   if (typeof input.sdp !== 'string' || !input.sdp.startsWith('v=0')) reject(400, 'err.signal');
@@ -115,7 +127,7 @@ export async function voiceProbe(res, input, key) {
   setTimeout(() => dropVoice(id), 12_000).unref();
   const answer = await pending;
   if (answer?.op !== 'answer') reject(503, 'err.voiceServer');
-  return reply(res, 200, { mode: 'sfu', answer: answer.sdp, iceServers: iceFor(id), iceRelayOnly: iceRelayOnly(), localOnly: sfuLocalOnly });
+  return reply(res, 200, { mode: 'sfu', answer: entryAnswer(req, answer.sdp), iceServers: iceFor(id), iceRelayOnly: iceRelayOnly(), localOnly: sfuLocalOnly });
 }
 
 // 槽位粘滞的到期回收:只留一个定时器,对准最早到期的那位,向上取整到整秒(同一秒内到期的合并成一次);

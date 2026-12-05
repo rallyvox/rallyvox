@@ -212,6 +212,26 @@ SFU_PUBLIC_IP=<your-server-public-ip>
 - The SFU advertises its container port to clients, so host and container UDP ports must match (`3479–3486:3479–3486/udp`). If you change `SFU_PORT` in `.env`, update both sides of the port mapping in `compose.yaml`.
 - Worker count defaults to CPU cores (capped at 8), one UDP port per worker. Unused mapped ports on smaller CPUs are harmless.
 
+### Multiple Entry Nodes and Hiding the Origin (`EXTRA_ORIGINS`, `SFU_PUBLIC_IPS`, Optional)
+
+To let members connect through nearby entry nodes (for example one in Asia and one in North America) that forward web and voice traffic to a single origin server without exposing the origin's IP, add to the origin's `.env`:
+
+```ini
+# Extra allowed entry origins (comma-separated full origins); they pass the same-origin check for write requests just like PUBLIC_ORIGIN, others are still rejected
+EXTRA_ORIGINS=https://cn.voice.example.com,https://us.voice.example.com
+# Whichever entry a member opened the page through, the SFU's UDP address in the voice answer becomes that entry node's IP
+SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
+```
+
+- Each entry node reverse-proxies HTTPS to the origin and keeps the original `Host` header (Nginx: `proxy_set_header Host $host;`; Caddy keeps it by default), and forwards UDP `3479–3486` (the same ports as the origin's SFU) unchanged to the origin.
+- `SFU_PUBLIC_IPS` matches the request `Host` (port removed, case-insensitive). On a match, the UDP host candidates in the voice answer are rewritten to that entry's IP; other host names (including `PUBLIC_ORIGIN` itself) keep using `SFU_PUBLIC_IP`. The server refuses to start if either setting is malformed.
+- Sign-ins are not shared between entries on different domains, so switching entries means signing in again. EVE SSO callbacks and the activation and temporary guest links returned by the API still use `PUBLIC_ORIGIN`.
+
+### Hardening the External API (`BOT_API_LOCAL_ONLY`, `BOT_DELETE_ORPHAN`, Optional)
+
+- `BOT_API_LOCAL_ONLY=1`: the external API (`/api/v1/*`) only answers requests sent directly from this machine or the local network. Requests through a reverse proxy (carrying `X-Forwarded-For` / `X-Real-IP`) or from a public address get 403 before the token is checked. Your membership system must then call a local or internal address (`http://127.0.0.1:7419` on the same host, `http://echo-guild:7419` on the same Docker network).
+- `BOT_DELETE_ORPHAN=1`: after the API removes a member, the account is physically deleted together with its sessions if it belongs to no community and is not the site admin. Off by default (the global account is kept, so a later sync reattaches it with its voice time). Override per call with `?deleteOrphan=1` / `0`; see [BOT-API.en.md](BOT-API.en.md).
+
 ### Backup Directory
 
 The container root filesystem is read-only; only `/app/data` is writable. Scheduled online backups default to `/app/data/backups`. Any custom `BACKUP_DIR` must remain inside `/app/data`. Copy backups off-host periodically:

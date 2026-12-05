@@ -259,6 +259,10 @@ export function initDialogs(ctx) {
     form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${tr('app.afk.minutes', { count: value })}</option>`).join('');
     form.elements.afkMinutes.value = guild.afkMinutes;
     form.elements.afkEnabled.checked = guild.afkEnabled;
+    // 外部系统接管:「允许外部接口移出 VP / MA」只有频道所有者或站长能改,其余只读置灰(禁用的复选框保存时不提交)
+    const policy = $('#external-policy-form');
+    for (const name of ['lockExternalIdentities', 'lockSyncedNames', 'botCanRemoveProtected']) policy.elements[name].checked = Boolean(ctx.state.externalPolicy?.[name]);
+    policy.elements.botCanRemoveProtected.disabled = role !== 'owner' && !ctx.state.superAdmin;
   }
   // 专属网址实时预览(前缀按服务端规则去空白、转小写)
   function previewGuildUrl() {
@@ -284,6 +288,13 @@ export function initDialogs(ctx) {
     const { name, intro, accent } = ctx.state.guild;
     const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy,
       countMinRole: values.countMinRole, peekMinRole: values.peekMinRole });
+    notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
+  });
+  bindForm('#external-policy-form', async values => {
+    const { name, intro, accent } = ctx.state.guild;
+    const remove = $('#external-policy-form').elements.botCanRemoveProtected;
+    const { guild } = await api('/api/guild', { name, intro, accent, lockExternalIdentities: values.lockExternalIdentities === 'on', lockSyncedNames: values.lockSyncedNames === 'on',
+      ...(!remove.disabled && { botCanRemoveProtected: values.botCanRemoveProtected === 'on' }) });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 社区头图:居中裁成 16:9、压到 960×540(显示在侧栏顶部,约 250px 宽,高分屏也够清晰);保存时才上传

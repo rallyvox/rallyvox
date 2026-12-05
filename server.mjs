@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { baseDomain, body, clearTalk, data, sent, deviceOf, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
+import { baseDomain, body, clearTalk, data, sent, deviceOf, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
@@ -70,18 +70,16 @@ const assets = {
   '/vendor/noise/rnnoise_simd.wasm': ['vendor/noise/rnnoise_simd.wasm', 'application/wasm'],
 };
 
-// CSRF:写接口只认主站 Origin;配了泛子域名时另放行真实社区的子域名(协议、端口须与主站一致,随机子域一律拒绝)
+// CSRF:写接口只认主站 Origin 与 EXTRA_ORIGINS 列出的入口;配了泛子域名时另放行真实社区的子域名(协议、端口须与主站一致,随机子域一律拒绝)
 function isAllowedOrigin(req) {
   const reqOrigin = req.headers.origin;
-  if (reqOrigin === (origin || `http://${req.headers.host}`)) return true;
+  if (reqOrigin === (origin || `http://${req.headers.host}`) || extraOrigins.includes(reqOrigin)) return true;
   const hit = baseDomain() && hostGuild(req);
   if (!hit || typeof reqOrigin !== 'string' || !URL.canParse(reqOrigin)) return false;
   const from = new URL(reqOrigin);
   const site = new URL(origin || `http://${req.headers.host}`);
   return from.protocol === site.protocol && from.port === site.port && from.hostname === `${hit.slug}.${baseDomain()}`;
 }
-// 本机或内网直连(不经公网反代)才能问 TLS 签发许可:带转发头的一律拒绝
-const privateAddress = address => /^(?:::ffff:)?(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address) || address === '::1';
 
 // 静态文件按修改时间缓存字节与 ETag:文件没改就不重复读盘和算摘要,改了刷新即生效
 const assetCache = new Map();
@@ -114,7 +112,7 @@ async function handle(req, res) {
   // Caddy On-Demand TLS 签发许可:只答本机 / 内网直连的询问(带转发头说明经过了公网反代,一律 403);
   // 主站域名与「真实社区 slug.根域名」回 200,其余 404(Caddy 收到非 2xx 就不签证书,防止随机子域刷爆证书限额)
   if (req.method === 'GET' && path === '/internal/tls-ask') {
-    if (req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || !privateAddress(req.socket.remoteAddress)) return res.writeHead(403).end();
+    if (!localRequest(req)) return res.writeHead(403).end();
     const domain = (searchParams.get('domain') || '').trim().toLowerCase();
     const root = baseDomain();
     const sub = root && domain.endsWith(`.${root}`) ? domain.slice(0, -(root.length + 1)) : '';

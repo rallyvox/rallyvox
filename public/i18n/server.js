@@ -310,6 +310,17 @@ export const zh = {
   'log.standaloneOff': '关闭独立门户模式',
   'notice.becameOwner': '{name} 已将「{guild}」的频道所有者转让给你。',
   'notice.ownerTransferred': '「{guild}」的频道所有者已转让给 {to},你的身份已变为总管理。',
+  'err.roomGroup': '「{room}」仅限指定权限组的成员进入。',
+  'err.nameLocked': '你的昵称由外部系统同步并已锁定,不能自行修改。',
+  'err.eveBindLocked': '外部身份已由外部系统锁定,不能自行绑定、解绑或更换主角色。',
+  'err.botRemovePermission': '只有频道所有者或站长能允许外部接口移出总管理与全频道管理员。',
+  'err.botLocalOnly': '外部接口只接受本机或内网直连的请求。',
+  'log.settingOn': '开启:{value}',
+  'log.settingOff': '关闭:{value}',
+  'log.botGroups': '外部接口同步权限组:新建 {created} 个,改名 {renamed} 个',
+  'activate.username': '登录名',
+  'activate.password': '新密码(选填)',
+  'activate.passwordHint': '8–128 位;留空则直接登录,不改密码。',
 };
 
 export const en = {
@@ -622,4 +633,15 @@ export const en = {
   'log.standaloneOff': 'disabled standalone portal mode',
   'notice.becameOwner': '{name} transferred ownership of {guild} to you.',
   'notice.ownerTransferred': 'Ownership of {guild} has been transferred to {to}. Your role is now Head Admin.',
+  'err.roomGroup': 'Joining {room} requires one of its access groups.',
+  'err.nameLocked': 'Your display name is synced from an external system and locked.',
+  'err.eveBindLocked': "External identities are locked by an external system. You can't link, unlink or change your main character.",
+  'err.botRemovePermission': 'Only the channel owner or the server admin can allow the API to remove Head Admins and Server Admins.',
+  'err.botLocalOnly': 'The API only accepts requests sent directly from this machine or the local network.',
+  'log.settingOn': 'enabled: {value}',
+  'log.settingOff': 'disabled: {value}',
+  'log.botGroups': 'API synced access groups: {created} created, {renamed} renamed',
+  'activate.username': 'Username',
+  'activate.password': 'New password (optional)',
+  'activate.passwordHint': '8–128 characters. Leave blank to sign in without changing it.',
 };

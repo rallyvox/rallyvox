@@ -209,6 +209,26 @@ SFU_PUBLIC_IP=<服务器公网 IP>
 - 转发服务把容器内的端口号告诉客户端,宿主机与容器的端口号必须相同。要换端口时改 `.env` 的 `SFU_PORT`,并把 `compose.yaml` 里映射的两边一起改。
 - 工作线程数默认等于 CPU 核数(最多 8),每个线程占一个端口;核数少于 8 时多映射的端口闲置,不影响使用。
 
+**多入口节点与源站隐藏(`EXTRA_ORIGINS`、`SFU_PUBLIC_IPS`,可选)**
+
+用几台入口节点(如国内、海外各一台)把网页与语音转发到同一台源站,让成员就近接入、看不到源站 IP 时,在源站 `.env` 里加:
+
+```ini
+# 额外允许的入口来源(逗号分隔的完整来源),与 PUBLIC_ORIGIN 一样通过写接口的同源校验;没列入的照旧拒绝
+EXTRA_ORIGINS=https://cn.voice.example.com,https://us.voice.example.com
+# 成员经哪个入口打开页面,就把语音应答里转发服务的 UDP 地址换成那台入口节点的 IP
+SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
+```
+
+- 入口节点把 HTTPS 反代到源站并保留原始 `Host` 头(Nginx 写 `proxy_set_header Host $host;`,Caddy 默认保留),同时把 UDP `3479-3486`(与源站转发服务的端口一致)原样转发到源站。
+- `SFU_PUBLIC_IPS` 按请求的 `Host`(去端口、不分大小写)匹配,命中时把语音应答里的 UDP host 候选地址改成该入口的 IP;没匹配上的主机名(含 `PUBLIC_ORIGIN` 本身)照旧用 `SFU_PUBLIC_IP`。两项格式写错时服务端拒绝启动。
+- 不同域名的入口之间登录状态互不相通,换入口要重新登录;EVE SSO 回调、外部接口返回的激活链接与临时访客链接仍以 `PUBLIC_ORIGIN` 为准。
+
+**外部接口加固(`BOT_API_LOCAL_ONLY`、`BOT_DELETE_ORPHAN`,可选)**
+
+- `BOT_API_LOCAL_ONLY=1`:外部接口(`/api/v1/*`)只答本机或内网直连的请求,经反向代理(带 `X-Forwarded-For` / `X-Real-IP`)或来自公网地址的请求在校验令牌之前就返回 403。外部成员管理系统须改走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://echo-guild:7419`)。
+- `BOT_DELETE_ORPHAN=1`:外部接口移出成员后,该账号已不属于任何社区、也不是站长时连同会话物理删除;默认关(保留全局账号,外部系统再同步时自动接回原账号与语音时长)。单次调用可用 `?deleteOrphan=1` / `0` 覆盖,详见 [BOT-API.md](BOT-API.md)。
+
 **备份目录**
 
 容器根文件系统只读,只有数据卷 `/app/data` 可写。定时备份默认写到 `/app/data/backups`,不用改;自定义 `BACKUP_DIR` 时必须放在 `/app/data` 里面。备份和数据库在同一个数据卷上,防不了整盘损坏,请定期拷到别处:

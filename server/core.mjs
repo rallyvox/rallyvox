@@ -11,6 +11,14 @@ import { canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, inGroups
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
 export const origin = process.env.PUBLIC_ORIGIN ? new URL(process.env.PUBLIC_ORIGIN).origin : '';
+// 多入口(可选):EXTRA_ORIGINS 是逗号分隔的额外入口来源(如 https://cn.voice.example.com),与主站一样通过写接口的同源 / CSRF 校验;没列入的照旧拒绝
+export const extraOrigins = (process.env.EXTRA_ORIGINS || '').split(',').map(item => item.trim()).filter(Boolean).map(item => {
+  if (!URL.canParse(item) || !['http:', 'https:'].includes(new URL(item).protocol)) throw new Error('EXTRA_ORIGINS 须是逗号分隔的完整来源(如 https://cn.voice.example.com)。');
+  return new URL(item).origin;
+});
+// 本机或内网直连(不经公网反代):带转发头说明经过了反代,一律不算(TLS 签发许可与 BOT_API_LOCAL_ONLY 共用)
+const privateAddress = address => /^(?:::ffff:)?(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address) || address === '::1';
+export const localRequest = req => !req.headers['x-forwarded-for'] && !req.headers['x-real-ip'] && privateAddress(req.socket.remoteAddress);
 const local = ['localhost', '127.0.0.1', '::1'].includes(host) && !origin;
 // INVITE_CODE 可选(长期有效的固定邀请码);OWNER_CODE 用于注册频道所有者和找回其密码
 export const invite = process.env.INVITE_CODE || '';
@@ -722,15 +730,17 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const webhooks = isGlobal(self?.role) ? (g.settings.webhooks || []).map(webhookView) : undefined;
   // 外部接口令牌只给 MA+,不下发哈希
   const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
+  // 外部系统接管的三个开关(社区设置「外部对接与推送」):只给 MA+
+  const externalPolicy = isGlobal(self?.role) ? { lockExternalIdentities: Boolean(g.settings.lockExternalIdentities), lockSyncedNames: Boolean(g.settings.lockSyncedNames), botCanRemoveProtected: Boolean(g.settings.botCanRemoveProtected) } : undefined;
   // 同设备多号提示:只给本社区 MA+,只有成员 id
   const altUserIds = isGlobal(self?.role) ? altGroups(g).ids : undefined;
-  return { ...shared, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
+  return { ...shared, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, externalPolicy, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
 }
 
 export const sharedLists = ['members', 'rooms'];
 export const personalLists = ['messages', 'alerts', 'invites', 'bans', 'logs', 'guilds'];
 export const sharedFields = ['label', 'guild', 'groups', 'iceRelayOnly', 'sfu', 'emailVerify', 'siteName', 'baseDomain', 'allowGuildSlug'];
-export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
+export const personalFields = ['member', 'account', 'reads', 'webhooks', 'plugins', 'botTokens', 'externalPolicy', 'altUserIds', 'voice', 'superAdmin', 'canCreateGuild'];
 // 存储层不可变更新:同一对象引用的序列化结果不变,按引用缓存,300 人时 notify() 不再重复序列化
 const jsonCache = new WeakMap();
 function cachedJson(item) {

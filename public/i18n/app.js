@@ -557,6 +557,8 @@ export const zh = {
   'app.probe.direct': '直连',
   'app.probe.relay': 'TURN 中继',
   'app.probe.fail': '未能打通 UDP 语音通道,请检查云服务器安全组是否已放行 UDP {ports},并确认 .env 中 SFU_PUBLIC_IP 为公网 IP。',
+  'app.room.groupDenied': '「{room}」仅限指定权限组的成员进入。',
+  'app.eve.result.locked': '外部身份已由外部系统锁定,不能自行绑定新角色。',
 };
 
 export const en = {
@@ -1118,4 +1120,6 @@ export const en = {
   'app.probe.direct': 'direct',
   'app.probe.relay': 'TURN relay',
   'app.probe.fail': 'Could not open the voice UDP path. Check that your cloud security group allows UDP {ports}, and that SFU_PUBLIC_IP in .env is the public IP.',
+  'app.room.groupDenied': 'Joining {room} requires one of its access groups.',
+  'app.eve.result.locked': "External identities are locked by an external system. You can't link new characters yourself.",
 };

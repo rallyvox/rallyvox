@@ -31,7 +31,7 @@ export function initIntegrations(ctx) {
     const result = params.get('eve_err') || params.get('eve');
     if (result) {
       // 只认已知结果码,其余按验证失败提示,不显示裸词条名
-      const known = ['bound', 'state', 'sso', 'boundOther', 'banned', 'left', 'externalOnly', 'notAllowed', 'memberLimit', 'disabled'];
+      const known = ['bound', 'state', 'sso', 'boundOther', 'banned', 'left', 'externalOnly', 'notAllowed', 'memberLimit', 'disabled', 'locked'];
       setTimeout(() => notify(tr(`app.eve.result.${known.includes(result) ? result : 'sso'}`)), 0);
       history.replaceState(null, '', location.pathname);
     }

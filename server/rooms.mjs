@@ -8,7 +8,7 @@ import { canAssignGroup, canManageGroups, canSeeRoom, canUseNameColor, maxGroups
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
-import { routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
+import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 
 const signalAttempts = registerLimiter(new Map(), 10_000);
@@ -59,6 +59,8 @@ export const routes = {
   '/api/profile': ({ input, actor, g }) => {
     // 昵称是全局账号字段:全服唯一;名称黑名单只看本人所在的社区
     const name = text(input.name, 128) || actor.name;
+    // 社区开了「锁定同步昵称」:带外部身份(由外部系统同步)的账号不能自助改名;昵称是全局账号字段,本人加入的任一社区锁定即生效
+    if (name !== actor.name && actor.identities?.length && guildIdsOf(actor.id).some(id => guildData(id).settings.lockSyncedNames)) reject(403, 'err.nameLocked');
     if (data.users.some(item => item.id !== actor.id && item.name.toLowerCase() === name.toLowerCase())) reject(409, 'err.nicknameTaken');
     if (name !== actor.name && guildIdsOf(actor.id).some(id => banned(guildData(id), name, null))) reject(403, 'err.nickname');
     const tags = Array.isArray(input.tags) ? [...new Set(input.tags.map(tag => text(tag, 8)).filter(Boolean))].slice(0, 5) : [];
@@ -77,6 +79,8 @@ export const routes = {
     if (room && !canSeeRoom(actor, room, guild, g.rooms)) reject(404, 'err.roomMissing');
     if (room && !canEnter(actor, room, guild, g.rooms)) {
       if (guild.guestsReceptionOnly && actor.role === 'guest' && room.id !== guild.reception) reject(403, 'err.guestReception');
+      // 没设最低身份或身份已够:卡在频道权限组上(只设了权限组的频道原先会按不存在的最低身份取名而抛错 500)
+      if (!room.minRole || rank(actor.role) <= rank(room.minRole)) reject(403, 'err.roomGroup', { room: room.name });
       reject(403, 'err.roomRole', { room: room.name, role: { code: roles[room.minRole].name } });
     }
     const ban = roomBans.get(actor.id);
@@ -345,6 +349,16 @@ export const routes = {
       settings.afkRoomId = input.afkRoomId;
     }
     if (settings.afkEnabled && !afkConfig({ ...g, settings }).afkEnabled) reject(400, 'err.afkRoom');
+    // 外部系统接管(默认全关,规则见 integrations.mjs 与 /api/profile):锁定外部身份、锁定同步昵称 MA+ 可改;
+    // 允许外部接口移出 VP / MA 只有频道所有者或站长能开(免得 MA 借自己建的接口令牌移出 VP 与其他 MA)
+    for (const key of ['lockExternalIdentities', 'lockSyncedNames', 'botCanRemoveProtected']) {
+      if (input[key] === undefined) continue;
+      if (typeof input[key] !== 'boolean') reject(400, 'err.params');
+      if (input[key] === Boolean(g.settings[key])) continue;
+      if (key === 'botCanRemoveProtected' && actor.role !== 'owner' && !user.superAdmin) reject(403, 'err.botRemovePermission');
+      changes.push({ code: input[key] ? 'log.settingOn' : 'log.settingOff', params: { value: { code: `ui.${key}` } } });
+      settings[key] = input[key];
+    }
     if (input.lang !== undefined) {
       if (!['zh-CN', 'en'].includes(input.lang)) reject(400, 'err.params');
       if (input.lang !== guildLang(g)) changes.push({ code: 'log.changeLang', params: { value: input.lang === 'en' ? 'English' : '简体中文' } });
@@ -560,7 +574,7 @@ export const routes = {
       finishKick(g, subject, actor);
     } else reject(400, 'err.modAction');
   },
-  '/api/voice/offer': async ({ res, input, actor, current, g }) => {
+  '/api/voice/offer': async ({ req, res, input, actor, current, g }) => {
     if (!sfuBin) reject(404, 'err.action');
     if (!current) reject(409, 'err.joinVoice');
     if (typeof input.sdp !== 'string' || !input.sdp.startsWith('v=0')) reject(400, 'err.signal');
@@ -575,7 +589,7 @@ export const routes = {
     voiceSlots.delete(actor.id);
     voiceRouteKeys.delete(actor.id);
     routeVoice();
-    return reply(res, 200, { sdp: answer.sdp, slots: voiceSlots.get(actor.id) || [] });
+    return reply(res, 200, { sdp: entryAnswer(req, answer.sdp), slots: voiceSlots.get(actor.id) || [] });
   },
   '/api/signal': ({ res, input, actor, current, g }) => {
     const peer = g.members.find(item => item.id === input.to);
@@ -812,9 +826,9 @@ export const routes = {
     return reply(res, 200, { ok: true, file: basename(result.file), size: result.size, at: result.at, backup: { ...backupStatus } });
   },
   // 语音 UDP 连通性自测(与开服向导共用同一个探针)
-  '/api/admin/voice-probe': ({ res, input, user }) => {
+  '/api/admin/voice-probe': ({ req, res, input, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');
-    return voiceProbe(res, input, `admin:${user.id}`);
+    return voiceProbe(req, res, input, `admin:${user.id}`);
   },
   '/api/admin/smtp-test': async ({ res, input, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');

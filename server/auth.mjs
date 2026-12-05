@@ -25,7 +25,7 @@ export async function derivePassword(password, salt) {
   }
 }
 
-async function hashPassword(password) {
+export async function hashPassword(password) {
   const salt = randomBytes(16);
   const hash = await derivePassword(password, salt);
   return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
@@ -36,7 +36,7 @@ async function checkPassword(password, stored) {
   const actual = await derivePassword(password, Buffer.from(salt, 'base64'));
   return timingSafeEqual(actual, Buffer.from(hash, 'base64'));
 }
-function validPassword(password) {
+export function validPassword(password) {
   if (typeof password !== 'string' || password.length < 8 || password.length > 128) reject(400, 'err.passwordLength');
   return password;
 }
@@ -494,7 +494,7 @@ export const open = {
   '/api/setup/probe': ({ req, res, input }) => limit(req, null, () => {
     if (!needsSetup()) reject(409, 'err.setupDone');
     if (!setupKey(text(input.token, 256))) reject(403, 'err.setupToken');
-    return voiceProbe(res, input, `setup:${ipOf(req)}`);
+    return voiceProbe(req, res, input, `setup:${ipOf(req)}`);
   }),
 };
 

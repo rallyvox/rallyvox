@@ -13,10 +13,10 @@
 | scope | 允许 |
 | --- | --- |
 | `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans`、`GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge` |
+| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`、`POST /api/v1/groups` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics`(只读运维诊断;创建令牌时默认不勾选) |
-| `audit:read` | `GET /api/v1/alts`、`GET /api/v1/logs`(安全审计只读;创建令牌时默认不勾选) |
+| `audit:read` | `GET /api/v1/alts`、`GET /api/v1/logs`、`GET /api/v1/voice-logs`(安全审计只读;创建令牌时默认不勾选) |
 
 各范围互相独立:只有 `ops:read` 的令牌读不了成员与频道,只有 `members:read` 的令牌读不了诊断数据与审计信息。给监控面板单独建一个只勾 `ops:read` 的令牌,给 SeAT / AA 的安全审计页单独建一个勾 `audit:read` 的令牌。
 
@@ -33,7 +33,8 @@ Content-Type: application/json
 - 每个令牌 **60 次 / 分钟**(`sync-batch` 整批只算 1 次);发布作战通知另受 3 次 / 分钟限制。
 - 请求体默认最大 32 KB,`sync-batch` 放宽到 256 KB,超出返回 `413 err.tooLarge`。
 - Bot **只能授予** `ca`(子频道管理员)、`ca2`(二级子频道管理员)、`member`、`vip`、`guest`。
-- 已是 `owner` / `vp` / `ma` 的成员受保护:不能被 Bot 移出(403),同步时保留原身份与管辖频道,只刷新昵称、外部身份与权限组(`groups` 以外部系统为准,显式传入时照常刷新),响应带 `protected: true`。
+- 已是 `owner` / `vp` / `ma` 的成员受保护:不能被 Bot 移出(403),同步时保留原身份与管辖频道,只刷新昵称、外部身份与权限组(`groups` 以外部系统为准,显式传入时照常刷新),响应带 `protected: true`。社区开了「允许外部接口移出总管理与全频道管理员」后,`DELETE /api/v1/members/:id` 可以移出 / 拉黑 VP 与 MA(见 3.5);频道所有者始终不能被移出,Bot 也始终不能授予、修改或激活这三种身份。
+- 部署时设 `BOT_API_LOCAL_ONLY=1`,Bot API 只答本机或内网直连的请求:带 `X-Forwarded-For` / `X-Real-IP` 头(经反向代理)或来自公网地址的请求在校验令牌之前就返回 `403 err.botLocalOnly`,公网无法探测令牌是否有效。外部系统须绕过反向代理、走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://echo-guild:7419`)。
 - 错误统一为 `{ "error": "按社区默认语言的说明", "code": "err.xxx" }`。
 
 | HTTP | code | 含义 |
@@ -42,12 +43,16 @@ Content-Type: application/json
 | 400 | `err.caScope` / `err.ca2Scope` | `ca` 须给顶级子频道,`ca2` 须给二级子频道 |
 | 401 | `err.botToken` | 令牌缺失、无效或已吊销 |
 | 403 | `err.botScope` | 令牌没有该权限范围 |
-| 403 | `err.botProtectedRole` | 目标是 OW / VP / MA |
+| 400 | `err.groupName` | 权限组名称为空 |
+| 403 | `err.botLocalOnly` | 开了 `BOT_API_LOCAL_ONLY=1`,而请求经过反向代理或来自公网 |
+| 403 | `err.botProtectedRole` | 目标是 OW / VP / MA(VP / MA 在社区允许时可移出,见 3.5) |
 | 403 | `err.botCrossGuild` | 签发激活链接时,对方还加入了其他社区(或是站长),见 3.4 |
 | 403 | `err.banned` | 同步的账号、昵称或外部身份在本社区黑名单里(防止定时同步把已拉黑的人拉回来) |
 | 404 | `err.banMissing` | 黑名单条目不存在 |
 | 404 | `err.memberMissing` | 成员不存在 |
-| 409 | `err.eveBoundOther` | 某个外部角色已绑定到其他成员 |
+| 404 | `err.groupMissing` | 要改名的权限组不存在 |
+| 409 | `err.eveBoundOther` | 某个外部角色已绑定到其他成员(含持有者不止一个、还在其他社区或是站长的情况,见 3.3) |
+| 409 | `err.groupDuplicate` / `err.groupLimit` | 权限组重名 / 已满 100 个 |
 | 409 | `err.memberLimit` | 成员已满 500 人 |
 | 413 | `err.tooLarge` | 请求体超过上限 |
 | 429 | `err.botRate` | 调用太频繁 |
@@ -112,6 +117,7 @@ Content-Type: application/json
 - **新建**:返回 `201 { member, created: true }`;昵称重名时自动加 `#2…#9` 后缀。新成员没有密码,用激活链接登录。
 - 同步前会查本社区黑名单(账号、昵称、主外部身份与 `identities` 里的每个角色),命中返回 `403 err.banned`。
 - **更新**:返回 `200 { member, created: false, protected }`(受保护的 OW / VP / MA 保持原身份与管辖频道,但显式传入的 `groups` 照常刷新);降为 `guest` 时清说话状态,开启「游客只能进接待频道」时移回接待频道。
+- **孤儿账号自动接回**:被 `DELETE /members/:id` 移出后,全局账号(带着外部身份)还在,只是不属于任何社区。再同步时若本社区没人持有这些外部身份,而全服恰好 1 个账号持有、它不属于任何社区、不是站长、也不在本社区黑名单里,就把它接回本社区,保留原账号 id、用户名、密码与语音时长,再按本次请求刷新身份、昵称、外部身份与组;返回 `200 { member, created: false, reattached: true }`。持有者不止一个、持有者还在其他社区或是站长时照旧 `409 err.eveBoundOther`;命中黑名单 `403 err.banned`。
 
 主角色的展示信息(角色名、军团缩写)会显示在频道树、成员列表等处,如 `[ALPHA] Xerxes / 老张`。
 
@@ -125,15 +131,18 @@ Content-Type: application/json
 
 - 链接 **15 分钟内有效、只能用一次**;仅存在服务端内存,服务重启后作废。
 - 频道所有者、总管理、全频道管理员(OW / VP / MA)不能被激活,返回 `403 err.botProtectedRole`;还加入了其他社区(或是站长)的账号也不能,返回 `403 err.botCrossGuild`(一个社区的令牌不能签发可登录其他社区的链接,请本人用自己的账号密码登录);其余成员(含已设本地密码的)都可以。
-- 浏览器打开链接先看到一个**确认页**(`GET`,不消费令牌,所以聊天软件的链接预览不会把它用掉);玩家点「确认登录」后由页面提交 `POST /api/auth/activate`(表单字段 `token`,校验同源),这时才消费令牌、签发登录 Cookie 并跳到首页(同账号其他已登录页面会被顶下线)。
+- **忘记密码的老成员**:给他重新签发一次激活链接即可。有登录名的账号在确认页会多一个选填的「新密码」(8–128 位):填了就同时重设密码并登录,留空只登录;账号 id、语音时长、外部身份与权限组都保留,不用删号重建。没有登录名的外部同步账号确认页不显示该项,登录后可在「账号与安全」设置用户名和密码。
+- 浏览器打开链接先看到一个**确认页**(`GET`,不消费令牌,所以聊天软件的链接预览不会把它用掉);玩家点「确认登录」后由页面提交 `POST /api/auth/activate`(表单字段 `token` 与选填的 `password`,校验同源),这时才消费令牌、签发登录 Cookie 并跳到首页(同账号其他已登录页面会被顶下线)。新密码不合规时返回 `400 err.passwordLength`,令牌不会被用掉。
 - 提交后:失效 / 已用过跳 `/#eve_err=state`;昵称或设备在黑名单中跳 `/#eve_err=banned`。
 - 请通过私信等私密渠道发给本人,**不要发到公开频道**。
 
 ### 3.5 `DELETE /api/v1/members/:id`(`members:write`)
 
-等同「踢出社区」:删除成员与头像,断开在线连接,对方收到被移出提示。返回 `{ "ok": true }`。OW / VP / MA 返回 403。
+等同「踢出社区」:删除成员与头像,断开在线连接,对方收到被移出提示。返回 `{ "ok": true }`。频道所有者始终返回 `403 err.botProtectedRole`;VP / MA 默认也返回 403,社区在「社区设置 → 外部对接与推送 → 外部系统接管」开了「允许外部接口移出总管理与全频道管理员」(只有频道所有者或站长能开)后可以移出 / 拉黑。
 
 加 `?ban=1`(或 `true`,可带 `&reason=<最多 80 字>`)时同时拉黑:写入黑名单(账号、昵称、设备与全部外部身份),记「永久拉黑」日志,对方收到被拉黑提示;返回 `{ "ok": true, "ban": { ... } }`(格式同 3.9,不含设备)。
+
+加 `?deleteOrphan=1`(或 `true`)时,移出后该账号若已不属于任何社区、也不是站长,就连同其会话一并**物理删除**账号,响应多带 `"accountDeleted": true`;之后同一外部身份再同步会新建账号(语音时长从零算)。不带这个参数时按部署的 `BOT_DELETE_ORPHAN=1` 决定(默认关,只移出、保留全局账号以便再同步时自动接回,见 3.3);`?deleteOrphan=0` 可在开了 `BOT_DELETE_ORPHAN` 时单次关掉。
 
 ### 3.6 `POST /api/v1/alerts`(`alerts:write`)
 
@@ -204,7 +213,7 @@ Content-Type: application/json
 }
 ```
 
-`summary.unchanged` 是成功但没有任何实质变化(昵称、外部身份、身份、分组都没变)的条数;同一成员在批内出现多次时,`member` 按整批写库后的最终状态输出。
+`summary.unchanged` 是成功但没有任何实质变化(昵称、外部身份、身份、分组都没变)的条数;同一成员在批内出现多次时,`member` 按整批写库后的最终状态输出。接回孤儿账号(见 3.3)的条目带 `"reattached": true`,计入 `summary.updated`。
 
 ### 3.9 黑名单:`GET /api/v1/bans`(`members:read`)、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`(`members:write`)
 
@@ -263,6 +272,38 @@ Content-Type: application/json
 - `POST /api/v1/temp-links/purge`:一键清场。请求体可空(清退本社区全部临时访客,带 `"revokeAll": true` 顺带吊销全部临时链接),或 `{ "linkId": "<链接 id>", "revoke": true }` 只清退某条链接进来的访客(`revoke` 顺带吊销它)。回 `{ "ok": true, "purged": 3, "revoked": 0 }`,并记 1 条汇总管理日志。
 
 被清退的访客立即断开语音与实时连接,收到 `notice.tempPurged`(到期 / 吊销后的自动清理为 `notice.tempExpired`)。
+
+### 3.13 `POST /api/v1/groups`(`members:write`)
+
+按列表批量新建或改名横向权限组,供外部系统把自己的组一次建好再用 `sync` / `sync-batch` 分配。**不开放删除**(免得误删频道的准入授权),删组请在网页「社区设置 → 准入与邀请 → 频道权限组」里操作。
+
+```json
+{ "groups": [{ "name": "超旗组" }, { "id": "<组 id>", "name": "侦察组" }] }
+```
+
+- `groups` 为 1–100 项:不带 `id` 按名称新建,已有同名(不分大小写)的组视为已存在、跳过(幂等);带 `id` 把该组改成新名称。
+- 名称 1–20 字(超出截断);改名撞上其他组的名称 `409 err.groupDuplicate`,`id` 不存在 `404 err.groupMissing`,超过 100 个组 `409 err.groupLimit`,名称为空 `400 err.groupName`。整批全部校验通过才写库,任一项出错都不改动。
+- 有新建或改名时只记 1 条汇总管理日志(「外部接口同步权限组:新建 N 个,改名 M 个」)。返回 `200`:
+
+```json
+{ "groups": [{ "id": "<组 id>", "name": "超旗组" }, { "id": "<组 id>", "name": "侦察组" }], "created": 1, "renamed": 1 }
+```
+
+`groups` 是本社区改动后的全部权限组(同 3.1 的 `groups`)。
+
+### 3.14 `GET /api/v1/voice-logs`(`audit:read`)
+
+增量拉取本社区的语音进出记录(进入 / 换频道 / 离开),给考勤与语音 PAP 归档用。服务端每个社区保留最近 30 天、最多 5000 条。
+
+- 按写入顺序**从旧到新**;`seq` 是自增游标。`?after=<seq>` 只取它之后的记录(不带时从最早一条开始),`?limit=1..500`,默认 100,超出范围夹到 1..500。
+- 下次用本次最后一条的 `seq` 作为新的 `after` 即可增量拉取;返回条数少于 `limit` 说明已经拉完。
+
+```json
+{ "logs": [{ "seq": 1024, "id": "<uuid>", "userId": "<成员 id>", "userName": "[ALPHA] Xerxes", "action": "move", "roomId": "<频道 id>", "roomName": "一队作战室", "fromRoomId": "<频道 id>", "fromRoomName": "大厅", "at": 1763900000000 }] }
+```
+
+- `action`:`join` 进入语音、`move` 同社区换频道(`fromRoomId` / `fromRoomName` 为原频道,其余动作为 `null`)、`leave` 离开语音。
+- `userName` / `roomName` 是记录当时的名称;与 3.1 一样包含隐藏频道的记录,请勿原样转发给普通成员。
 
 ## 4. 接入步骤
 

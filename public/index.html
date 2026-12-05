@@ -394,6 +394,15 @@
               </div>
               <div id="bot-token-list" class="ban-list"></div>
             </div>
+            <!-- 外部系统接管(默认全关):锁定外部身份、锁定同步昵称、允许外部接口移出 VP / MA(最后一项仅频道所有者或站长可改,其余 MA+) -->
+            <form id="external-policy-form" class="hub-section hub-form">
+              <h3 class="truncate" data-i18n="ui.externalPolicy" data-i18n-title="ui.externalPolicy"></h3>
+              <label class="inline"><input type="checkbox" name="lockExternalIdentities"><span data-i18n="ui.lockExternalIdentities"></span></label>
+              <label class="inline"><input type="checkbox" name="lockSyncedNames"><span data-i18n="ui.lockSyncedNames"></span></label>
+              <label class="inline"><input type="checkbox" name="botCanRemoveProtected"><span data-i18n="ui.botCanRemoveProtected"></span></label>
+              <small class="admin-hint" data-i18n="ui.externalPolicyHint"></small>
+              <button class="button primary" type="submit" data-i18n="ui.save"></button>
+            </form>
             <section id="webhooks" class="webhooks hub-section">
               <h3 data-i18n="ui.webhooks"></h3>
               <div id="webhook-list" class="ban-list"></div>

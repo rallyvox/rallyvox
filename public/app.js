@@ -1,4 +1,4 @@
-import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, readHubGuilds, roles } from './model.js';
+import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShout, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
 import { setupTerms, termPresets } from './i18n/html.js';
@@ -1295,7 +1295,7 @@ const away = () => awayFrom(state);
 
 function applyPatch(state, patch) {
   const next = { ...state, now: patch.now };
-  const listFields = ['members', 'rooms', 'messages', 'alerts', 'invites', 'bans', 'logs', 'webhooks', 'plugins', 'botTokens', 'altUserIds'];
+  const listFields = ['members', 'rooms', 'messages', 'alerts', 'invites', 'bans', 'logs', 'webhooks', 'plugins', 'botTokens', 'externalPolicy', 'altUserIds'];
   for (const [key, value] of Object.entries(patch.set)) next[key] = value === null && listFields.includes(key) ? undefined : value;
   for (const [key, { upsert, remove }] of Object.entries(patch.lists)) {
     const updates = new Map(upsert.map(item => [item.id, item]));
@@ -2133,6 +2133,8 @@ async function enterRoom(id) {
   if (state.member.room === id) return true;
   if (!canEnter(state.member, room, state.guild)) {
     if (state.guild.guestsReceptionOnly && state.member.role === 'guest' && room.id !== state.guild.reception) notify(tr('app.room.guestDenied'));
+    // 没设最低身份或身份已够:卡在频道权限组上(只设了权限组的频道原先会因取不到最低身份名而报错,点了没反应)
+    else if (!room.minRole || rank(state.member.role) <= rank(room.minRole)) notify(tr('app.room.groupDenied', { room: room.name }));
     else notify(tr('app.room.roleDenied', { room: room.name, role: tr(roles[room.minRole].name) }));
     return false;
   }

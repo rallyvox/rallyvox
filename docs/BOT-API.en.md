@@ -13,10 +13,10 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 | Scope | Allowed Endpoints |
 | --- | --- |
 | `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans`, `GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge` |
+| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge`, `POST /api/v1/groups` |
 | `alerts:write` | `POST /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics` (read-only operational health; unchecked by default) |
-| `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs` (read-only security audit; unchecked by default) |
+| `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs`, `GET /api/v1/voice-logs` (read-only security audit; unchecked by default) |
 
 Scopes are strictly isolated: an `ops:read`-only token cannot read members or channels, and a `members:read` token cannot read diagnostics or audit data. Create a dedicated `ops:read` token for monitoring dashboards, and a dedicated `audit:read` token for SeAT / AA security pages.
 
@@ -33,7 +33,8 @@ Content-Type: application/json
 - **60 requests / minute** per token (a whole `sync-batch` counts as one); `POST /api/v1/alerts` is additionally capped at **3 requests / minute**.
 - Request bodies are limited to 32 KB, or 256 KB for `sync-batch`; larger bodies return `413 err.tooLarge`.
 - Bots can **only assign**: `ca` (Channel Admin), `ca2` (Subchannel Admin), `member`, `vip`, and `guest`.
-- High-privilege accounts (`owner`, `vp`, `ma`) are protected: bots cannot remove or activate them (`403`); syncing preserves their role and scope while refreshing display name, external identities and access groups (`groups` follows your portal when passed explicitly; `protected: true` in response).
+- High-privilege accounts (`owner`, `vp`, `ma`) are protected: bots cannot remove or activate them (`403`); syncing preserves their role and scope while refreshing display name, external identities and access groups (`groups` follows your portal when passed explicitly; `protected: true` in response). When the community turns on **Allow the API to remove Head Admins and Server Admins**, `DELETE /api/v1/members/:id` can remove or ban VP and MA members (see 3.5); the channel owner can never be removed, and bots can never grant, change or activate these three roles.
+- Set `BOT_API_LOCAL_ONLY=1` to answer Bot API requests only when they come directly from this machine or the local network: requests carrying `X-Forwarded-For` / `X-Real-IP` (i.e. through a reverse proxy) or coming from a public address get `403 err.botLocalOnly` before the token is checked, so nobody on the internet can probe whether a token is valid. Your portal must then bypass the reverse proxy and call a local or internal address (`http://127.0.0.1:7419` on the same host, `http://echo-guild:7419` on the same Docker network).
 - Error format: `{ "error": "<localized message>", "code": "err.xxx" }`.
 
 | HTTP | Code | Meaning |
@@ -42,12 +43,16 @@ Content-Type: application/json
 | 400 | `err.caScope` / `err.ca2Scope` | `ca` requires a top-level channel id; `ca2` requires a subchannel id |
 | 401 | `err.botToken` | Missing, invalid, or revoked token |
 | 403 | `err.botScope` | Token lacks the required scope |
-| 403 | `err.botProtectedRole` | Target member is OW / VP / MA |
+| 400 | `err.groupName` | Empty access group name |
+| 403 | `err.botLocalOnly` | `BOT_API_LOCAL_ONLY=1` is set and the request came through a reverse proxy or from a public address |
+| 403 | `err.botProtectedRole` | Target member is OW / VP / MA (VP / MA can be removed when the community allows it; see 3.5) |
 | 403 | `err.botCrossGuild` | Issuing an activation link for a member who also belongs to other communities (or is the site admin); see 3.4 |
 | 403 | `err.banned` | The synced account, nickname or external identity is on this community's ban list (stops scheduled syncs from bringing banned players back) |
 | 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
-| 409 | `err.eveBoundOther` | An external character is already bound to another member |
+| 404 | `err.groupMissing` | The access group to rename does not exist |
+| 409 | `err.eveBoundOther` | An external character is already bound to another member (including more than one holder, or a holder in another community or the site admin; see 3.3) |
+| 409 | `err.groupDuplicate` / `err.groupLimit` | Duplicate access group name / already 100 groups |
 | 409 | `err.memberLimit` | Instance reached the 500-member limit |
 | 413 | `err.tooLarge` | Request body too large |
 | 429 | `err.botRate` | Rate limit exceeded |
@@ -127,6 +132,7 @@ Never exposes password hashes, sessions, devices, or overlay keys.
 - **Created**: returns `201 { member, created: true }`. Duplicate nicknames get a `#2`–`#9` suffix. Synced accounts have no local password and sign in via one-time activation links.
 - Before creating or updating, the ban list is checked (account, nickname, the primary external id and every entry in `identities`); a hit returns `403 err.banned`.
 - **Updated**: returns `200 { member, created: false, protected }` (protected OW / VP / MA keep their role and scope, but an explicit `groups` is still applied). Demoting to `guest` stops active speaking and moves the member back to the reception channel if guest restriction is enabled.
+- **Orphaned accounts are reattached automatically**: after `DELETE /members/:id`, the global account (with its external identities) remains but belongs to no community. On the next sync, if no member of this community holds those identities but exactly one account on the server does, that account belongs to no community, is not the site admin and is not on this community's ban list, it is brought back into the community with its account id, username, password and voice time intact, and then updated from this request (role, name, identities, groups). Returns `200 { member, created: false, reattached: true }`. More than one holder, or a holder that is still in another community or is the site admin, still returns `409 err.eveBoundOther`; a ban hit returns `403 err.banned`.
 
 The primary identity's ticker and character name appear in the channel tree and member list (e.g. `[ALPHA] Xerxes / Jay`).
 
@@ -140,15 +146,18 @@ Send `{ "memberId": "<uuid>" }` or `{ "provider": "eve", "externalId": "9001" }`
 
 - Valid for **15 minutes**, **single-use**, held in server memory only (invalidated on server restart).
 - Protected roles (`OW` / `VP` / `MA`) cannot be activated (`403 err.botProtectedRole`). Neither can accounts that also belong to other communities or the site admin (`403 err.botCrossGuild`): one community's token must not issue a link that signs in to other communities, so these members sign in with their own username and password.
-- Opening the link renders a confirmation page (`GET`, does **not** consume the token, preventing chat link-preview bots from burning it). Clicking Confirm submits a same-origin `POST /api/auth/activate` (`token` form field), which consumes the token, sets the login session cookie (signing out other sessions for that account), and redirects to `/`.
+- **Members who forgot their password**: just issue a new activation link. For accounts with a username, the confirmation page shows an optional **New password** field (8–128 characters): fill it in to reset the password and sign in, or leave it blank to only sign in. The account id, voice time, external identities and groups are kept, so there is no need to delete and recreate the account. Synced accounts without a username do not see the field; they can set a username and password under Account and security after signing in.
+- Opening the link renders a confirmation page (`GET`, does **not** consume the token, preventing chat link-preview bots from burning it). Clicking Confirm submits a same-origin `POST /api/auth/activate` (`token` and the optional `password` form fields), which consumes the token, sets the login session cookie (signing out other sessions for that account), and redirects to `/`. An invalid new password returns `400 err.passwordLength` without using up the token.
 - On error after submission: expired/used redirects to `/#eve_err=state`; banned name/device redirects to `/#eve_err=banned`.
 - Always deliver activation links privately (e.g. DM or authenticated portal), **never in public channels**.
 
 ### 3.5 `DELETE /api/v1/members/:id` (`members:write`)
 
-Removes the member and their avatar, disconnects active sessions, and notifies them. Returns `{ "ok": true }`. Protected roles (`OW` / `VP` / `MA`) return `403`.
+Removes the member and their avatar, disconnects active sessions, and notifies them. Returns `{ "ok": true }`. The channel owner always returns `403 err.botProtectedRole`. VP / MA return `403` by default; once the community turns on **Allow the API to remove Head Admins and Server Admins** under Community settings → Integrations → External management (only the channel owner or the server admin can turn it on), they can be removed or banned.
 
 Add `?ban=1` (or `true`, optionally `&reason=<up to 80 chars>`) to ban at the same time: the account, nickname, devices and all external identities go on the ban list, the admin log records the ban, and the member is told they were banned. Returns `{ "ok": true, "ban": { ... } }` (same shape as 3.9, without devices).
+
+Add `?deleteOrphan=1` (or `true`) to **physically delete** the account together with its sessions when, after removal, it belongs to no community and is not the site admin; the response then also carries `"accountDeleted": true`. A later sync of the same external identity creates a new account (voice time starts from zero). Without the parameter, the `BOT_DELETE_ORPHAN=1` deployment setting decides (off by default: the member is only removed and the global account is kept, so a later sync reattaches it; see 3.3). `?deleteOrphan=0` turns it off for one call when `BOT_DELETE_ORPHAN` is on.
 
 ### 3.6 `POST /api/v1/alerts` (`alerts:write`)
 
@@ -225,7 +234,7 @@ Syncs 1–100 members in one call, for SeAT `seat-connector:apply:policies` / AA
 }
 ```
 
-`summary.unchanged` counts successful items with no real change (name, identities, role and groups all unchanged). When the same member appears several times, `member` shows the final state after the batch is saved.
+`summary.unchanged` counts successful items with no real change (name, identities, role and groups all unchanged). When the same member appears several times, `member` shows the final state after the batch is saved. Items that reattached an orphaned account (see 3.3) carry `"reattached": true` and count toward `summary.updated`.
 
 ### 3.9 Ban list: `GET /api/v1/bans` (`members:read`), `POST /api/v1/bans`, `DELETE /api/v1/bans/:id` (`members:write`)
 
@@ -286,6 +295,38 @@ Lets SeAT / AA / custom sites issue time-limited guest links: outsiders open the
 - `POST /api/v1/temp-links/purge`: clears temporary guests. An empty body removes every temporary guest in the community (add `"revokeAll": true` to also revoke all temporary links); `{ "linkId": "<link id>", "revoke": true }` removes only the guests from that link (`revoke` also revokes it). Returns `{ "ok": true, "purged": 3, "revoked": 0 }` and writes one summary audit log entry.
 
 Removed guests are disconnected from voice and the live connection right away and receive `notice.tempPurged` (automatic cleanup after expiry or revocation sends `notice.tempExpired`).
+
+### 3.13 `POST /api/v1/groups` (`members:write`)
+
+Creates or renames access groups in bulk, so your portal can set up its groups once and then assign them with `sync` / `sync-batch`. **Deleting is not offered** (so a mistake cannot wipe channel access); delete groups in the web UI under Community settings → Access & invites → Access groups.
+
+```json
+{ "groups": [{ "name": "Supers" }, { "id": "<group-id>", "name": "Scouts" }] }
+```
+
+- `groups` has 1–100 items. Without `id`, a group is created by name; a group with the same name (case-insensitive) counts as already there and is skipped (idempotent). With `id`, that group is renamed.
+- Names are 1–20 characters (longer values are cut). Renaming to another group's name returns `409 err.groupDuplicate`, an unknown `id` returns `404 err.groupMissing`, going over 100 groups returns `409 err.groupLimit`, and an empty name returns `400 err.groupName`. Nothing is saved unless every item is valid.
+- When anything was created or renamed, one summary admin-log entry is written ("API synced access groups: N created, M renamed"). Returns `200`:
+
+```json
+{ "groups": [{ "id": "<group-id>", "name": "Supers" }, { "id": "<group-id>", "name": "Scouts" }], "created": 1, "renamed": 1 }
+```
+
+`groups` lists all access groups of the community after the change (same as `groups` in 3.1).
+
+### 3.14 `GET /api/v1/voice-logs` (`audit:read`)
+
+Incrementally pulls this community's voice join / move / leave records for attendance and voice PAP archives. The server keeps the last 30 days and at most 5000 records per community.
+
+- Records come in write order, **oldest first**; `seq` is an increasing cursor. `?after=<seq>` returns only records after it (start from the oldest record when omitted); `?limit=1..500`, default 100, clamped to 1..500.
+- Use the last record's `seq` as the next `after`; fewer records than `limit` means you have caught up.
+
+```json
+{ "logs": [{ "seq": 1024, "id": "<uuid>", "userId": "<member id>", "userName": "[ALPHA] Xerxes", "action": "move", "roomId": "<channel id>", "roomName": "Squad A", "fromRoomId": "<channel id>", "fromRoomName": "Lobby", "at": 1763900000000 }] }
+```
+
+- `action`: `join` joined voice, `move` switched channels in the same community (`fromRoomId` / `fromRoomName` are the previous channel, `null` for other actions), `leave` left voice.
+- `userName` / `roomName` are the names at the time of the record. As in 3.1, records from hidden channels are included; do not forward them to regular members as is.
 
 ## 4. Integration Guides
 

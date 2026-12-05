@@ -215,6 +215,9 @@ export function openStore(dir) {
     from_room_id AS fromRoomId, from_room_name AS fromRoomName, at FROM voice_logs
     WHERE guild_id = ?1 AND (?2 IS NULL OR user_id = ?2) AND (?3 IS NULL OR room_id = ?3 OR from_room_id = ?3) AND (?4 IS NULL OR at < ?4 OR (at = ?4 AND id < ?5))
     ORDER BY at DESC, id DESC LIMIT ?6`);
+  // 外部接口增量拉取:按写入顺序(rowid 自增)从旧到新,只取游标之后的
+  const voiceLogsAfter = db.prepare(`SELECT rowid AS seq, id, user_id AS userId, user_name AS userName, action, room_id AS roomId, room_name AS roomName,
+    from_room_id AS fromRoomId, from_room_name AS fromRoomName, at FROM voice_logs WHERE guild_id = ? AND rowid > ? ORDER BY rowid LIMIT ?`);
   const pruneVoiceAge = db.prepare('DELETE FROM voice_logs WHERE at < ?');
   const pruneVoiceCount = db.prepare(`DELETE FROM voice_logs WHERE id IN (SELECT id FROM (
     SELECT id, ROW_NUMBER() OVER (PARTITION BY guild_id ORDER BY at DESC, id DESC) AS row_num FROM voice_logs) WHERE row_num > ?)`);
@@ -250,6 +253,7 @@ export function openStore(dir) {
     imageRoom: id => imageRoom.get(id)?.room,
     addVoiceLog: item => insertVoiceLog.run(item.id, item.guildId, item.userId, item.userName, item.action, item.roomId, item.roomName, item.fromRoomId ?? null, item.fromRoomName ?? null, item.at),
     listVoiceLogs: ({ guildId, userId, roomId, beforeAt, beforeId, limit }) => voiceLogPage.all(guildId, userId ?? null, roomId ?? null, beforeAt ?? null, beforeId ?? null, limit),
+    voiceLogsAfter: (guildId, after, limit) => voiceLogsAfter.all(guildId, after, limit),
     // 超过 maxAgeMs 的删掉,每个社区只留最近 maxPerGuild 条;返回删除条数
     pruneVoiceLogs: (maxAgeMs, maxPerGuild) => {
       let changes = 0;
