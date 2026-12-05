@@ -7,9 +7,19 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 use tauri_plugin_notification::NotificationExt;
+use webview2_com::{
+    take_pwstr,
+    Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Profile4, ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    },
+    PermissionRequestedEventHandler, SetPermissionStateCompletedHandler,
+};
+use windows::core::{Interface, HSTRING, PWSTR};
 
 use tauri::{
     ipc::CapabilityBuilder,
@@ -89,44 +99,179 @@ fn tray_labels(lang: &str) -> TrayLabels {
     }
 }
 
-fn server_origin(address: &str) -> Result<Url, String> {
-    let server = Url::parse(address).map_err(|_| "地址格式不对,例如 https://voice.example.com".to_string())?;
-    let loopback = matches!(server.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if server.scheme() != "https" && !(server.scheme() == "http" && loopback) {
-        return Err("请使用 HTTPS 地址。只有本机回环地址可以使用 HTTP。".into());
+// 以下地址解析与预检返回的错误都是连接页词典(public/i18n/desktop.json)的键
+
+/// 只认 https;http 只给本机回环地址
+fn checked(url: Url) -> Result<Url, String> {
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err("unsupportedScheme".into());
     }
+    Ok(url)
+}
+
+/// 连接页输入的地址:省略协议时补 https://;保留完整路径、查询与 #片段(社区短链、邀请码),供连接后首次打开
+fn parse_target(address: &str) -> Result<Url, String> {
+    let text = address.trim();
+    let text = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
+    checked(Url::parse(&text).map_err(|_| "invalidUrl".to_string())?)
+}
+
+/// 保存的服务器配置只留来源(协议 + 主机 + 端口)
+fn server_origin(address: &str) -> Result<Url, String> {
+    let server = parse_target(address)?;
     Url::parse(&server.origin().ascii_serialization()).map_err(|e| e.to_string())
 }
 
-fn saved_server(app: &AppHandle) -> Option<Url> {
-    let text = fs::read_to_string(config_file(app).ok()?).ok()?;
+/// 唤起协议 rallyvox://open?url=<编码后的完整地址>(安装版注册):只认 open 这一个动作,
+/// 目标须写明协议且是 https(或回环 http),javascript:、file:、其他自定义协议一律不认
+fn deep_link(link: &str) -> Option<Url> {
+    let link = Url::parse(link).ok()?;
+    if link.scheme() != "rallyvox" || link.host_str() != Some("open") || !matches!(link.path(), "" | "/") {
+        return None;
+    }
+    let target = link.query_pairs().find(|(key, _)| key == "url")?.1;
+    checked(Url::parse(&target).ok()?).ok()
+}
+
+/// 命令行参数里的唤起链接(第一个是程序路径)
+fn deep_link_arg(args: impl Iterator<Item = String>) -> Option<Url> {
+    args.skip(1).find_map(|arg| deep_link(&arg))
+}
+
+/// 本进程启动参数里的唤起链接。Tauri 重启时沿用原来的启动参数,所以用环境变量(重启出的新进程会继承)
+/// 记下已经处理过,免得之后每次重启(连接、更换服务器)都把它再套用一遍
+fn launch_link() -> Option<Url> {
+    if std::env::var_os("RALLYVOX_LINK_DONE").is_some() {
+        return None;
+    }
+    std::env::set_var("RALLYVOX_LINK_DONE", "1");
+    deep_link_arg(std::env::args())
+}
+
+/// 先看用户配置目录的 server.txt;没有这个文件时再看程序所在目录的 server.txt(IT 预置后打包的便携版,解压即用)。
+/// 用户配置目录里的文件存在但为空(「更换服务器」清空的)时不再回落,否则永远换不掉预置的服务器
+fn read_server(file: &Path, portable: Option<&Path>) -> Option<Url> {
+    let text = match fs::read_to_string(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::read_to_string(portable?).ok()?,
+        result => result.ok()?,
+    };
     server_origin(text.trim()).ok()
 }
 
-/// 主窗口:有服务器地址就直接加载网页,否则显示本地「连接服务器」页
-fn build_main(app: &AppHandle, server: Option<&Url>, lang: &str) -> tauri::Result<()> {
+fn saved_server(app: &AppHandle) -> Option<Url> {
+    let portable = std::env::current_exe().ok().map(|exe| exe.with_file_name("server.txt"));
+    read_server(&config_file(app).ok()?, portable.as_deref())
+}
+
+/// 一次性的「启动时打开的完整地址」:连接成功后写入(保留路径与邀请码),运行中收到的唤起链接也经它交给重启后的新进程;读出即删
+fn open_file(app: &AppHandle) -> tauri::Result<PathBuf> {
+    app.path().app_config_dir().map(|dir| dir.join("open.txt"))
+}
+
+fn take_open(app: &AppHandle) -> Option<Url> {
+    let file = open_file(app).ok()?;
+    let text = fs::read_to_string(&file).ok()?;
+    let _ = fs::remove_file(&file);
+    parse_target(text.trim()).ok()
+}
+
+fn write_config(file: tauri::Result<PathBuf>, text: &str) -> Result<(), String> {
+    let file = file.map_err(|e| e.to_string())?;
+    fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::write(&file, text).map_err(|e| e.to_string())
+}
+
+/// 连前预检:GET <服务器>/api/state(6 秒超时),回的是 RallyVox 的状态(JSON 对象且带 member 字段)才算通过。
+/// 走系统证书库与系统代理;失败分三类:证书有问题 tls、连不上 unreachable、不是 RallyVox 服务 notRallyvox
+async fn probe(server: &Url) -> Result<(), String> {
+    let failed = |error: reqwest::Error| {
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        while let Some(inner) = source {
+            if inner.is::<native_tls::Error>() {
+                return "tls".to_string();
+            }
+            source = inner.source();
+        }
+        "unreachable".to_string()
+    };
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).build().map_err(failed)?;
+    let response = client.get(server.join("/api/state").expect("固定路径")).send().await.map_err(failed)?;
+    let body = response.bytes().await.map_err(failed)?;
+    match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(state) if state.get("member").is_some() => Ok(()),
+        _ => Err("notRallyvox".into()),
+    }
+}
+
+/// WebView2 的权限请求:当前服务器来源的麦克风、本地连接页读剪贴板(识别复制的地址)直接放行,其余来源与权限走默认
+fn granted(kind: COREWEBVIEW2_PERMISSION_KIND, uri: &str, server: Option<&Url>) -> bool {
+    let Ok(uri) = Url::parse(uri) else { return false };
+    (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && server.is_some_and(|server| server.origin() == uri.origin()))
+        || (kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ && uri.host_str() == Some("tauri.localhost"))
+}
+
+/// 主窗口不再弹 WebView2 自带的站点权限框(选过「拒绝」会被记住,桌面端没有地址栏可改,麦克风就永久打不开),
+/// 并把当前服务器可能已被记住的麦克风「拒绝」改回允许
+fn allow_permissions(window: &tauri::WebviewWindow, server: Option<&Url>) -> tauri::Result<()> {
+    let server = server.cloned();
+    window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else { return };
+        if let Some(server) = &server {
+            let profile = core.cast::<ICoreWebView2_13>().and_then(|core| core.Profile()).and_then(|profile| profile.cast::<ICoreWebView2Profile4>());
+            if let Ok(profile) = profile {
+                let origin = HSTRING::from(server.origin().ascii_serialization());
+                let done = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                if let Err(error) = profile.SetPermissionState(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, &origin, COREWEBVIEW2_PERMISSION_STATE_ALLOW, &done) {
+                    eprintln!("无法重置麦克风权限:{error}");
+                }
+            }
+        }
+        let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            args.PermissionKind(&mut kind)?;
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            if granted(kind, &take_pwstr(uri), server.as_ref()) {
+                args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        if let Err(error) = core.add_PermissionRequested(&handler, &mut token) {
+            eprintln!("无法注册权限回调:{error}");
+        }
+    })
+}
+
+/// 主窗口:有服务器地址就直接加载网页(有待打开的完整地址时打开它),否则显示本地「连接服务器」页。
+/// 带着待打开的地址时自动填好:还没配置过服务器就直接连接;要换掉已保存的服务器(replacing)时只填好并说明,等用户点「连接」(防钓鱼)
+fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replacing: Option<&Url>, lang: &str) -> tauri::Result<()> {
     let url = match server {
-        Some(server) => WebviewUrl::External(server.clone()),
+        Some(server) => WebviewUrl::External(open.unwrap_or(server).clone()),
         None => WebviewUrl::App("index.html".into()),
     };
     let mut window = WebviewWindowBuilder::new(app, "main", url);
     if server.is_none() {
         // 连接页在离线时也能读取词典；导航到服务器后无需注入。
         let dictionary = include_str!("../../../public/i18n/desktop.json");
+        let open = serde_json::to_string(&open.map(Url::as_str)).expect("字符串");
+        let replacing = serde_json::to_string(&replacing.map(Url::as_str)).expect("字符串");
         let dev_origin = app.config().build.dev_url.as_ref().filter(|_| tauri::is_dev())
             .map(|url| url.origin().ascii_serialization()).unwrap_or_default();
         window = window.initialization_script(format!(
-            "if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.origin === {dev_origin:?}) window.desktopTranslations = {dictionary};"
+            "if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.origin === {dev_origin:?}) {{ window.desktopTranslations = {dictionary}; window.desktopOpen = {open}; window.desktopReplacing = {replacing}; }}"
         ));
     }
-    window
+    let window = window
         .title(tray_labels(lang).product)
         .inner_size(1200.0, 780.0)
         .min_inner_size(720.0, 480.0)
         .decorations(false)
         .shadow(true)
         .build()?;
-    Ok(())
+    allow_permissions(&window, server)
 }
 
 /// 透明、置顶、鼠标穿透的游戏内悬浮窗,复用服务器上的 /overlay 页面
@@ -168,19 +313,29 @@ fn allow_server(app: &AppHandle, server: &Url) -> tauri::Result<()> {
             .permission("core:window:allow-minimize")
             .permission("core:window:allow-toggle-maximize")
             .permission("core:window:allow-close")
-            .permission("core:window:allow-is-maximized"),
+            .permission("core:window:allow-is-maximized")
+            // 「无法访问麦克风」引导里的「打开系统麦克风设置」;connect 不给远程页面
+            .permission("allow-open-mic-settings"),
     )
 }
 
+/// 预检通过才保存(只存来源),并记下完整地址供重启后首次打开;
 /// 新进程只给刚保存的来源授权，原进程的窗口、按键绑定和动态权限一起退出。
 #[tauri::command]
 async fn connect(app: AppHandle, url: String) -> Result<(), String> {
-    let server = server_origin(&url)?;
-    let file = config_file(&app).map_err(|e| e.to_string())?;
-    fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::write(&file, server.as_str()).map_err(|e| e.to_string())?;
+    let target = parse_target(&url)?;
+    let server = server_origin(target.as_str())?;
+    probe(&server).await?;
+    write_config(config_file(&app), server.as_str())?;
+    write_config(open_file(&app), target.as_str())?;
     app.request_restart();
     Ok(())
+}
+
+/// 网页「无法访问麦克风」引导里的按钮:打开 Windows 设置的麦克风隐私页(系统级开关关着时网页里恢复不了)
+#[tauri::command]
+fn open_mic_settings() -> Result<(), String> {
+    std::process::Command::new("explorer").arg("ms-settings:privacy-microphone").spawn().map(drop).map_err(|e| e.to_string())
 }
 
 fn show_main(app: &AppHandle) {
@@ -215,10 +370,10 @@ fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         "server" => {
-            // 清除旧地址后重启到本地连接页，同时销毁两个窗口及其来源授权。
-            match config_file(app).and_then(|file| Ok(fs::remove_file(file)?)) {
+            // 清空旧地址后重启到本地连接页，同时销毁两个窗口及其来源授权。
+            // 留下空文件而不是删除:程序目录里预置的 server.txt 只在没有这个文件时才采用
+            match write_config(config_file(app), "") {
                 Ok(()) => app.request_restart(),
-                Err(tauri::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => app.request_restart(),
                 Err(error) => eprintln!("无法清除已保存的服务器地址：{error}"),
             }
         }
@@ -322,20 +477,38 @@ fn main() {
     let keys = hotkey::default_keys();
     let listener_keys = keys.clone();
     tauri::Builder::default()
+        // 只留一个实例:再次启动(包括点了 rallyvox:// 链接)时把参数交给正在运行的实例。须最先注册
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            show_main(app);
+            // 运行中收到唤起链接:记下后重启,由新进程按启动流程打开(同一服务器直接打开,换服务器先回连接页预检)
+            if let Some(target) = deep_link_arg(args.into_iter()) {
+                match write_config(open_file(app), target.as_str()) {
+                    Ok(()) => app.request_restart(),
+                    Err(error) => eprintln!("无法保存唤起链接:{error}"),
+                }
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![connect])
+        .invoke_handler(tauri::generate_handler![connect, open_mic_settings])
         .setup(move |app| {
             let handle = app.handle().clone();
             if let Ok(dir) = handle.path().app_config_dir() {
                 migrate_old_config(&dir);
             }
-            let server = saved_server(&handle);
+            let saved = saved_server(&handle);
             let lang = saved_lang(&handle);
+            // 待打开的完整地址(唤起链接,或上次连接成功后留下的):与已保存的服务器同源就直接打开;
+            // 不同源(换服务器)回连接页,填好地址等用户确认;还没保存过服务器时连接页直接预检
+            let open = launch_link().or_else(|| take_open(&handle));
+            let (server, replacing) = match &open {
+                Some(target) if saved.as_ref().is_some_and(|server| server.origin() != target.origin()) => (None, saved),
+                _ => (saved, None),
+            };
             if let Some(server) = &server {
                 allow_server(&handle, server)?;
                 build_overlay(&handle, server, lang)?;
             }
-            build_main(&handle, server.as_ref(), lang)?;
+            build_main(&handle, server.as_ref(), open.as_ref(), replacing.as_ref(), lang)?;
             build_tray(&handle, lang)?;
             // 网页启动和切换语言时同步(菜单只能在主线程改)
             let lang_handle = handle.clone();
@@ -381,8 +554,15 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{migrate_old_config, parse_alert, parse_icon, parse_lang, server_origin, tray_labels};
-    use std::fs;
+    use super::{
+        deep_link, deep_link_arg, granted, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_target, probe, read_server, server_origin,
+        tray_labels,
+    };
+    use std::{fs, io::{Read, Write}, net::TcpListener};
+    use tauri::Url;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+    };
 
     #[test]
     fn migrates_old_config_only_into_missing_new_dir() {
@@ -469,5 +649,135 @@ mod tests {
         for address in ["http://voice.example.com", "http://localhost.example.com", "http://127.0.0.2", "http://[::2]", "ftp://localhost"] {
             assert!(server_origin(address).is_err(), "{address}");
         }
+    }
+
+    #[test]
+    fn completes_https_and_keeps_the_full_target() {
+        for (input, target, origin) in [
+            ("voice.example.com", "https://voice.example.com/", "https://voice.example.com/"),
+            ("  voice.example.com/g/alpha#invite=Ab3 ", "https://voice.example.com/g/alpha#invite=Ab3", "https://voice.example.com/"),
+            ("https://voice.example.com:8443/?guild=x#temp=T1", "https://voice.example.com:8443/?guild=x#temp=T1", "https://voice.example.com:8443/"),
+            ("localhost:7419", "https://localhost:7419/", "https://localhost:7419/"),
+            ("http://localhost:7419/#invite=Ab3", "http://localhost:7419/#invite=Ab3", "http://localhost:7419/"),
+        ] {
+            assert_eq!(parse_target(input).unwrap().as_str(), target, "{input}");
+            assert_eq!(server_origin(input).unwrap().as_str(), origin, "{input}");
+        }
+        for (input, error) in [
+            ("", "invalidUrl"),
+            ("https://", "invalidUrl"),
+            ("voice example.com", "invalidUrl"),
+            ("http://voice.example.com/#invite=Ab3", "unsupportedScheme"),
+            ("javascript://voice.example.com/%0Aalert(1)", "unsupportedScheme"),
+            ("file:///C:/Windows/win.ini", "unsupportedScheme"),
+            ("rallyvox://open?url=https%3A%2F%2Fvoice.example.com", "unsupportedScheme"),
+        ] {
+            assert_eq!(parse_target(input).unwrap_err(), error, "{input}");
+        }
+    }
+
+    #[test]
+    fn deep_links_only_open_https_or_loopback_targets() {
+        let target = "https://voice.example.com/g/alpha#invite=Ab3";
+        let encoded = "https%3A%2F%2Fvoice.example.com%2Fg%2Falpha%23invite%3DAb3";
+        for link in [format!("rallyvox://open?url={encoded}"), format!("rallyvox://open/?url={encoded}&from=web")] {
+            assert_eq!(deep_link(&link).unwrap().as_str(), target, "{link}");
+        }
+        assert_eq!(deep_link("rallyvox://open?url=http%3A%2F%2F127.0.0.1%3A7419%2F").unwrap().as_str(), "http://127.0.0.1:7419/");
+        // 恶意或不完整的唤起:别的协议、别的动作、多余路径、缺目标、目标不是 https / 回环 http、目标没写协议、套娃
+        for link in [
+            "rallyvox://open?url=javascript%3Aalert(1)",
+            "rallyvox://open?url=javascript://voice.example.com/%250Aalert(1)",
+            "rallyvox://open?url=file%3A%2F%2F%2FC%3A%2FWindows%2Fwin.ini",
+            "rallyvox://open?url=data%3Atext%2Fhtml%2C%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+            "rallyvox://open?url=http%3A%2F%2Fevil.example.com",
+            "rallyvox://open?url=voice.example.com",
+            "rallyvox://open?url=rallyvox%3A%2F%2Fopen%3Furl%3Dhttps%253A%252F%252Fvoice.example.com",
+            "rallyvox://open",
+            "rallyvox://open?target=https%3A%2F%2Fvoice.example.com",
+            "rallyvox://connect?url=https%3A%2F%2Fvoice.example.com",
+            "rallyvox://open/../connect?url=https%3A%2F%2Fvoice.example.com",
+            "rallyvox:open?url=https%3A%2F%2Fvoice.example.com",
+            "https://open?url=https%3A%2F%2Fvoice.example.com",
+            "不是链接",
+        ] {
+            assert!(deep_link(link).is_none(), "{link}");
+        }
+        // 命令行第一个参数是程序路径,不当作唤起链接
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>().into_iter();
+        let link = format!("rallyvox://open?url={encoded}");
+        assert_eq!(deep_link_arg(args(&["RallyVox.exe", "--flag", link.as_str()])).unwrap().as_str(), target);
+        assert!(deep_link_arg(args(&[link.as_str()])).is_none());
+        assert!(deep_link_arg(args(&["RallyVox.exe", "rallyvox://open?url=javascript%3Aalert(1)"])).is_none());
+    }
+
+    #[test]
+    fn falls_back_to_server_txt_next_to_the_program() {
+        let root = std::env::temp_dir().join(format!("rallyvox-portable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (config, portable) = (root.join("config").join("server.txt"), root.join("app").join("server.txt"));
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::create_dir_all(portable.parent().unwrap()).unwrap();
+        let read = || read_server(&config, Some(&portable)).map(|url| url.to_string());
+        assert_eq!(read(), None, "两处都没有");
+        // 预置文件可以是完整链接、可以省略协议,只取来源
+        fs::write(&portable, "voice.example.com/g/alpha#invite=Ab3\r\n").unwrap();
+        assert_eq!(read().as_deref(), Some("https://voice.example.com/"));
+        fs::write(&portable, "http://voice.example.com").unwrap();
+        assert_eq!(read(), None, "预置地址不合法就不用");
+        fs::write(&portable, "https://preset.example.com").unwrap();
+        assert_eq!(read_server(&config, None), None, "取不到程序路径时不回落");
+        // 用户自己连过的优先;「更换服务器」清空后不再回落到预置的
+        fs::write(&config, "https://mine.example.com/").unwrap();
+        assert_eq!(read().as_deref(), Some("https://mine.example.com/"));
+        fs::write(&config, "").unwrap();
+        assert_eq!(read(), None);
+        fs::remove_file(&config).unwrap();
+        assert_eq!(read().as_deref(), Some("https://preset.example.com/"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn grants_only_server_microphone_and_local_clipboard() {
+        let server = Url::parse("https://voice.example.com/").unwrap();
+        let mic = COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+        assert!(granted(mic, "https://voice.example.com/g/alpha", Some(&server)));
+        for (uri, server) in [
+            ("https://evil.example.com/", Some(&server)),
+            ("https://voice.example.com:8443/", Some(&server)),
+            ("http://voice.example.com/", Some(&server)),
+            ("https://voice.example.com.evil.example/", Some(&server)),
+            ("https://voice.example.com/", None),
+            ("不是地址", Some(&server)),
+        ] {
+            assert!(!granted(mic, uri, server), "{uri}");
+        }
+        assert!(!granted(COREWEBVIEW2_PERMISSION_KIND_CAMERA, "https://voice.example.com/", Some(&server)));
+        let clipboard = COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ;
+        assert!(granted(clipboard, "http://tauri.localhost/index.html", None));
+        assert!(!granted(clipboard, "https://voice.example.com/", Some(&server)));
+        assert!(!granted(mic, "http://tauri.localhost/index.html", None));
+    }
+
+    /// 本机起一个只答一次的 HTTP 服务,回给定的正文
+    fn serve_once(body: &'static str, kind: &'static str) -> Url {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port())).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        url
+    }
+
+    #[test]
+    fn probes_for_a_rallyvox_state() {
+        let run = |url: &Url| tauri::async_runtime::block_on(probe(url));
+        assert_eq!(run(&serve_once(r#"{"label":"x","member":null,"account":null}"#, "application/json")), Ok(()));
+        assert_eq!(run(&serve_once("<!doctype html><title>nginx</title>", "text/html")).unwrap_err(), "notRallyvox");
+        assert_eq!(run(&serve_once(r#"{"status":"ok"}"#, "application/json")).unwrap_err(), "notRallyvox");
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert_eq!(run(&Url::parse(&format!("http://127.0.0.1:{closed}/")).unwrap()).unwrap_err(), "unreachable");
     }
 }

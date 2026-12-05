@@ -4,7 +4,7 @@
     "product": "RallyVox",
     "heading": "连接服务器",
     "address": "服务器地址",
-    "hint": "填写服主提供的 HTTPS 地址。本机回环地址也可使用 HTTP。",
+    "hint": "服务器地址请向社区管理员获取，也可以直接粘贴邀请链接。",
     "connect": "连接",
     "minimize": "最小化",
     "maximize": "最大化",
@@ -12,14 +12,20 @@
     "close": "关闭",
     "invalidUrl": "地址格式不对,例如 https://voice.example.com",
     "unsupportedScheme": "请使用 HTTPS 地址。只有本机回环地址可以使用 HTTP。",
-    "missingWindow": "主窗口不存在"
+    "missingWindow": "主窗口不存在",
+    "clipboard": "填入剪贴板中的链接：",
+    "checking": "正在检查服务器…",
+    "unreachable": "无法连接到该服务器，请检查地址与网络。",
+    "notRallyvox": "该地址不是 RallyVox 服务器，请向社区管理员确认。",
+    "tls": "服务器的 HTTPS 证书无效或不受信任，请联系服主。",
+    "switching": "此链接要把 RallyVox 从 {from} 切换到另一台服务器 {to}。请确认是你信任的社区地址，再点「连接」。"
   },
   "en": {
     "title": "RallyVox · Connect to a Server",
     "product": "RallyVox",
     "heading": "Connect to a server",
     "address": "Server address",
-    "hint": "Enter the HTTPS address from your server admin. You can also use HTTP for loopback addresses.",
+    "hint": "Ask your community admin for the server address. You can also paste an invite link.",
     "connect": "Connect",
     "minimize": "Minimize",
     "maximize": "Maximize",
@@ -27,6 +33,12 @@
     "close": "Close",
     "invalidUrl": "Enter a valid server address, such as https://voice.example.com.",
     "unsupportedScheme": "Use an HTTPS address. HTTP is allowed only for loopback addresses.",
-    "missingWindow": "The main window is unavailable."
+    "missingWindow": "The main window is unavailable.",
+    "clipboard": "Use the link from your clipboard:",
+    "checking": "Checking the server…",
+    "unreachable": "Could not reach this server. Check the address and your network.",
+    "notRallyvox": "This address is not a RallyVox server. Check with your community admin.",
+    "tls": "The server’s HTTPS certificate is invalid or untrusted. Contact the server owner.",
+    "switching": "This link switches RallyVox from {from} to another server, {to}. Make sure you trust this address, then click “Connect”."
   }
 }

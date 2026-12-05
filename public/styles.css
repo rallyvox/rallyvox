@@ -72,6 +72,10 @@ button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .45; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 [hidden] { display: none !important; }
+/* 首屏门控:首次取到 /api/state 并处理完之前,界面骨架与登录页都不露出(只剩主题底色 --bg),见 app.js 文末;桌面端窗口按钮照常可用。
+   连子元素一起压住(带 !important):手机版各面板自己写了 visibility: visible,只隐藏外层压不住 */
+html[data-boot='loading'] :is(.app, .auth), html[data-boot='loading'] :is(.app, .auth) * { visibility: hidden !important; }
+html.desktop-app[data-boot='loading'] .win-controls, html.desktop-app[data-boot='loading'] .win-controls * { visibility: visible !important; }
 /* 手机专属节点(底部 Tab、语音控制台等):桌面端一律不显示。要带 !important——这些节点有的同时带 .tb-button、.ghost-icon 这类自己写了 display 的类;
    条件正好是 mobile.css 生效条件的反面,所以 ≤680px 时这条不存在,显示与否全由 mobile.css 决定 */
 @media not all and (max-width: 680px) { .m-only { display: none !important; } }
@@ -500,6 +504,10 @@ dialog:modal .modal-title { position: sticky; top: 0; z-index: 1; margin: 0 -20p
 /* 共用确认框(代替原生 confirm / prompt):危险操作的主按钮用红色 */
 #confirm-text { color: var(--text); font-size: var(--fs-md); white-space: pre-line; }
 #confirm-dialog .dialog-actions .button { flex: 1; }
+/* 无法访问麦克风:分步说明,重试仍被拒时一行红字;两个按钮等宽 */
+.mic-steps { display: grid; gap: 6px; margin: 0; padding-left: 16px; color: var(--text); font-size: var(--fs-sm); }
+.modal p.mic-retry-failed { color: var(--danger); }
+#mic-dialog .dialog-actions .button { flex: 1; }
 .button.primary.danger { background: var(--danger); color: #fff; }
 .button.primary.danger:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--danger) 86%, #000); }
 @media (width < 720px) { .dialog-columns { grid-template-columns: minmax(0, 1fr); } }
@@ -574,6 +582,11 @@ audio { display: none; }
 .meter { position: relative; height: 8px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
 .meter i { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--green); transition: width .05s; }
 .meter b { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--danger); }
+/* 麦克风权限状态:一行小字,被拒绝时文字变红、右侧给恢复入口 */
+.mic-permission { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: var(--fs-sm); }
+.mic-permission span { min-width: 0; }
+.mic-permission.denied span { color: var(--danger); }
+.mic-permission .text-button { flex: none; padding: 0; color: var(--green-strong); }
 /* 个人设置「语音与音频」的试麦行:按钮 + 实时麦克风音量条 */
 .mic-test-row { display: flex; align-items: center; gap: 10px; }
 .mic-test-row .button { flex: none; }
@@ -616,6 +629,7 @@ audio { display: none; }
 .auth-brand .logo { width: 40px; height: 40px; border-radius: 12px; }
 .auth-brand strong { display: block; font-size: var(--fs-lg); letter-spacing: .04em; }
 .auth-card footer { padding: 0 16px 16px; text-align: center; }
+.auth-card footer .text-button { display: block; margin: 0 auto 8px; text-decoration: none; }
 .auth-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
 .auth-tabs button { height: 42px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-weight: 600; }
 .auth-tabs button[aria-selected='true'] { color: var(--green-strong); border-bottom-color: var(--green); }

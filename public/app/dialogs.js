@@ -812,6 +812,7 @@ export function initDialogs(ctx) {
   let capturing = null;
   function renderSettings() {
     showSection($('#settings-nav'), userSection);
+    if (userSection === 'audio') renderMicPermission();
     const form = $('#settings-form');
     form.elements.language.value = ctx.lang;
     form.elements.theme.value = document.documentElement.dataset.theme;
@@ -914,10 +915,63 @@ export function initDialogs(ctx) {
     voice.stopMicTest();
   });
   // 试麦:只在本机回放自己的声音(按钮文字随 voice.micTesting 在 renderVoice 里切换);重新采集麦克风时试麦不中断(见 voice.releaseMic)
+  const startMicTest = () => voice.startMicTest(settings.noise, settings.audioIn);
   $('#mic-test-toggle').onclick = () => {
     if (voice.micTesting) return voice.stopMicTest();
-    voice.startMicTest(settings.noise, settings.audioIn).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
+    startMicTest().catch(error => micError(error, startMicTest));
   };
+
+  // ===== 无法访问麦克风:开麦被拒时按桌面端 / Android App / 浏览器给恢复步骤与按钮,代替一闪而过的轻提示 =====
+  // 「重试开麦」重做被拒的那一步(开麦或试麦),成功就关掉;仍被拒时在弹窗里说明
+  const micDialog = $('#mic-dialog');
+  const micSteps = {
+    desktop: ['app.mic.desktop1', 'app.mic.desktop2', 'app.mic.retryStep'],
+    android: ['app.mic.android1', 'app.mic.retryStep'],
+    browser: ['app.mic.browser1', 'app.mic.browser2', 'app.mic.retryStep'],
+  };
+  const micBlocked = error => ['NotAllowedError', 'PermissionDeniedError'].includes(error.name);
+  let micRetry;
+  function openMicHelp(retry = () => voice.enableMic(settings.noise, settings.audioIn)) {
+    const platform = desktop ? 'desktop' : window.RallyVoxMobile ? 'android' : 'browser';
+    micRetry = retry;
+    setHtml($('#mic-steps'), micSteps[platform].map(key => `<li>${tr(key)}</li>`).join(''));
+    $('#mic-fix').hidden = platform === 'browser';
+    $('#mic-fix').textContent = tr(platform === 'desktop' ? 'app.mic.openSettings' : 'app.mic.allow');
+    $('#mic-retry-failed').hidden = true;
+    if (!micDialog.open) micDialog.showModal();
+  }
+  // 开麦失败:被拒弹引导,其他原因(没有麦克风、被别的程序占用等)照旧轻提示
+  function micError(error, retry) {
+    if (micBlocked(error)) openMicHelp(retry);
+    else notify(error.message);
+  }
+  $('#mic-fix').onclick = () => {
+    if (desktop) window.__TAURI__.core.invoke('open_mic_settings').catch(error => notify(String(error)));
+    else window.RallyVoxMobile.requestMicPermission();
+  };
+  $('#mic-retry').onclick = async () => {
+    try {
+      await micRetry();
+      micDialog.close();
+      renderMicPermission();
+    } catch (error) {
+      if (micBlocked(error)) $('#mic-retry-failed').hidden = false;
+      else {
+        micDialog.close();
+        notify(error.message);
+      }
+    }
+  };
+  // 个人设置里的麦克风权限状态:浏览器支持 permissions.query 才显示,不支持就整行隐藏;被拒绝时给恢复入口(重试即试麦)
+  async function renderMicPermission() {
+    const status = await navigator.permissions?.query({ name: 'microphone' }).catch(() => null);
+    $('#mic-permission').hidden = !status;
+    if (!status) return;
+    $('#mic-permission').classList.toggle('denied', status.state === 'denied');
+    $('#mic-permission span').textContent = tr(`app.mic.state.${status.state}`);
+    $('#mic-permission-fix').hidden = status.state !== 'denied';
+  }
+  $('#mic-permission-fix').onclick = () => openMicHelp(startMicTest);
   // 输入 / 输出设备:未授权麦克风时浏览器可能不给设备名,按序号显示;不支持切换输出设备的浏览器隐藏扬声器选项
   const canPickOutput = 'setSinkId' in HTMLMediaElement.prototype;
   $('#audio-out-field').hidden = !canPickOutput;
@@ -1214,6 +1268,6 @@ export function initDialogs(ctx) {
   return {
     renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
       openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
-    openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups,
+    openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups, micError,
   };
 }

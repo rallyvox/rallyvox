@@ -16,8 +16,16 @@
     h1 { margin: 0; font-size: 20px; }
     input { padding: 8px 10px; border: 1px solid #444; border-radius: 6px; background: #111; color: #eee; font: inherit; }
     button { padding: 8px; border: 0; border-radius: 6px; background: var(--green); color: var(--bar-text); font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
     small { color: #999; }
     #error { color: #f87171; min-height: 1.5em; margin: 0; }
+    #status { color: #999; margin: 0; }
+    /* 剪贴板里有链接时的一键填入条:不自动填,点了才填 */
+    #clip { display: flex; gap: 6px; padding: 6px 10px; border: 1px dashed #444; background: transparent; color: #bbb; text-align: left; }
+    #clip b { min-width: 0; overflow: hidden; color: #eee; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
+    #clip[hidden] { display: none; }
+    /* 唤起链接要换到另一台服务器:说明从哪换到哪,等用户自己点「连接」 */
+    #switch { margin: 0; padding: 8px 10px; border: 1px solid #854d0e; border-radius: 6px; color: #fcd34d; }
   </style>
 </head>
 <body>
@@ -36,9 +44,12 @@
   </header>
   <form id="form">
     <h1 data-i18n="heading"></h1>
-    <input name="url" required data-i18n-aria-label="address" placeholder="https://voice.example.com" value="http://localhost:7419" autocomplete="url">
+    <input name="url" required data-i18n-aria-label="address" placeholder="https://voice.example.com" autocomplete="url">
+    <p id="switch" role="alert" hidden></p>
+    <button type="button" id="clip" hidden><span data-i18n="clipboard"></span><b></b></button>
     <small data-i18n="hint"></small>
-    <button type="submit" data-i18n="connect"></button>
+    <button type="submit" data-i18n="connect" disabled></button>
+    <p id="status" role="status" hidden data-i18n="checking"></p>
     <p id="error" role="alert"></p>
   </form>
   <script>
@@ -68,18 +79,56 @@
     currentWindow.onResized(updateMaximize);
     updateMaximize();
 
-    // 提交后由 Rust 保存地址并重启到新服务器
+    // 提交后由 Rust 补全协议、预检服务器,通过才保存地址并重启到新服务器;没通过留在本页说明原因(错误是词典的键)
     const form = document.querySelector('#form');
+    const input = form.elements.url;
+    const submit = form.querySelector('[type=submit]');
+    const clip = document.querySelector('#clip');
+    input.oninput = () => {
+      submit.disabled = !input.value.trim();
+      document.querySelector('#error').textContent = '';
+      document.querySelector('#switch').hidden = true;
+    };
     form.onsubmit = async event => {
       event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = input.readOnly = true;
+      document.querySelector('#status').hidden = false;
+      document.querySelector('#error').textContent = '';
       try {
-        await window.__TAURI__.core.invoke('connect', { url: form.elements.url.value.trim() });
+        await window.__TAURI__.core.invoke('connect', { url: input.value.trim() });
       } catch (error) {
-        const message = String(error);
-        const key = ['invalidUrl', 'unsupportedScheme', 'missingWindow'].find(key => dictionaries['zh-CN'][key] === message);
-        document.querySelector('#error').textContent = key ? words[key] : message;
+        document.querySelector('#error').textContent = words[error] || String(error);
+        submit.disabled = input.readOnly = false;
+        document.querySelector('#status').hidden = true;
       }
     };
+    // 地址栏为空时看看剪贴板:是 https 链接就在输入框下方给一键填入(不自动填);回到窗口时再看一次
+    async function checkClipboard() {
+      if (input.value.trim()) return clip.hidden = true;
+      const text = (await navigator.clipboard.readText().catch(() => '')).trim();
+      clip.hidden = !/^https:\/\/\S+$/i.test(text);
+      clip.querySelector('b').textContent = clip.title = text;
+    }
+    clip.onclick = () => {
+      input.value = clip.title;
+      clip.hidden = true;
+      input.oninput();
+      input.focus();
+    };
+    window.addEventListener('focus', checkClipboard);
+    // rallyvox:// 唤起的地址:还没配置过服务器就填好直接连接;要换掉已保存的服务器时只填好并说明从哪换到哪,等用户点「连接」(防钓鱼)
+    if (window.desktopOpen) {
+      input.value = window.desktopOpen;
+      input.oninput();
+      if (!window.desktopReplacing) form.requestSubmit();
+      else {
+        const host = url => new URL(url).host;
+        document.querySelector('#switch').textContent = words.switching.replace('{from}', host(window.desktopReplacing)).replace('{to}', host(window.desktopOpen));
+        document.querySelector('#switch').hidden = false;
+        input.focus();
+      }
+    } else checkClipboard();
   </script>
 </body>
 </html>

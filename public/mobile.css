@@ -334,11 +334,13 @@ dialog.image-dialog { margin: auto; border-radius: 0; }
 .dm-window .modal-title { margin: 0; padding: 8px 10px; cursor: auto; touch-action: auto; }
 .dm-window .composer { padding-bottom: calc(8px + var(--safe-b)); }
 
-/* ===== 十二、登录页 ===== */
-.auth { place-items: end center; padding: var(--safe-t) 0 0; }
-.auth-card { width: 100%; max-height: calc(100dvh - var(--safe-t) - 16px); border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; }
+/* ===== 十二、登录页:独立的居中页面(实色底,不透出后面的界面骨架)=====
+   卡片用上下 auto 外边距居中:比屏幕高或弹出软键盘时外边距归零、整页纵向滚动,上下留白与按钮都不会被裁掉。
+   卡片不再自己滚动(overflow: clip 只按圆角裁切,不是滚动容器,行高才会随卡片长高) */
+.auth { place-items: stretch center; overflow-y: auto; padding: calc(16px + var(--safe-t)) 16px calc(16px + var(--safe-b)); background: var(--bg); backdrop-filter: none; }
+.auth-card { width: min(100%, 400px); max-height: none; margin: auto 0; overflow: clip; border: 1px solid var(--line); border-radius: var(--sheet-radius); box-shadow: none; }
 .auth-brand { padding: 20px 20px 16px; }
-.auth-form { gap: 14px; padding: 18px 20px calc(22px + var(--safe-b)); }
+.auth-form { gap: 14px; padding: 18px 20px 22px; }
 .auth-tabs button { height: 46px; }
 /* 首次开服向导:步骤条 2×2,两种模式上下排,选项文字不截断 */
 .setup-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px 20px 0; }

@@ -1439,7 +1439,7 @@ function speak(mode, trigger, auto = false) {
     micOpening = true;
     voice.enableMic(settings.noise, settings.audioIn)
       .then(() => notify(tr('app.voice.micAutoOn')))
-      .catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message))
+      .catch(error => micError(error))
       .finally(() => { micOpening = false; });
     return;
   }
@@ -1548,6 +1548,9 @@ $('#auth').onclick = event => {
   const tab = event.target.closest('[data-auth-tab]')?.dataset.authTab;
   if (tab) showAuth(tab);
 };
+// 网页登录页 / 邀请落地页的「在客户端打开」:经 rallyvox:// 把当前完整地址(含 #邀请码)交给已安装的桌面端或 Android App;客户端里不显示
+$('#open-client').hidden = Boolean(desktop || window.RallyVoxMobile);
+$('#open-client').onclick = event => { event.currentTarget.href = `rallyvox://open?url=${encodeURIComponent(location.href)}`; };
 // 邀请链接:#invite=邀请码,自动切到注册并填好
 let linkInvite = new URLSearchParams(location.hash.slice(1)).get('invite') || new URLSearchParams(location.search).get('invite');
 // 点具体社区的邀请链接或社区链接(?guild=)进来:未登录时登录页展示目标社区(见文末首次取状态),而不是站点名称
@@ -2718,7 +2721,7 @@ const onAction = async event => {
       renderVoice();
     }
   } catch (error) {
-    notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message);
+    micError(error);
   }
 };
 for (const id of ['#voice-card', '#identity', '#voice-link', '#stage']) $(id).onclick = onAction;
@@ -3012,6 +3015,7 @@ const ctx = {
 const {
   renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
     positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups,
+    micError,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
   composers, clearDraft, updateMessage, removeMessage,
@@ -3041,4 +3045,8 @@ api(pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => 
     linkTemp = null;
     history.replaceState(null, '', location.pathname + location.search);
   } else if (linkTemp) showTemp(next.tempLink);
-}).catch(error => notify(error.message));
+}).catch(error => notify(error.message)).finally(() => {
+  // 首屏门控:首次状态处理完(进主界面、显示登录页或开服向导;取不到也一样)才露出界面;Android App 收起原生加载页
+  delete document.documentElement.dataset.boot;
+  window.RallyVoxMobile?.onAppReady?.();
+});

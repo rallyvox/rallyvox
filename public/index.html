@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="zh-CN">
+<!-- data-boot:首次取到 /api/state 并处理完(进主界面、显示登录页或开服向导)之前不露出界面骨架,见 styles.css 与 app.js 文末 -->
+<html lang="zh-CN" data-boot="loading">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -475,6 +476,8 @@
                 <label><span data-i18n="ui.audioIn"></span><select name="audioIn"></select></label>
                 <label id="audio-out-field"><span data-i18n="ui.audioOut"></span><select name="audioOut"></select></label>
               </div>
+              <!-- 麦克风权限状态(浏览器支持 permissions.query 才显示);被拒绝时给恢复入口,打开与开麦被拒时同一个引导弹窗 -->
+              <p class="mic-permission" id="mic-permission" hidden><span></span><button class="text-button" type="button" id="mic-permission-fix" data-i18n="ui.micFix"></button></p>
               <label class="volume-row"><span data-i18n="ui.micGain"></span><span class="volume"><input type="range" name="micGain" min="0" max="200" step="5"><span></span></span></label>
               <!-- 试麦:只在本机回放(voice.startMicTest),旁边的音量条在按键说话模式下也跟着麦克风跳 -->
               <div class="mic-test-row"><button class="button" type="button" id="mic-test-toggle" aria-pressed="false"></button><div class="meter"><i id="mic-test-level"></i></div></div>
@@ -726,7 +729,7 @@
         <small class="admin-hint" data-i18n="ui.tempNote"></small>
       </form>
       <div class="auth-hub" id="auth-hub" hidden></div>
-      <footer><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
+      <footer><a class="text-button" id="open-client" href="rallyvox://open" hidden data-i18n="ui.openInClient"></a><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
     </div>
   </div>
   <!-- 首次开服向导:全新空库且未登录时代替登录窗口盖住界面;4 步 + 完成页,步骤条可点回已走过的步骤 -->
@@ -900,6 +903,15 @@
         <fieldset class="swatches"><legend data-i18n="ui.newGuildAccent"></legend><div class="accent-row" id="guild-create-accent"></div></fieldset>
         <button class="button primary block" type="submit" data-i18n="ui.guildCreate"></button>
       </form>
+    </div>
+  </dialog>
+  <!-- 无法访问麦克风(开麦被拒):按桌面端 / Android App / 浏览器给恢复步骤,「重试开麦」成功即关闭(见 app/dialogs.js 的 openMicHelp) -->
+  <dialog id="mic-dialog" aria-labelledby="mic-dialog-title">
+    <div class="modal">
+      <div class="modal-title"><h2 id="mic-dialog-title" data-i18n="ui.micBlocked"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <ol class="mic-steps" id="mic-steps"></ol>
+      <p class="mic-retry-failed" id="mic-retry-failed" role="alert" hidden data-i18n="ui.micStillBlocked"></p>
+      <div class="dialog-actions"><button class="button" type="button" id="mic-fix" hidden></button><button class="button primary" type="button" id="mic-retry" data-i18n="ui.micRetry"></button></div>
     </div>
   </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-text">
