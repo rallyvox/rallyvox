@@ -131,14 +131,31 @@ async function handle(req, res) {
   }
   // 短路径 /g/<slug>:真实社区下发与 / 完全相同的页面(同一份 CSP、ETag 与响应头),不存在的 404
   const short = req.method === 'GET' && path.match(/^\/g\/([a-z0-9-]+)\/?$/i);
-  if (short && !guildBySlug(short[1].toLowerCase())) reject(404, 'err.notFound');
+  const shortGuild = short && guildBySlug(short[1].toLowerCase());
+  if (short && !shortGuild) reject(404, 'err.notFound');
+  // 添加到主屏幕的清单:经 ?slug=(/g/<slug> 页面带上)或社区子域名命中真实社区时,名称换成社区名、入口直达该社区(slug 本身与 /g/<slug> 落地页一样公开);
+  // 没命中(含不存在的 slug)照旧下发默认清单
+  if (req.method === 'GET' && path === '/manifest.webmanifest') {
+    const bySlug = guildBySlug((searchParams.get('slug') || '').toLowerCase());
+    const hit = bySlug || hostGuild(req);
+    if (hit) {
+      const { name } = guildView(guildData(hit.id));
+      const manifest = { ...JSON.parse(assetFile('manifest.webmanifest').bytes), name, short_name: name, start_url: bySlug ? `/g/${hit.slug}` : '/' };
+      return res.writeHead(200, { 'Content-Type': assets[path][1], 'Cache-Control': 'no-cache' }).end(JSON.stringify(manifest));
+    }
+  }
   if (req.method === 'GET' && Object.hasOwn(assets, short ? '/' : path)) {
     const [asset, type] = assets[short ? '/' : path];
     if (type.startsWith('text/html')) {
       res.setHeader('Content-Security-Policy', htmlCsp);
       res.setHeader('X-Frame-Options', 'DENY');
     }
-    const { bytes, etag } = assetFile(asset);
+    let { bytes, etag } = assetFile(asset);
+    // /g/<slug> 页面的清单链接带上 slug:只改 <link>,不动 <script>,CSP 哈希不变;ETag 按 slug 区分
+    if (short) {
+      bytes = Buffer.from(bytes.toString().replace('<link rel="manifest" href="/manifest.webmanifest">', `<link rel="manifest" href="/manifest.webmanifest?slug=${shortGuild.slug}">`));
+      etag = `${etag.slice(0, -1)}-${shortGuild.slug}"`;
+    }
     const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, 'Permissions-Policy': 'microphone=(self), camera=()' };
     if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
     res.writeHead(200, headers);

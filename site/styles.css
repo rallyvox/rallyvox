@@ -355,6 +355,16 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .dl-note h3 { font-size: var(--fs-md); font-weight: 750; }
 .dl-note p { margin-top: 6px; color: var(--muted); font-size: var(--fs-sm); }
 .dl-note .text-link { display: inline-block; margin-top: 8px; font-size: var(--fs-sm); }
+/* 下载区平台切换(按钮样式与插件页筛选共用 .p-chip):一次只显示一个平台 */
+.dl-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.dl-panel { display: grid; gap: 16px; margin-top: 16px; }
+.dl-panel > .downloads, .dl-panel > .dl-notes { margin-top: 0; }
+.dl-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: auto; }
+.dl-card .dl-actions .button { margin-top: 0; }
+.dl-steps { padding: 0; list-style: none; }
+.dl-steps li { align-items: center; }
+.dl-no { flex: none; color: var(--accent-strong); font: 650 var(--fs-xs) var(--mono); }
+.dl-cmd { display: block; width: fit-content; max-width: 100%; margin-top: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--code-bg); color: var(--code-text); font: var(--fs-xs)/1.6 var(--mono); overflow-wrap: anywhere; }
 
 /* ===== 全宽星云渐变内测横幅(明暗主题下都是彩色) ===== */
 /* 桌面:文字在左、两个按钮在右,一排放下;960px 以下上下排 */
@@ -450,6 +460,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .downloads { margin-top: 24px; }
   .dl-card { padding: 22px; }
   .dl-card .button { align-self: stretch; }
+  .dl-actions .button { width: 100%; }
   .dl-note { padding: 18px; }
   .term pre { padding: 16px; font-size: 12.5px; }
   .term-title { white-space: normal; }
@@ -549,7 +560,7 @@ ol.g-list { padding-left: 1.5em; list-style: decimal; }
 .p-chip { height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--muted);
   font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; cursor: pointer; }
 .p-chip:hover { color: var(--text); }
-.p-chip[aria-pressed='true'] { border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--accent-strong); background: var(--accent-soft); }
+.p-chip[aria-pressed='true'], .p-chip[aria-selected='true'] { border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--accent-strong); background: var(--accent-soft); }
 .p-section { padding-top: 56px; scroll-margin-top: 72px; }
 .p-section .kicker { margin-bottom: 10px; }
 .p-section h2 { font-size: clamp(1.5rem, 2.6vw, 1.9rem); line-height: 1.25; font-weight: 750; letter-spacing: -.015em; }

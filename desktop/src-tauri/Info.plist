@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS 打包时由 Tauri 合并进 RallyVox.app 的 Info.plist:没有麦克风用途说明时,网页申请麦克风会被系统直接拒绝 -->
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>RallyVox 需要访问您的麦克风以进行频道语音通话。RallyVox needs microphone access for voice channels.</string>
+</dict>
+</plist>

@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#0284c7">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="RallyVox">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
@@ -101,6 +101,8 @@
         <button id="m-me" class="m-only" type="button" data-i18n-aria-label="ui.myProfile" hidden></button>
       </div>
     </header>
+    <!-- 手机浏览器提示条(内置浏览器去 Safari / iOS 添加到主屏幕,见 app/mobile.js);登录卡片顶部还有一份 -->
+    <div class="pwa-tip" hidden></div>
 
     <!-- 左侧社区栏(单服多社区):登录后常驻;已加入的社区一个一枚图标,底部「+」加入或新建 -->
     <nav id="guild-rail" class="guild-rail" data-i18n-aria-label="ui.guildRail" hidden>
@@ -502,11 +504,14 @@
                 <label><input type="checkbox" name="autoGainControl"><span data-i18n="ui.autoGain"></span></label>
                 <label><input type="checkbox" name="ducking"><span data-i18n="ui.ducking"></span></label>
                 <label><input type="checkbox" name="channelSounds"><span data-i18n="ui.channelSounds"></span></label>
+                <!-- 触屏且浏览器支持 Screen Wake Lock 时才显示(app/dialogs.js) -->
+                <label id="keep-awake-field" hidden><input type="checkbox" name="keepAwake"><span data-i18n="ui.keepAwake"></span></label>
               </fieldset>
             </section>
             <section class="hub-pane" data-pane="keys" hidden>
               <div class="keys" id="key-list"></div>
               <p data-i18n="ui.hotkeyHint"></p>
+              <small class="admin-hint" id="mac-hotkey-hint" data-i18n="ui.macHotkeyHint" hidden></small>
             </section>
             <section class="hub-pane" data-pane="appearance" hidden>
               <label><span data-i18n="ui.language"></span><select name="language" id="language"><option value="zh-CN" data-i18n="ui.chinese"></option><option value="en" data-i18n="ui.english"></option></select></label>
@@ -700,6 +705,7 @@
   <!-- 登录窗口:未登录时覆盖整个界面 -->
   <div class="auth" id="auth" hidden>
     <div class="auth-card">
+      <div class="pwa-tip" hidden></div>
       <div class="auth-brand"><span class="logo" id="auth-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="auth-guild"></strong><small data-i18n="ui.guildVoice"></small></div><button class="lang-switch" type="button" data-lang-toggle></button></div>
       <div class="auth-tabs" role="tablist">
         <button type="button" role="tab" data-auth-tab="login" aria-selected="true" data-i18n="ui.login"></button>

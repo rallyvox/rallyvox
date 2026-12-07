@@ -917,6 +917,8 @@ export function initDialogs(ctx) {
     form.elements.overlayTheme.value = settings.overlayStyle.theme;
     form.elements.channelSounds.checked = settings.channelSounds;
     form.elements.ducking.checked = settings.ducking;
+    form.elements.keepAwake.checked = settings.keepAwake;
+    $('#keep-awake-field').hidden = !(ctx.coarse && 'wakeLock' in navigator);
     renderAccents($('#accent-row'), localStorage.getItem('echo-accent') || '');
     for (const [key, on] of Object.entries(settings.noise)) form.elements[key].checked = on;
     // 强力降噪开着时浏览器噪声抑制不生效(voice.js 采集时强制关闭),置灰但保留勾选值
@@ -946,6 +948,7 @@ export function initDialogs(ctx) {
     if (name === 'outputVolume') voice.setMasterVolume((settings.outputVolume = Number(value)) / 100);
     if (name === 'channelSounds') settings.channelSounds = event.target.checked;
     if (name === 'ducking') voice.setDucking(settings.ducking = event.target.checked);
+    if (name === 'keepAwake') voice.setKeepAwake(settings.keepAwake = event.target.checked);
     if (name === 'audioOut') {
       settings.audioOut = value;
       voice.setOutput(value);
@@ -1028,17 +1031,18 @@ export function initDialogs(ctx) {
   const micDialog = $('#mic-dialog');
   const micSteps = {
     desktop: ['app.mic.desktop1', 'app.mic.desktop2', 'app.mic.retryStep'],
+    mac: ['app.mic.mac1', 'app.mic.mac2', 'app.mic.retryStep'],
     android: ['app.mic.android1', 'app.mic.retryStep'],
     browser: ['app.mic.browser1', 'app.mic.browser2', 'app.mic.retryStep'],
   };
   const micBlocked = error => ['NotAllowedError', 'PermissionDeniedError'].includes(error.name);
   let micRetry;
   function openMicHelp(retry = () => voice.enableMic(settings.noise, settings.audioIn)) {
-    const platform = desktop ? 'desktop' : window.RallyVoxMobile ? 'android' : 'browser';
+    const platform = desktop ? (/Mac/i.test(navigator.platform) ? 'mac' : 'desktop') : window.RallyVoxMobile ? 'android' : 'browser';
     micRetry = retry;
     setHtml($('#mic-steps'), micSteps[platform].map(key => `<li>${tr(key)}</li>`).join(''));
     $('#mic-fix').hidden = platform === 'browser';
-    $('#mic-fix').textContent = tr(platform === 'desktop' ? 'app.mic.openSettings' : 'app.mic.allow');
+    $('#mic-fix').textContent = tr(desktop ? 'app.mic.openSettings' : 'app.mic.allow');
     $('#mic-retry-failed').hidden = true;
     if (!micDialog.open) micDialog.showModal();
   }

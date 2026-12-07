@@ -1,4 +1,5 @@
-# 构建 Windows 桌面端(Tauri 2):NSIS 安装版 + 免安装便携版,始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件
+# 构建桌面端(Tauri 2):Windows NSIS 安装版 + 免安装便携版,macOS Apple Silicon + Intel 两个 dmg(未签名、未公证),
+# 始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件
 name: desktop
 
 on:
@@ -44,7 +45,7 @@ jobs:
 
       # -- 之后的参数传给 cargo build:按已提交的 Cargo.lock 构建
       - name: 构建 NSIS 安装包
-        run: cargo tauri build -- --locked
+        run: cargo tauri build --bundles nsis -- --locked
 
       - name: 规范化产物命名
         run: |
@@ -84,3 +85,75 @@ jobs:
             exit 0
           }
           gh release upload $env:TAG (Get-ChildItem "${{ runner.temp }}/desktop-dist/*").FullName --clobber
+
+  # macOS 免费托管机,两个架构各一个任务:Apple Silicon 本机构建,Intel 交叉编译
+  macos:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: aarch64
+          - target: x86_64-apple-darwin
+            arch: x64
+    defaults:
+      run:
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: 安装 tauri-cli v2
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: 单元测试
+        run: cargo test --locked
+
+      - name: 构建 dmg
+        run: cargo tauri build --target ${{ matrix.target }} --bundles dmg -- --locked
+
+      - name: 规范化产物命名
+        run: |
+          ver=$(node -p "require('./tauri.conf.json').version")
+          out="$RUNNER_TEMP/desktop-dist"
+          mkdir -p "$out"
+          dmgs=(target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          if [ ${#dmgs[@]} -ne 1 ] || [ ! -f "${dmgs[0]}" ]; then
+            echo "应恰好有 1 个 dmg,实际: ${dmgs[*]}"
+            exit 1
+          fi
+          cp "${dmgs[0]}" "$out/RallyVox-$ver-macos-${{ matrix.arch }}.dmg"
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rallyvox-desktop-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/desktop-dist/*
+          retention-days: 14
+          if-no-files-found: error
+
+      # 与 Windows 任务同一规则:推标签取该标签,手动触发取 release_tag;Release 还没建时只提示
+      - name: 上传到 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "未指定 Release 标签,产物已保留在 Workflow Artifacts 中"
+            exit 0
+          fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG 尚未创建,产物已保留在 Workflow Artifacts 中;建好 Release 后可手动触发本流程并填写 release_tag 补传"
+            exit 0
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/desktop-dist/* --clobber

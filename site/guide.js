@@ -51,9 +51,11 @@ function block(item) {
       + `<img src="${src}" width="${item.w}" height="${item.h}" alt="${escape(item.alt)}" loading="lazy" decoding="async"></button><figcaption>${escape(item.alt)}</figcaption></figure>`;
   }
   if (item.tip) return `<p class="g-tip">${icon('i-info')}<span>${inline(item.tip)}</span></p>`;
+  // 下载按钮:只列 config.js 里填了直链的平台(没上传的版本不出现,不留坏链)
   if (item.downloads) {
-    return `<div class="g-downloads"><a class="button primary" href="${escape(config.winInstallerUrl)}">${icon('i-download')}<span>${escape(home[lang]['dl.setupButton'])}</span></a>`
-      + `<a class="button ghost" href="${escape(config.winPortableUrl)}">${icon('i-download')}<span>${escape(home[lang]['dl.portableButton'])}</span></a></div>`;
+    const buttons = [['winInstallerUrl', 'dl.setupButton'], ['winPortableUrl', 'dl.portableButton'], ['macArmUrl', 'dl.macArmButton'], ['macX64Url', 'dl.macX64Button'], ['androidApkUrl', 'dl.androidButton']]
+      .filter(([key]) => config[key]);
+    return `<div class="g-downloads">${buttons.map(([key, label], index) => `<a class="button ${index ? 'ghost' : 'primary'}" href="${escape(config[key])}">${icon('i-download')}<span>${escape(home[lang][label])}</span></a>`).join('')}</div>`;
   }
   throw new Error('未知的教程块:' + JSON.stringify(item));
 }

@@ -40,6 +40,23 @@ export function initMobile(ctx) {
   });
   app.classList.toggle('stage-off', localStorage.getItem('echo-stage') === 'off');
 
+  // ===== 手机浏览器提示条:微信 / QQ 内置浏览器引导去系统浏览器(关掉只隐藏这一次);iOS Safari 引导添加到主屏幕(关掉后记住,不再出现)=====
+  // 主界面顶栏下与登录卡片顶部各一份、内容相同;显示规则只写在 mobile.css,桌面宽度不出现。Android App 与桌面客户端外壳里不提示
+  const tips = document.querySelectorAll('.pwa-tip');
+  const ua = navigator.userAgent;
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  const iosSafari = /iPhone|iPad|iPod/.test(ua) && /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua) && !standalone && !localStorage.getItem('rv-pwa-dismissed');
+  const tipKey = window.RallyVoxMobile || window.__TAURI__ ? '' : /MicroMessenger|QQ\//i.test(ua) ? 'app.pwa.inApp' : iosSafari ? 'app.pwa.install' : '';
+  for (const tip of tips) {
+    tip.hidden = !tipKey;
+    if (tipKey) setHtml(tip, `<svg aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="${tipKey}">${esc(tr(tipKey))}</span><button class="ghost-icon" type="button" data-pwa-close data-i18n-aria-label="ui.close" aria-label="${esc(tr('ui.close'))}"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>`);
+    tip.onclick = event => {
+      if (!event.target.closest('[data-pwa-close]')) return;
+      if (tipKey === 'app.pwa.install') localStorage.setItem('rv-pwa-dismissed', '1');
+      for (const item of tips) item.hidden = true;
+    };
+  }
+
   // ===== 语音控制台:常驻语音条(状态栏)展开成底部抽屉 =====
   function setConsole(open) {
     // 跨社区浏览时 member.room 为空,语音在 state.voice 里,控制台照样能展开(挂断、设置、说话方式)

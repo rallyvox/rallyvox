@@ -11,6 +11,7 @@ use std::{
 };
 
 use tauri_plugin_notification::NotificationExt;
+#[cfg(target_os = "windows")]
 use webview2_com::{
     take_pwstr,
     Microsoft::Web::WebView2::Win32::{
@@ -19,6 +20,7 @@ use webview2_com::{
     },
     PermissionRequestedEventHandler, SetPermissionStateCompletedHandler,
 };
+#[cfg(target_os = "windows")]
 use windows::core::{Interface, HSTRING, PWSTR};
 
 use tauri::{
@@ -271,6 +273,7 @@ async fn probe(server: &Url) -> Result<(), String> {
 }
 
 /// WebView2 的权限请求:当前服务器来源的麦克风、本地连接页读剪贴板(识别复制的地址)直接放行,其余来源与权限走默认
+#[cfg(target_os = "windows")]
 fn granted(kind: COREWEBVIEW2_PERMISSION_KIND, uri: &str, server: Option<&Url>) -> bool {
     let Ok(uri) = Url::parse(uri) else { return false };
     (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE && server.is_some_and(|server| server.origin() == uri.origin()))
@@ -279,6 +282,7 @@ fn granted(kind: COREWEBVIEW2_PERMISSION_KIND, uri: &str, server: Option<&Url>) 
 
 /// 主窗口不再弹 WebView2 自带的站点权限框(选过「拒绝」会被记住,桌面端没有地址栏可改,麦克风就永久打不开),
 /// 并把当前服务器可能已被记住的麦克风「拒绝」改回允许
+#[cfg(target_os = "windows")]
 fn allow_permissions(window: &tauri::WebviewWindow, server: Option<&Url>) -> tauri::Result<()> {
     let server = server.cloned();
     window.with_webview(move |webview| unsafe {
@@ -311,6 +315,12 @@ fn allow_permissions(window: &tauri::WebviewWindow, server: Option<&Url>) -> tau
     })
 }
 
+/// macOS 的 WKWebView 申请麦克风时由系统按 Info.plist 的用途说明弹授权框,这里不用处理
+#[cfg(not(target_os = "windows"))]
+fn allow_permissions(_window: &tauri::WebviewWindow, _server: Option<&Url>) -> tauri::Result<()> {
+    Ok(())
+}
+
 /// 主窗口:有服务器地址就直接加载网页(有待打开的完整地址时打开它),否则显示本地「连接服务器」页。
 /// 带着待打开的地址时自动填好:还没配置过服务器就直接连接;要换掉已保存的服务器(replacing)时只填好并说明,等用户点「连接」(防钓鱼)
 fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replacing: Option<&Url>, lang: &str) -> tauri::Result<()> {
@@ -334,7 +344,8 @@ fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replaci
         .title(tray_labels(lang).product)
         .inner_size(1200.0, 780.0)
         .min_inner_size(720.0, 480.0)
-        .decorations(false)
+        // Windows 用网页自绘的标题栏与右上角三键;macOS 保留系统交通灯(全屏、分屏与系统习惯一致),网页隐藏三键
+        .decorations(cfg!(target_os = "macos"))
         .shadow(true)
         .build()?;
     allow_permissions(&window, server)
@@ -453,10 +464,22 @@ async fn connect(app: AppHandle, url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 网页「无法访问麦克风」引导里的按钮:打开 Windows 设置的麦克风隐私页(系统级开关关着时网页里恢复不了)
+/// 运行中收到唤起链接:记下后重启,由新进程按启动流程打开(同一服务器直接打开,换服务器先回连接页预检)
+fn reopen(app: &AppHandle, target: &Url) {
+    match write_config(open_file(app), target.as_str()) {
+        Ok(()) => app.request_restart(),
+        Err(error) => eprintln!("无法保存唤起链接:{error}"),
+    }
+}
+
+/// 网页「无法访问麦克风」引导里的按钮:打开系统设置的麦克风隐私页(系统级开关关着时网页里恢复不了)
 #[tauri::command]
 fn open_mic_settings() -> Result<(), String> {
-    std::process::Command::new("explorer").arg("ms-settings:privacy-microphone").spawn().map(drop).map_err(|e| e.to_string())
+    #[cfg(target_os = "windows")]
+    let (program, page) = ("explorer", "ms-settings:privacy-microphone");
+    #[cfg(target_os = "macos")]
+    let (program, page) = ("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+    std::process::Command::new(program).arg(page).spawn().map(drop).map_err(|e| e.to_string())
 }
 
 fn show_main(app: &AppHandle) {
@@ -608,12 +631,8 @@ fn main() {
         // 只留一个实例:再次启动(包括点了 rallyvox:// 链接)时把参数交给正在运行的实例。须最先注册
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main(app);
-            // 运行中收到唤起链接:记下后重启,由新进程按启动流程打开(同一服务器直接打开,换服务器先回连接页预检)
             if let Some(target) = deep_link_arg(args.into_iter()) {
-                match write_config(open_file(app), target.as_str()) {
-                    Ok(()) => app.request_restart(),
-                    Err(error) => eprintln!("无法保存唤起链接:{error}"),
-                }
+                reopen(app, &target);
             }
         }))
         .plugin(tauri_plugin_notification::init())
@@ -691,18 +710,35 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("启动 RallyVox 桌面客户端失败");
+        .build(tauri::generate_context!())
+        .expect("启动 RallyVox 桌面客户端失败")
+        .run(|_app, _event| {
+            // macOS:点 Dock 图标唤回藏到后台的主窗口;rallyvox:// 唤起走系统 Opened 事件(冷启动时在窗口建好之后才到),
+            // 同样只认 deep_link 校验通过的链接,经 open.txt 重启,换服务器时回连接页等用户确认
+            #[cfg(target_os = "macos")]
+            match _event {
+                tauri::RunEvent::Reopen { .. } => show_main(_app),
+                tauri::RunEvent::Opened { urls } => {
+                    if let Some(target) = urls.iter().find_map(|url| deep_link(url.as_str())) {
+                        reopen(_app, &target);
+                    }
+                }
+                _ => {}
+            }
+        });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_layout, deep_link, deep_link_arg, granted, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
+        clamp_layout, deep_link, deep_link_arg, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
         server_origin, tray_labels, OverlayLayout,
     };
     use std::{fs, io::{Read, Write}, net::TcpListener};
     use tauri::Url;
+    #[cfg(target_os = "windows")]
+    use super::granted;
+    #[cfg(target_os = "windows")]
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     };
@@ -917,6 +953,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn grants_only_server_microphone_and_local_clipboard() {
         let server = Url::parse("https://voice.example.com/").unwrap();

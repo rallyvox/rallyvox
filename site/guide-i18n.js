@@ -44,6 +44,14 @@ export default {
           { tip: '首次运行安装包若弹出「Windows 已保护你的电脑」:点 **更多信息** → **仍要运行**。RallyVox 是开源软件,暂未购买商业代码签名证书,[安装包的构建过程](config:releasesUrl)在 GitHub 上公开可查。' },
           '装好后首次打开会让你填服务器地址(如 `https://voice.example.com`),之后可在托盘菜单「更换服务器」修改。',
           '**更新客户端**:安装版直接下载新版安装包覆盖安装,配置自动保留;便携版直接用新版 `.exe` 替换旧文件。',
+          '**macOS 客户端**:打开 `.dmg`,把 RallyVox 拖进「应用程序」。开源版暂未做 Apple 公证,首次打开若提示「无法验证开发者」或「已损坏」,到「系统设置 → 隐私与安全性」点 **仍要打开**,或在终端运行 `xattr -cr /Applications/RallyVox.app`。想在游戏前台按键说话,还需在「隐私与安全性 → 输入监控」里允许 RallyVox。',
+          '**iPhone / iPad**:原生 App 上架需要每年 $99 的 Apple 开发者账号并通过审核,目前用 Safari 网页版,3 步装到主屏幕:',
+          { ol: [
+            '用 Safari 打开社区网址(在微信 / QQ 里先点右上角「…」→「在 Safari 中打开」)。',
+            '点底部的 **分享** 按钮。',
+            '选 **添加到主屏幕**,之后像 App 一样全屏打开。',
+          ] },
+          { tip: 'iOS 会限制网页锁屏后的后台声音:语音时请保持 RallyVox 在前台,并在个人设置「语音与音频」里开启 **语音期间保持屏幕常亮**。' },
 
           { h3: '注册与加入社区的 3 种方式', id: 'player-join' },
           { ol: [
@@ -295,6 +303,14 @@ export default {
           { tip: 'If the first run shows “Windows protected your PC”, click **More info** → **Run anyway**. RallyVox is open source and not signed with a paid code-signing certificate yet; [how the installer is built](config:releasesUrl) is public on GitHub.' },
           'On first launch the app asks for your server address (for example `https://voice.example.com`). You can change it later with “Change Server” in the tray menu.',
           '**Updating the app**: for the installer, download the new installer and run it over the old version; your settings are kept. For the portable build, replace the old `.exe` with the new one.',
+          '**macOS app**: open the `.dmg` and drag RallyVox into Applications. The open-source build is not notarized by Apple yet, so if the first launch says the developer cannot be verified or the app “is damaged”, go to System Settings → Privacy & Security and click **Open Anyway**, or run `xattr -cr /Applications/RallyVox.app` in Terminal. For push-to-talk while a game has focus, also allow RallyVox under Privacy & Security → Input Monitoring.',
+          '**iPhone / iPad**: a native App Store app needs a $99/year Apple Developer account plus review, so for now use the Safari web app and add it to your Home Screen in three steps:',
+          { ol: [
+            'Open your community address in Safari (in WeChat / QQ, first tap “…” at the top right → “Open in Safari”).',
+            'Tap the **Share** button at the bottom.',
+            'Choose **Add to Home Screen**; it then opens full screen like an app.',
+          ] },
+          { tip: 'iOS limits background audio for web pages once the screen locks: keep RallyVox in front during voice and turn on **Keep the screen on during voice** under Settings → Voice & audio.' },
 
           { h3: 'Three ways to join a community', id: 'player-join' },
           { ol: [

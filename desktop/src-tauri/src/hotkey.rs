@@ -1,4 +1,5 @@
-// 全局按键说话:轮询物理按键状态,不拦截按键(游戏照常收到),支持鼠标侧键
+// 全局按键说话:轮询物理按键状态,不拦截按键(游戏照常收到),支持鼠标侧键。
+// 按键表与「是否按住」分平台:Windows 用虚拟键码 + GetAsyncKeyState,macOS 用 Carbon 键码 + CoreGraphics
 use std::{
     sync::{Arc, Mutex},
     thread,
@@ -7,7 +8,24 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+// 直接链接系统框架,不加第三方依赖。没授予「输入监控」权限时系统一律返回 false:后台按键说话不生效,但不会崩溃
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+}
+
+/// kCGEventSourceStateHIDSystemState:硬件层面的按键状态
+#[cfg(target_os = "macos")]
+const HID_SYSTEM_STATE: i32 = 1;
+
+/// macOS 键码都小于 0x80;鼠标按键编码为 MOUSE + 按键号,与键码区分开
+#[cfg(target_os = "macos")]
+const MOUSE: i32 = 0x100;
 
 const ACTIONS: [&str; 3] = ["current", "direct", "all"];
 pub type Keys = Arc<Mutex<[i32; 3]>>;
@@ -41,6 +59,7 @@ pub fn parse_keys(payload: &str) -> Option<[i32; 3]> {
 }
 
 /// 把网页的 KeyboardEvent.code 换成 Windows 虚拟键码
+#[cfg(target_os = "windows")]
 fn vk(code: &str) -> Option<i32> {
     let number = |prefix: &str| {
         let digits = code.strip_prefix(prefix)?;
@@ -104,6 +123,96 @@ fn vk(code: &str) -> Option<i32> {
     })
 }
 
+/// 把网页的 KeyboardEvent.code 换成 macOS 的 Carbon 虚拟键码(kVK_*,按物理位置,与键盘布局无关);
+/// 鼠标后退 / 前进键为 CoreGraphics 的按键 3 / 4。Mac 键盘没有 Pause、ScrollLock 与 F21–F24
+#[cfg(target_os = "macos")]
+fn vk(code: &str) -> Option<i32> {
+    const LETTERS: [i32; 26] = [
+        0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E, 0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06,
+    ];
+    const DIGITS: [i32; 10] = [0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19];
+    const NUMPAD: [i32; 10] = [0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C];
+    const FUNCTION: [i32; 20] = [
+        0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+    ];
+    let number = |prefix: &str| {
+        let digits = code.strip_prefix(prefix)?;
+        let n = digits.parse::<usize>().ok()?;
+        (digits == n.to_string()).then_some(n)
+    };
+    if let Some(c) = code.strip_prefix("Key").filter(|c| c.len() == 1 && c.as_bytes()[0].is_ascii_uppercase()) {
+        return Some(LETTERS[usize::from(c.as_bytes()[0] - b'A')]);
+    }
+    if let Some(n) = number("Digit").filter(|n| *n <= 9) {
+        return Some(DIGITS[n]);
+    }
+    if let Some(n) = number("Numpad").filter(|n| *n <= 9) {
+        return Some(NUMPAD[n]);
+    }
+    if let Some(n) = number("F").filter(|n| (1..=20).contains(n)) {
+        return Some(FUNCTION[n - 1]);
+    }
+    Some(match code {
+        "Mouse3" => MOUSE + 3, // 鼠标后退键
+        "Mouse4" => MOUSE + 4, // 鼠标前进键
+        "Space" => 0x31,
+        "Tab" => 0x30,
+        "Enter" => 0x24,
+        "CapsLock" => 0x39,
+        "Backquote" => 0x32,
+        "ShiftLeft" => 0x38,
+        "ShiftRight" => 0x3C,
+        "ControlLeft" => 0x3B,
+        "ControlRight" => 0x3E,
+        "AltLeft" => 0x3A,
+        "AltRight" => 0x3D,
+        "Minus" => 0x1B,
+        "Equal" => 0x18,
+        "BracketLeft" => 0x21,
+        "BracketRight" => 0x1E,
+        "Backslash" => 0x2A,
+        "Semicolon" => 0x29,
+        "Quote" => 0x27,
+        "Comma" => 0x2B,
+        "Period" => 0x2F,
+        "Slash" => 0x2C,
+        "Insert" => 0x72, // Mac 键盘上的 Help 键位
+        "Delete" => 0x75,
+        "Home" => 0x73,
+        "End" => 0x77,
+        "PageUp" => 0x74,
+        "PageDown" => 0x79,
+        "ArrowLeft" => 0x7B,
+        "ArrowUp" => 0x7E,
+        "ArrowRight" => 0x7C,
+        "ArrowDown" => 0x7D,
+        "NumpadMultiply" => 0x43,
+        "NumpadAdd" => 0x45,
+        "NumpadSubtract" => 0x4E,
+        "NumpadDecimal" => 0x41,
+        "NumpadDivide" => 0x4B,
+        _ => return None,
+    })
+}
+
+/// 绑定的键此刻是否按住
+#[cfg(target_os = "windows")]
+fn pressed(key: i32) -> bool {
+    // 最高位为 1 表示当前按住
+    unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
+}
+
+#[cfg(target_os = "macos")]
+fn pressed(key: i32) -> bool {
+    unsafe {
+        if key >= MOUSE {
+            CGEventSourceButtonState(HID_SYSTEM_STATE, (key - MOUSE) as u32)
+        } else {
+            CGEventSourceKeyState(HID_SYSTEM_STATE, key as u16)
+        }
+    }
+}
+
 /// 后台线程每 10ms 检查一次绑定的键,状态变化时通知主窗口网页
 pub fn spawn(app: AppHandle, keys: Keys) {
     thread::spawn(move || {
@@ -112,8 +221,7 @@ pub fn spawn(app: AppHandle, keys: Keys) {
             thread::sleep(Duration::from_millis(10));
             let bindings = *keys.lock().unwrap();
             for (index, key) in bindings.into_iter().enumerate() {
-                // 最高位为 1 表示当前按住
-                let now = unsafe { GetAsyncKeyState(key) } as u16 & 0x8000 != 0;
+                let now = pressed(key);
                 if now == down[index] {
                     continue;
                 }
@@ -137,10 +245,51 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn ignores_extra_actions() {
         let input = json!({"current": "KeyA", "direct": "Mouse3", "all": "F24", "extra": ["F2"]});
         assert_eq!(parse_keys(&input.to_string()), Some([0x41, 0x05, 0x87]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ignores_extra_actions_on_macos() {
+        let input = json!({"current": "KeyA", "direct": "Mouse3", "all": "F20", "extra": ["F2"]});
+        assert_eq!(parse_keys(&input.to_string()), Some([0x00, MOUSE + 3, 0x5A]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn maps_macos_keycodes() {
+        for (code, key) in [
+            ("KeyZ", 0x06), ("KeyQ", 0x0C), ("Digit0", 0x1D), ("Digit9", 0x19), ("Numpad0", 0x52), ("Numpad9", 0x5C), ("F1", 0x7A), ("F12", 0x6F),
+            ("F13", 0x69), ("ArrowUp", 0x7E), ("Space", 0x31), ("Backquote", 0x32), ("Mouse3", MOUSE + 3), ("Mouse4", MOUSE + 4),
+        ] {
+            assert_eq!(vk(code), Some(key), "{code}");
+        }
+        for code in ["F21", "F24", "Pause", "ScrollLock"] {
+            assert_eq!(vk(code), None, "{code}");
+        }
+    }
+
+    /// 网页可绑定的键在两个平台上都要有映射,且互不重复(查表写错时会撞号)
+    #[test]
+    fn every_supported_code_maps_to_a_distinct_key() {
+        let mut codes: Vec<String> = (b'A'..=b'Z').map(|c| format!("Key{}", c as char)).collect();
+        codes.extend((0..=9).flat_map(|n| [format!("Digit{n}"), format!("Numpad{n}")]));
+        codes.extend((1..=20).map(|n| format!("F{n}")));
+        codes.extend(
+            [
+                "Mouse3", "Mouse4", "Space", "Tab", "Enter", "CapsLock", "Backquote", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+                "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash", "Insert", "Delete", "Home", "End",
+                "PageUp", "PageDown", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown", "NumpadMultiply", "NumpadAdd", "NumpadSubtract", "NumpadDecimal", "NumpadDivide",
+            ]
+            .map(String::from),
+        );
+        let keys: Vec<i32> = codes.iter().map(|code| vk(code).unwrap_or_else(|| panic!("{code} 没有映射"))).collect();
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len());
     }
 
     #[test]
@@ -153,7 +302,7 @@ mod tests {
     fn requires_an_object_with_unique_action_names() {
         assert_eq!(parse_keys(r#"{"current":"F1","current":"F7","direct":"F8","all":"F9"}"#), None);
         assert_eq!(parse_keys(r#"["F7","F8","F9"]"#), None);
-        assert_eq!(parse_keys(r#" {"current":"\u00467","direct":"F8","all":"F9"}"#), Some([0x76, 0x77, 0x78]));
+        assert_eq!(parse_keys(r#" {"current":"\u00467","direct":"F8","all":"F9"}"#), Some(["F7", "F8", "F9"].map(|code| vk(code).unwrap())));
     }
 
     #[test]

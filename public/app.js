@@ -59,7 +59,7 @@ const defaultKeys = { current: 'F7', direct: 'F8', all: 'F9' };
 // 触屏设备(主输入为粗指针)没有键盘:按键说话在状态栏显示为按住说话的「点击说话」按钮;默认优先用手机自带降噪(只是默认值,本机保存过的设置照旧)
 const coarse = matchMedia('(pointer: coarse)').matches;
 if (coarse) $('#settings-form [name=mode][value=ptt] + span').dataset.i18n = 'app.voice.tapTalk';
-const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
+const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, keepAwake: coarse, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
 settings.keys = { ...defaultKeys, ...settings.keys };
 settings.noise = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, rnnoise: !coarse, ...settings.noise };
 // 悬浮窗外观(缩放、字号、深浅、背景不透明度):旧设置没有这一项时用默认值
@@ -96,6 +96,8 @@ if (settings.audioOut) voice.setOutput(settings.audioOut);
 voice.setMicGain(settings.micGain / 100);
 voice.setMasterVolume(settings.outputVolume / 100);
 voice.setDucking(settings.ducking);
+// 语音期间保持屏幕常亮:触屏设备默认开,桌面默认关
+voice.setKeepAwake(settings.keepAwake);
 const resumeAudio = () => voice.resumeAudio();
 // 浏览器要求用户交互后才能出声:任意一次点击 / 按键即解锁提示音,解锁后移除监听
 function unlockAudio() {
@@ -3050,6 +3052,10 @@ function renderLegend() {
 }
 if (desktop) {
   document.documentElement.classList.add('desktop-app');
+  // macOS 用系统交通灯标题栏(main.rs),隐藏 Windows 风格的右上角三键;后台按键说话需要系统的输入监控权限,快捷键分区下给一行说明
+  const mac = /Mac/i.test(navigator.platform);
+  document.documentElement.classList.toggle('desktop-mac', mac);
+  $('#mac-hotkey-hint').hidden = !mac;
   $('.titlebar').dataset.tauriDragRegion = 'deep';
   $('.title-actions').insertAdjacentHTML('beforeend', `<div class="win-controls">
     <button id="win-min" class="tb-button" type="button" data-i18n-aria-label="app.window.minimize" data-i18n-title="app.window.minimize" data-tip="">${icon('win-min')}</button>

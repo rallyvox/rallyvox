@@ -15,8 +15,8 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .gc-logo, .gc-text strong { display: none; }
 .app, .app.no-roster {
   height: var(--app-height, 100dvh);
-  grid-template: calc(48px + var(--safe-t)) auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
-  grid-template-areas: 'bar' 'alert' 'view' 'voice' 'tabs';
+  grid-template: calc(48px + var(--safe-t)) auto auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
+  grid-template-areas: 'bar' 'tip' 'alert' 'view' 'voice' 'tabs';
 }
 /* 三个面板占同一格;不用 display: none,切回来时各自的滚动位置还在 */
 .sidebar, .main, .roster, .app.show-roster .roster {
@@ -28,7 +28,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .app[data-tab='channels'] .guild-rail { visibility: visible; }
 .app.has-rail .sidebar { margin-left: 52px; }
 /* 零社区引导页:盖住内容区、语音条与 Tab 栏;顶栏不显示别人的社区名 */
-.empty-guild { grid-row: 3 / -1; grid-column: 1 / -1; }
+.empty-guild { grid-row: 4 / -1; grid-column: 1 / -1; }
 .app.no-guild .titlebar .guild-open { display: none; }
 .app.no-guild .app-brand { display: flex; }
 
@@ -49,6 +49,12 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 #m-me .avatar { --size: 28px; box-shadow: 0 0 0 1.5px var(--line); }
 
 /* ===== 三、作战通知横幅:顶栏下面,任何 Tab 都看得到 ===== */
+/* 手机浏览器提示条(内置浏览器 / 添加到主屏幕,见 app/mobile.js):主界面在顶栏下单独一行,登录页在卡片顶部 */
+.pwa-tip:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); background: var(--green-soft); color: var(--text); font-size: var(--fs-sm); }
+.pwa-tip > svg { flex: none; width: 16px; height: 16px; color: var(--green-strong); }
+.pwa-tip span { flex: 1; min-width: 0; }
+.pwa-tip .ghost-icon { flex: none; width: 32px; height: 32px; }
+.app > .pwa-tip { grid-area: tip; }
 #alert-banner { grid-area: alert; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 10px; padding: 8px 12px; }
 .ab-main { min-width: 0; }
 .ab-main small + small { display: none; }

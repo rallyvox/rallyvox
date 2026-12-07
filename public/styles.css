@@ -128,6 +128,10 @@ small { color: var(--muted); font-size: var(--fs-sm); }
 .desktop-app .win-controls { --close-hover: #e81123; display: flex; align-self: stretch; margin-left: 4px; }
 .desktop-app .win-controls .tb-button { width: 46px; height: 100%; border-radius: 0; }
 .desktop-app .win-controls svg { width: 16px; height: 16px; }
+/* macOS 桌面端用系统交通灯窗口按钮 */
+.desktop-mac .win-controls { display: none; }
+/* 手机浏览器提示条只在 mobile.css(≤680px)里显示 */
+.pwa-tip { display: none; }
 .desktop-app #win-close:hover { background: var(--close-hover); color: #fff; }
 
 /* ===== 通用按钮 ===== */
@@ -627,6 +631,8 @@ audio { display: none; }
 .checks { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: var(--fs-sm); }
 .checks legend { margin-bottom: 6px; font-weight: 600; }
 .checks label { display: flex !important; align-items: center; gap: 8px; font-weight: 500 !important; }
+/* 上一条的 !important 会压过全局 [hidden](如只在触屏显示的「语音期间保持屏幕常亮」) */
+.checks label[hidden] { display: none !important; }
 .checks input, #group-edit-form input[type=checkbox], .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */

@@ -95,6 +95,8 @@ export class Voice {
     this.micTestOwned = false;
     // 语音受阻:进了语音却一路都没连上(见 checkBlocked)
     this.voiceBlocked = false;
+    // 语音期间保持屏幕常亮:keepAwake 为个人设置开关(首次 setKeepAwake 前为 undefined),wakeLock 为已申请的屏幕常亮锁(Promise,见 syncWakeLock)
+    this.wakeLock = null;
     // 每 2 秒统计一次各连接的延迟、丢包、抖动
     setInterval(() => { if (this.sfu || this.peers.size) this.measure().then(() => this.update()); }, 2000);
   }
@@ -315,8 +317,29 @@ export class Voice {
     this.update();
   }
 
+  setKeepAwake(enabled) {
+    // 第一次设置时开始监听可见性:切到后台时浏览器会自动释放常亮锁,可见性变化时按当前状态释放或重新申请
+    if (this.keepAwake === undefined) document.addEventListener('visibilitychange', () => this.syncWakeLock());
+    this.keepAwake = enabled;
+    this.syncWakeLock();
+  }
+
+  // 开关打开、人在语音里(含跨社区浏览时的 state.voice)且页面可见时申请屏幕常亮,否则释放;
+  // 浏览器不支持或系统拒绝(如低电量)时静默放弃,不打扰用户
+  syncWakeLock() {
+    const want = Boolean(this.keepAwake && (this.state?.voice?.roomId || this.state?.member?.room) && document.visibilityState === 'visible');
+    if (want === Boolean(this.wakeLock)) return;
+    if (want) {
+      this.wakeLock = Promise.resolve(navigator.wakeLock?.request('screen')).catch(() => null);
+      return;
+    }
+    this.wakeLock.then(lock => lock?.release());
+    this.wakeLock = null;
+  }
+
   sync(state) {
     this.state = state;
+    this.syncWakeLock();
     if (state.sfu) {
       this.syncSfu();
       this.route();

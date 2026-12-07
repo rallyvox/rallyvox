@@ -9,7 +9,8 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+# macos-private-api:与 tauri.conf.json 的 macOSPrivateApi 对应(tauri-build 校验两边一致),macOS 透明悬浮窗用
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-notification = "2"
@@ -17,7 +18,10 @@ tauri-plugin-single-instance = "2"
 # 连前预检:系统证书库(schannel)与系统代理,与 WebView2 看到的网络一致
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 native-tls = "0.2"
-# 主窗口 WebView2 的权限回调(与 Tauri 内部用的同一版本)
+
+# Windows 专属:主窗口 WebView2 的权限回调(与 Tauri 内部用的同一版本)、全局按键说话的按键轮询。
+# macOS 走系统授权弹窗(Info.plist)与 CoreGraphics(hotkey.rs 直接链接系统框架),不加第三方依赖
+[target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"
 windows = "0.62"
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }

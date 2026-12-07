@@ -79,7 +79,7 @@ function render() {
 
 // 配置驱动的链接:没填的可选入口整个隐藏(部署 / Bot API 文档先看中文版,地址由 render 按语言填);
 // 没有安装脚本时首屏命令条、安装终端与「复制开服命令」隐藏;安装 / 中继脚本都没有时连同开服步骤与所有指向 #start 的入口隐藏;
-// 两个下载直链都没有时下载子区与所有指向它的入口隐藏;三样都没有时整个「开始使用」区隐藏
+// 各平台下载直链都没有时下载子区与所有指向它的入口隐藏;三样都没有时整个「开始使用」区隐藏
 function links() {
   for (const el of $$('[data-href]')) {
     const value = String(config[{ docs: 'docsZh', botApi: 'botApiZh' }[el.dataset.href] ?? el.dataset.href] ?? '').trim();
@@ -87,15 +87,35 @@ function links() {
     el.href = 'mail' in el.dataset ? `mailto:${value}` : value;
   }
   if (config.licenseUrl) $('#footer-license').href = config.licenseUrl;
-  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl), download = Boolean(config.winInstallerUrl || config.winPortableUrl);
+  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl), download = Boolean(config.winInstallerUrl || config.winPortableUrl || config.macArmUrl || config.macX64Url || config.androidApkUrl);
   for (const el of [$('#code-install').closest('.term'), $('.hero-cmd'), $('.path-actions [data-copy]')]) el.hidden = !install;
   $('.turn-fold').hidden = !turn;
   for (const el of [$('#deploy'), ...$$('a[href="#start"]')]) el.hidden = !install && !turn;
   for (const el of [$('#start-download'), ...$$('a[href="#start-download"]')]) el.hidden = !download;
   $('#start').hidden = !install && !turn && !download;
+  platformTabs();
   $('#code-hero').textContent = $('#code-install').textContent = `curl -fsSL ${config.installUrl} | sudo sh`;
   $('#code-turn').textContent = `curl -fsSL ${config.turnInstallUrl} | sudo sh`;
 }
+
+// 下载区平台切换:没配直链的平台连同切换按钮一起隐藏(iOS 只有说明,始终保留);默认选中访客所在的平台,该平台没有时选第一个
+const platformLinks = { windows: ['winInstallerUrl', 'winPortableUrl'], mac: ['macArmUrl', 'macX64Url'], android: ['androidApkUrl'], ios: [] };
+function showPlatform(id) {
+  for (const tab of $$('#dl-tabs [data-platform]')) tab.ariaSelected = String(tab.dataset.platform === id);
+  for (const panel of $$('.dl-panel')) panel.hidden = panel.dataset.platform !== id;
+}
+function platformTabs() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const guess = ios ? 'ios' : /Android/.test(ua) ? 'android' : /Macintosh|Mac OS X/.test(ua) ? 'mac' : 'windows';
+  const shown = Object.keys(platformLinks).filter(id => id === 'ios' || platformLinks[id].some(key => config[key]));
+  for (const tab of $$('#dl-tabs [data-platform]')) tab.hidden = !shown.includes(tab.dataset.platform);
+  showPlatform(shown.includes(guess) ? guess : shown[0]);
+}
+$('#dl-tabs').addEventListener('click', event => {
+  const tab = event.target.closest('[data-platform]');
+  if (tab) showPlatform(tab.dataset.platform);
+});
 
 // 「欢迎回来 · 已加入的社区」:只在配了 hubDomain 且浏览器里有合法书签时出现
 function renderHub() {

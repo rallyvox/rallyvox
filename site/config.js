@@ -14,6 +14,10 @@ export default {
   releasesUrl: `${repo}/releases/latest`,
   winInstallerUrl: `${repo}/releases/download/v0.7.1/RallyVox-0.7.1-windows-x64-setup.exe`,
   winPortableUrl: `${repo}/releases/download/v0.7.1/RallyVox-0.7.1-windows-x64-portable.zip`,
+  // macOS 与 Android:对应版本的 Release 附件实测上传成功后再填,留空则该平台不出现(iOS 只有 Safari 添加到主屏幕说明,始终显示)
+  macArmUrl: '',       // Apple 芯片(M 系列).dmg
+  macX64Url: '',       // Intel .dmg
+  androidApkUrl: '',   // Android 通用 .apk
   // 一行开服脚本与独立中继脚本(site/*.sh 与 deploy/*.sh 逐字节一致)、默认镜像(只用正式版本的 :stable)
   installUrl: 'https://rallyvox.app/install.sh',
   turnInstallUrl: 'https://rallyvox.app/install-turn.sh',
