@@ -9,15 +9,15 @@ export default {
   docsEn: `${repo}/blob/main/docs/DEPLOY.en.md`,
   licenseName: 'AGPL-3.0',
   licenseUrl: `${repo}/blob/main/LICENSE`,
-  // Windows 客户端:换版本时只改 version 与下面两条直链
-  version: '0.7.1',
+  // 全平台客户端:换版本时只改 version 与下面各平台直链
+  version: '0.8.0',
   releasesUrl: `${repo}/releases/latest`,
-  winInstallerUrl: `${repo}/releases/download/v0.7.1/RallyVox-0.7.1-windows-x64-setup.exe`,
-  winPortableUrl: `${repo}/releases/download/v0.7.1/RallyVox-0.7.1-windows-x64-portable.zip`,
+  winInstallerUrl: `${repo}/releases/download/v0.8.0/RallyVox-0.8.0-windows-x64-setup.exe`,
+  winPortableUrl: `${repo}/releases/download/v0.8.0/RallyVox-0.8.0-windows-x64-portable.zip`,
   // macOS 与 Android:对应版本的 Release 附件实测上传成功后再填,留空则该平台不出现(iOS 只有 Safari 添加到主屏幕说明,始终显示)
-  macArmUrl: '',       // Apple 芯片(M 系列).dmg
-  macX64Url: '',       // Intel .dmg
-  androidApkUrl: '',   // Android 通用 .apk
+  macArmUrl: `${repo}/releases/download/v0.8.0/RallyVox-0.8.0-macos-aarch64.dmg`,
+  macX64Url: `${repo}/releases/download/v0.8.0/RallyVox-0.8.0-macos-x64.dmg`,
+  androidApkUrl: `${repo}/releases/download/v0.8.0/RallyVox-0.8.0-android.apk`,
   // 一行开服脚本与独立中继脚本(site/*.sh 与 deploy/*.sh 逐字节一致)、默认镜像(只用正式版本的 :stable)
   installUrl: 'https://rallyvox.app/install.sh',
   turnInstallUrl: 'https://rallyvox.app/install-turn.sh',
