@@ -1,6 +1,6 @@
 [package]
 name = "echo-guild-desktop"
-version = "0.7.1"
+version = "0.8.0"
 description = "RallyVox 桌面客户端"
 license = "AGPL-3.0-only"
 edition = "2021"
