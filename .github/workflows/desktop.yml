@@ -59,6 +59,9 @@ jobs:
           # 便携版:主程序改名为 RallyVox.exe 后单独打包
           Copy-Item target/release/echo-guild-desktop.exe "$portable/RallyVox.exe"
           Compress-Archive -Path "$portable/RallyVox.exe" -DestinationPath "$out/RallyVox-$ver-windows-x64-portable.zip" -Force
+          # 校验文件:sha256sum 标准格式(小写 hex、两个空格、裸文件名,LF 换行),下载后可直接 sha256sum -c 核对
+          $sums = Get-ChildItem "$out/*" -Include *.exe, *.zip | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }
+          [IO.File]::WriteAllText("$out/RallyVox-$ver-windows-x64.sha256", -join $sums)
           Get-ChildItem $out | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
@@ -132,6 +135,8 @@ jobs:
             exit 1
           fi
           cp "${dmgs[0]}" "$out/RallyVox-$ver-macos-${{ matrix.arch }}.dmg"
+          # 校验文件:在产物目录里算,只写裸文件名;每个架构一个文件,并行上传不互相覆盖
+          (cd "$out" && shasum -a 256 "RallyVox-$ver-macos-${{ matrix.arch }}.dmg" > "RallyVox-$ver-macos-${{ matrix.arch }}.sha256")
           ls -l "$out"
 
       - uses: actions/upload-artifact@v4

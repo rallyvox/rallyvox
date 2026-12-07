@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canBanMembers, canEnter, canKickGuild, canManageInvites, canSeeRoom } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, memberMax, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, memberMax, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, requestOrigin, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
@@ -43,17 +43,15 @@ export function validPassword(password) {
   return password;
 }
 
-// 先为在途请求占位，成功或非凭据错误时释放。最近一分钟最多保留 8 次失败。
-export async function limit(req, key, run) {
+// 先为在途请求占位，成功或非凭据错误时释放。同一来源 IP 最近一分钟最多保留 8 次失败。
+// 不按用户名计数:否则任何人换着 IP 就能把指定账号持续锁在门外(爆破由全局派生并发闸门与失败延迟兜底)
+export async function limit(req, run) {
   const ip = (trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress;
   const now = Date.now();
-  const ids = [`ip:${ip}`, key && `user:${key}`].filter(Boolean);
-  const buckets = ids.map(id => {
-    const recent = (attempts.get(id) || []).filter(time => now - time < 60_000);
-    if (recent.length >= 8) reject(429, 'err.attempts');
-    return recent;
-  });
-  ids.forEach((id, index) => attempts.set(id, [...buckets[index], now]));
+  const id = `ip:${ip}`;
+  const recent = (attempts.get(id) || []).filter(time => now - time < 60_000);
+  if (recent.length >= 8) reject(429, 'err.attempts');
+  attempts.set(id, [...recent, now]);
   let failed = false;
   try {
     return await run();
@@ -62,7 +60,7 @@ export async function limit(req, key, run) {
     if (failed) await delay(350);
     throw error;
   } finally {
-    if (!failed) for (const id of ids) {
+    if (!failed) {
       const bucket = attempts.get(id);
       const index = bucket?.indexOf(now) ?? -1;
       if (index !== -1) bucket.splice(index, 1);
@@ -338,7 +336,7 @@ function setupStatus(req, res) {
   if (!needsSetup()) return reply(res, 200, { needsSetup: false });
   const https = req.headers['x-forwarded-proto'] === 'https' || origin.startsWith('https://') || ['localhost', '127.0.0.1', '[::1]'].includes(hostOf(req));
   const sfu = sfuStatus();
-  return reply(res, 200, { needsSetup: true, https, origin: origin || `http://${req.headers.host}`,
+  return reply(res, 200, { needsSetup: true, https, origin: requestOrigin(req),
     sfu: { enabled: sfu.enabled, running: sfu.running, workers: sfu.workers, port: sfu.port, localOnly: sfuLocalOnly },
     backup: { enabled: backupStatus.enabled, intervalHours: backupStatus.intervalHours, keep: backupStatus.keep },
     defaultGuildName: guildView(guildData(defaultGuildId())).name });
@@ -479,22 +477,22 @@ async function tempJoin(res, input, device) {
 export const open = {
   '/api/register': ({ req, res, input, device }) => {
     const username = text(input.username, 20).toLowerCase();
-    return limit(req, username, () => register(res, input, username, device));
+    return limit(req, () => register(res, input, username, device));
   },
   '/api/login': ({ req, res, input, device }) => {
     const username = text(input.username, 20).toLowerCase();
-    return limit(req, username, () => login(res, input, username, device));
+    return limit(req, () => login(res, input, username, device));
   },
-  '/api/recover': ({ req, res, input, device }) => limit(req, null, () => recover(res, input, device)),
-  '/api/auth/email-code': ({ req, res, input }) => limit(req, null, () => sendEmailCode(req, res, input)),
+  '/api/recover': ({ req, res, input, device }) => limit(req, () => recover(res, input, device)),
+  '/api/auth/email-code': ({ req, res, input }) => limit(req, () => sendEmailCode(req, res, input)),
   // 临时访客免注册加入(凭 #temp=<码>)
-  '/api/temp-join': ({ req, res, input, device }) => limit(req, null, () => tempJoin(res, input, device)),
+  '/api/temp-join': ({ req, res, input, device }) => limit(req, () => tempJoin(res, input, device)),
   // 忘记密码:邮箱验证码找回(只在邮箱验证开启时可用;站长的 /api/recover 不受影响)
-  '/api/auth/reset-code': ({ req, res, input }) => limit(req, null, () => sendResetCode(req, res, input)),
-  '/api/auth/reset-password': ({ req, res, input, device }) => limit(req, null, () => resetPassword(res, input, device)),
+  '/api/auth/reset-code': ({ req, res, input }) => limit(req, () => sendResetCode(req, res, input)),
+  '/api/auth/reset-password': ({ req, res, input, device }) => limit(req, () => resetPassword(res, input, device)),
   // 首次开服向导:提交初始化、语音 UDP 连通性自测(都只在全新空库时可用,凭一次性密钥或 OWNER_CODE)
-  '/api/setup': ({ req, res, input, device }) => limit(req, null, () => setup(res, input, device)),
-  '/api/setup/probe': ({ req, res, input }) => limit(req, null, () => {
+  '/api/setup': ({ req, res, input, device }) => limit(req, () => setup(res, input, device)),
+  '/api/setup/probe': ({ req, res, input }) => limit(req, () => {
     if (!needsSetup()) reject(409, 'err.setupDone');
     if (!setupKey(text(input.token, 256))) reject(403, 'err.setupToken');
     return voiceProbe(req, res, input, `setup:${ipOf(req)}`);
@@ -519,13 +517,13 @@ export const routes = {
   '/api/account': async ({ req, input, user, key }) => {
     // 设置或修改用户名与密码;已有密码时需验证原密码
     const username = text(input.username, 20).toLowerCase() || user.username;
-    await limit(req, user.username || username, () => changeAccount(user, input, username, key));
+    await limit(req, () => changeAccount(user, input, username, key));
   },
   // 改密补绑邮箱:获取绑定验证码
   '/api/account/email-code': ({ req, res, input, user }) => sendBindCode(req, res, input, user),
   // 更换已绑定邮箱:获取新邮箱的验证码、凭当前密码与验证码换绑
   '/api/account/change-email-code': ({ req, res, input, user }) => sendChangeCode(req, res, input, user),
-  '/api/account/change-email': ({ req, input, user, key }) => limit(req, user.username || user.id, () => changeEmail(input, user, key)),
+  '/api/account/change-email': ({ req, input, user, key }) => limit(req, () => changeEmail(input, user, key)),
   '/api/invites': ({ res, input, actor, g }) => {
     // 邀请链接(属于本社区):MA 及以上或持「管理邀请」能力可创建,可设有效天数、次数和默认身份
     if (!canManageInvites(actor, g.settings.groups)) reject(403, 'err.createInvite');

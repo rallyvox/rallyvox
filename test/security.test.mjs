@@ -1,5 +1,6 @@
 // 安全加固行为回归(任务 45a):外部接口令牌与 EVE 配置仅限频道所有者 / 站长、激活链接仅限已绑外部身份的成员、
-// 备份在工作线程里跑且并发互斥、诊断接口按社区隔离、登录不暴露用户名是否存在、管理员重置密码的收口。
+// 备份在工作线程里跑且并发互斥、诊断接口按社区隔离、登录不暴露用户名是否存在、管理员重置密码的收口;
+// 任务 45b:登录限流只按来源 IP,不能换着 IP 把指定账号锁在门外。
 // 每组用例在临时数据目录 + 随机端口起一个真实服务端,跑完关服并删除目录
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -147,6 +148,33 @@ describe('主实例:令牌 / EVE 权限、激活链接、异步备份、登录',
       const res = await client(server.base).post('/api/login', { username, password: 'wrong-password' });
       assert.deepEqual([res.status, res.data.code], [403, 'err.credentials'], username);
     }
+  });
+});
+
+describe('反代后的实例(TRUST_PROXY=1):登录限流只按来源 IP', () => {
+  const dir = tempDir();
+  let server;
+  before(async () => {
+    server = await startServer(dir, { TRUST_PROXY: '1' });
+  });
+  after(async () => {
+    await server?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('L3:IP-A 连续试错 owner1 被 429 后,IP-B 用正确密码照常登录', async () => {
+    await bootstrap(server.base, []);
+    const from = ip => ({ 'X-Real-IP': ip });
+    const attacker = client(server.base);
+    for (let i = 1; i <= 8; i++) {
+      const res = await attacker.post('/api/login', { username: 'owner1', password: 'wrong-password' }, from('192.0.2.1'));
+      assert.deepEqual([res.status, res.data.code], [403, 'err.credentials'], `第 ${i} 次`);
+    }
+    const locked = await attacker.post('/api/login', { username: 'owner1', password }, from('192.0.2.1'));
+    assert.deepEqual([locked.status, locked.data.code], [429, 'err.attempts']);
+    const owner = client(server.base);
+    const res = await owner.post('/api/login', { username: 'owner1', password }, from('198.51.100.7'));
+    assert.equal(res.status, 200, JSON.stringify(res.data));
   });
 });
 

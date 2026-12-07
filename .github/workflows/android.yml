@@ -58,6 +58,8 @@ jobs:
             ./gradlew --no-daemon assembleRelease
             rm "$RUNNER_TEMP/release.jks"
             cp app/build/outputs/apk/release/app-release.apk "$out/RallyVox-$ver-android.apk"
+            # 正式包的校验文件:在产物目录里算,只写裸文件名
+            (cd "$out" && sha256sum "RallyVox-$ver-android.apk" > "RallyVox-$ver-android.sha256")
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD 签名 Secrets:本次只编调试签名的测试包 RallyVox-$ver-android-debug.apk(可直接装到真机实测),不会上传到正式 Release"
@@ -105,4 +107,4 @@ jobs:
             echo "::notice::Release $TAG 尚未创建,产物已保留在 Workflow Artifacts 中;建好 Release 后可手动触发本流程并填写 release_tag 补传"
             exit 0
           fi
-          gh release upload "$TAG" "$RUNNER_TEMP"/android-dist/*.apk --clobber
+          gh release upload "$TAG" "$RUNNER_TEMP"/android-dist/*.apk "$RUNNER_TEMP"/android-dist/*.sha256 --clobber

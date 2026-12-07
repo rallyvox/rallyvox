@@ -11,6 +11,10 @@ import { canBanMembers, canManageInvites, canViewAudit, canEnter, canHear, canPe
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
 export const origin = process.env.PUBLIC_ORIGIN ? new URL(process.env.PUBLIC_ORIGIN).origin : '';
+// Host 头只认主机名或 IPv6 字面量(可带端口),拒绝空格、/、@、?、# 与控制字符,防止被拼进链接后指向别处
+export const validHost = value => typeof value === 'string' && value.length <= 253 && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i.test(value);
+// 对外链接与同源校验用的本站来源:设了 PUBLIC_ORIGIN 始终用它;没设时用合法的 Host,不合法回落本机地址
+export const requestOrigin = req => origin || (validHost(req.headers.host) ? `http://${req.headers.host}` : `http://localhost:${port}`);
 // 多入口(可选):EXTRA_ORIGINS 是逗号分隔的额外入口来源(如 https://cn.voice.example.com),与主站一样通过写接口的同源 / CSRF 校验;没列入的照旧拒绝
 export const extraOrigins = (process.env.EXTRA_ORIGINS || '').split(',').map(item => item.trim()).filter(Boolean).map(item => {
   if (!URL.canParse(item) || !['http:', 'https:'].includes(new URL(item).protocol)) throw new Error('EXTRA_ORIGINS 须是逗号分隔的完整来源(如 https://cn.voice.example.com)。');

@@ -122,7 +122,7 @@ HUB_DOMAIN=example.com
 The server administrator can give any community a prefix (3–24 lowercase letters, digits or hyphens, e.g. `alpha`) under **Server admin → All communities → Domain prefix**. After ticking **Let channel owners set a custom domain prefix** under **Server policy**, each community's channel owner can also change it in **Community settings → Overview**.
 
 - **Zero-config short path**: once a prefix is set, `https://ab.com/g/alpha` works right away (also on non-standard ports such as `:8443`). It opens that community's login / sign-up page, and invite links switch to this address automatically.
-- **Wildcard subdomains (optional)**: enter `ab.com` under **Server policy → Wildcard root domain** (or set `BASE_DOMAIN=ab.com` in `.env`; the panel wins). After the two steps below, every prefix gets `https://alpha.ab.com`. Session cookies are scoped to `.ab.com`, so members stay signed in across subdomains. EVE SSO callbacks keep using `PUBLIC_ORIGIN`, so there is no need to register every subdomain with CCP.
+- **Wildcard subdomains (optional)**: enter `ab.com` under **Server policy → Wildcard root domain** (or set `BASE_DOMAIN=ab.com` in `.env`; the panel wins). After the two steps below, every prefix gets `https://alpha.ab.com`. Session cookies are scoped to `.ab.com`, so members stay signed in across subdomains. EVE SSO callbacks keep using `PUBLIC_ORIGIN`, so there is no need to register every subdomain with CCP. **Dedicate this root domain to RallyVox**: any other sensitive service under the same root domain (admin panels, webmail, other sites) would also receive this session cookie, so use a separate root domain for them (standalone portal mode only issues single-host cookies and is not affected).
 - **Standalone portal mode**: when enabled for a community, opening its subdomain hides the community rail on the left (the server administrator still gets a shield button in the top bar). A standalone subdomain only issues a session cookie for itself (not for `.ab.com`), so separate servers under the same root domain (such as `us.ab.com`) never sign each other out; signing out there also clears any older `.ab.com` session.
 
 > **On a `:8443` server without an ICP filing in mainland China, or behind your own Nginx without a wildcard certificate, just use `/g/prefix`**: no certificate, live as soon as the prefix is set; leave the root domain empty under Server policy. Wildcard subdomains below are optional.
@@ -293,7 +293,7 @@ Choose one trigger method:
    | `DEPLOY_KEY` | Yes | Private key from step 1 |
    | `DEPLOY_USER` | No | SSH user (default `root`) |
    | `DEPLOY_PORT` | No | SSH port (default `22`) |
-   | `DEPLOY_HOST_KEY` | No | Output of `ssh-keyscan -p <port> <host>` for strict host-key checking |
+   | `DEPLOY_HOST_KEY` | Yes | The server's host key, i.e. the output of `ssh-keyscan -p <port> <host>` (verify the fingerprint on the server with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Host keys are always checked strictly; if `DEPLOY_HOST` and `DEPLOY_KEY` are set but this is empty, the deploy step fails instead of trusting a first-seen key |
    | `DEPLOY_CMD` | No | Remote command (default `/usr/local/bin/echo-guild-docker-deploy`) |
 
 **Option B: Systemd Pull Timer (Every 2 Minutes)** (no inbound SSH required)

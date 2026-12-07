@@ -11,3 +11,5 @@ deploy
 *.md
 sfu/target
 site
+*.rar
+*.zip

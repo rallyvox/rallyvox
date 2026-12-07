@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { t } from '../public/i18n.js';
 import { canPublishAlerts, canSeeRoom, hasPerm, isGlobal, isSecretGroup, manages, roles, roomDescendants, ruleGroups } from '../public/model.js';
-import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, origin, persist, persistGuild, presence, registerLimiter, reject, reply, sent, streams, tell, termParams, text, withLog } from './core.mjs';
+import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, persist, persistGuild, presence, registerLimiter, reject, reply, requestOrigin, sent, streams, tell, termParams, text, withLog } from './core.mjs';
 
 // ===== 作战通知 =====
 const alertLife = 2 * 3_600_000;
@@ -155,7 +155,7 @@ export const routes = {
     // 外推到群机器人仍只限 MA+(免得普通指挥误刷外部群)
     if (!canPublishAlerts(actor, g.settings.groups)) reject(403, 'err.alertPublish');
     if (input.external && !isGlobal(actor.role)) reject(403, 'err.alertExternal');
-    const alert = publishAlert(g, actor, input, hasPerm(actor, 'publishAlerts', g.settings.groups), origin || `http://${req.headers.host}`);
+    const alert = publishAlert(g, actor, input, hasPerm(actor, 'publishAlerts', g.settings.groups), requestOrigin(req));
     return reply(res, 200, { alert: alert.id });
   },
   '/api/alert-respond': ({ res, input, actor, g }) => {

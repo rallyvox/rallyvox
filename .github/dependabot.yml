@@ -1,0 +1,20 @@
+# 依赖更新监控:每月检查转发服务与桌面端的 Rust 依赖、工作流引用的 Actions;每类最多同时开 5 个 PR
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /sfu
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: cargo
+    directory: /desktop/src-tauri
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

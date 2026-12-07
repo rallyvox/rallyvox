@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
 import { activeSeconds, hasSeeRule, holdsReception, isGlobal, levelOf, maxGroups, roles, roomDescendants, ruleGroups, scopeFits } from '../public/model.js';
-import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, requestOrigin, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { alertActive, publishAlert } from './alerts.mjs';
 import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
@@ -356,7 +356,7 @@ function afterSync(g, results) {
 async function botRoute(req, res, path, searchParams, { token, g }) {
   const need = scope => token.scopes.includes(scope) || reject(403, 'err.botScope');
   const actor = { id: null, name: token.name, botId: token.id };
-  const base = origin || `http://${req.headers.host}`;
+  const base = requestOrigin(req);
   const tail = prefix => {
     try {
       return decodeURIComponent(path.slice(prefix.length));
@@ -756,7 +756,7 @@ export const early = {
     eveStates.set(state, { intent, guildId: g.id, memberId: member?.id, verifier, nonce: digest(nonce), device, expiresAt: now + 600_000 });
     // 与 state 配对的一次性 Cookie,防止登录 CSRF;CCP 跳回是顶级跨站导航,须用 Lax
     res.appendHeader('Set-Cookie', `echo_oauth=${nonce}; Path=/api/auth/eve; HttpOnly; SameSite=Lax; Max-Age=600${secure()}`);
-    const redirectUri = `${origin || `http://${req.headers.host}`}/api/auth/eve/callback`;
+    const redirectUri = `${requestOrigin(req)}/api/auth/eve/callback`;
     res.writeHead(302, { Location: eve.authorizeUrl({ clientId: cfg.clientId, redirectUri, state, challenge }), 'Cache-Control': 'no-store' }).end();
     return;
   },
@@ -817,7 +817,7 @@ export const early = {
   },
   'POST /api/auth/activate': async ({ req, res, device }) => {
     // 确认页提交:同源校验后消费令牌,签发会话(单端顶号)并回到首页
-    if (req.headers.origin !== (origin || `http://${req.headers.host}`) && !extraOrigins.includes(req.headers.origin)) reject(403, 'err.origin');
+    if (req.headers.origin !== requestOrigin(req) && !extraOrigins.includes(req.headers.origin)) reject(403, 'err.origin');
     let form = '';
     for await (const chunk of req) {
       form += chunk;

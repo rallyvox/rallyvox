@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { baseDomain, body, clearTalk, data, sent, deviceOf, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, voiceHooks, who } from './server/core.mjs';
+import { baseDomain, body, clearTalk, data, sent, deviceOf, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, validHost, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
@@ -73,11 +73,13 @@ const assets = {
 // CSRF:写接口只认主站 Origin 与 EXTRA_ORIGINS 列出的入口;配了泛子域名时另放行真实社区的子域名(协议、端口须与主站一致,随机子域一律拒绝)
 function isAllowedOrigin(req) {
   const reqOrigin = req.headers.origin;
-  if (reqOrigin === (origin || `http://${req.headers.host}`) || extraOrigins.includes(reqOrigin)) return true;
+  // 没设 PUBLIC_ORIGIN 时 Host 头不合法直接拒绝(不回落本机地址去比对)
+  if (!origin && !validHost(req.headers.host)) return false;
+  if (reqOrigin === requestOrigin(req) || extraOrigins.includes(reqOrigin)) return true;
   const hit = baseDomain() && hostGuild(req);
   if (!hit || typeof reqOrigin !== 'string' || !URL.canParse(reqOrigin)) return false;
   const from = new URL(reqOrigin);
-  const site = new URL(origin || `http://${req.headers.host}`);
+  const site = new URL(requestOrigin(req));
   return from.protocol === site.protocol && from.port === site.port && from.hostname === `${hit.slug}.${baseDomain()}`;
 }
 

@@ -36,11 +36,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 语法检查
+      # 语法检查 + 公开仓行为回归(node --test),全绿才构建镜像
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm run check
+      - run: npm test
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -78,7 +79,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   # 打 v* 标签且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/echo-guild-docker-deploy.sh,见 docs/DEPLOY.md)。
-  # 可选:没配 DEPLOY_HOST / DEPLOY_KEY 时直接跳过;服务器的 22 端口不对 GitHub 开放时改用服务器上的定时器自拉
+  # 可选:没配 DEPLOY_HOST / DEPLOY_KEY 时直接跳过,配了就必须同时配 DEPLOY_HOST_KEY(始终严格校验主机公钥);服务器的 22 端口不对 GitHub 开放时改用服务器上的定时器自拉
   deploy:
     needs: image
     if: startsWith(github.ref, 'refs/tags/v')
@@ -101,19 +102,18 @@ jobs:
             echo "未配置 DEPLOY_HOST / DEPLOY_KEY,跳过 SSH 部署"
             exit 0
           fi
+          if [ -z "$DEPLOY_HOST_KEY" ]; then
+            echo "::error::已配置 DEPLOY_HOST / DEPLOY_KEY,但缺少 DEPLOY_HOST_KEY:请把 ssh-keyscan -p <端口> <主机> 的输出填进仓库 Secrets 的 DEPLOY_HOST_KEY 后重试(为防中间人,不信任首次见到的主机密钥)"
+            exit 1
+          fi
           key="$RUNNER_TEMP/deploy_key"
           hosts="$RUNNER_TEMP/deploy_known_hosts"
           trap 'rm -f "$key" "$hosts"' EXIT
           # 私钥只落在权限 600 的临时文件里,步骤结束(含失败)即删
           (umask 077; printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$key")
-          if [ -n "$DEPLOY_HOST_KEY" ]; then
-            printf '%s\n' "$DEPLOY_HOST_KEY" > "$hosts"
-            strict=yes
-          else
-            strict=accept-new
-          fi
+          printf '%s\n' "$DEPLOY_HOST_KEY" > "$hosts"
           # 拉取私有镜像用的临时凭据经标准输入传给远端(第 1 行用户名,第 2 行令牌),不进命令行、不打日志
           printf '%s\n%s\n' "$GHCR_USER" "$GHCR_TOKEN" | ssh -T -i "$key" -p "${DEPLOY_PORT:-22}" \
             -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking="$strict" -o UserKnownHostsFile="$hosts" \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" \
             "${DEPLOY_USER:-root}@$DEPLOY_HOST" "${DEPLOY_CMD:-/usr/local/bin/echo-guild-docker-deploy}"

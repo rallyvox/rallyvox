@@ -461,6 +461,11 @@ fn bind_socket(addr: &str) -> UdpSocket {
     socket.into()
 }
 
+/// RFC 5389 STUN 头:至少 20 字节、首字节 0–3(RFC 7983 按首字节分流时归 STUN)、第 4–7 字节是魔数 0x2112A442
+fn is_stun(buf: &[u8]) -> bool {
+    buf.len() >= 20 && buf[0] < 4 && buf[4..8] == [0x21, 0x12, 0xA4, 0x42]
+}
+
 /// 工作线程主循环:处理邮箱消息、到期定时器、本线程端口上的 UDP 包
 fn run_worker(mut sfu: Sfu, inbox: Receiver<Msg>, pending: Arc<AtomicBool>) {
     let mut buf = vec![0u8; 2000];
@@ -500,13 +505,15 @@ fn run_worker(mut sfu: Sfu, inbox: Receiver<Msg>, pending: Arc<AtomicBool>) {
                 if n > 12 && buf[0] >> 6 == 2 && buf[1] & 0x7f == 111 {
                     sfu.rtp_raw += 1;
                 }
+                let known = sfu.addrs.get(&source).cloned();
+                // 陌生来源只可能是 ICE 连通性检查(STUN):其余直接丢弃,不转换、也不逐个询问连接
+                if known.is_none() && !is_stun(&buf[..n]) {
+                    continue;
+                }
                 let destination = sfu.host;
                 let Ok(contents) = buf[..n].try_into() else { continue };
                 let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
-                let id = match sfu.addrs.get(&source) {
-                    Some(id) => Some(id.clone()),
-                    None => sfu.peers.iter().find(|(_, p)| p.rtc.accepts(&input)).map(|(id, _)| id.clone()),
-                };
+                let id = known.or_else(|| sfu.peers.iter().find(|(_, p)| p.rtc.accepts(&input)).map(|(id, _)| id.clone()));
                 if std::env::var("SFU_DEBUG").is_ok() {
                     eprintln!("线程 {} 收到 {n} 字节 来自 {source},归属 {id:?}", sfu.index);
                 }
@@ -764,6 +771,38 @@ mod tests {
         assert_eq!(d.release("a"), Some(0));
         assert_eq!(d.load, [0, 0]);
         assert_eq!(d.release("a"), None);
+    }
+
+    #[test]
+    fn 陌生来源只认_stun_头() {
+        // 绑定请求:类型 0x0001、长度 0、魔数、12 字节事务号
+        let mut binding = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42];
+        binding.extend_from_slice(&[7; 12]);
+        assert!(is_stun(&binding));
+        // 带属性的成功响应(类型 0x0101)同样认
+        let mut response = binding.clone();
+        response[0] = 0x01;
+        response.extend_from_slice(&[0; 12]);
+        assert!(is_stun(&response));
+        // 短包
+        assert!(!is_stun(&binding[..19]));
+        assert!(!is_stun(&[]));
+        // RTP(首字节 0x80)与 DTLS 握手(首字节 0x16),哪怕第 4–7 字节凑巧是魔数
+        let mut rtp = binding.clone();
+        rtp[0] = 0x80;
+        rtp[1] = 111;
+        assert!(!is_stun(&rtp));
+        let mut dtls = vec![0x16, 0xFE, 0xFD, 0x00, 0x00, 0x00, 0x00, 0x00];
+        dtls.extend_from_slice(&[0; 20]);
+        assert!(!is_stun(&dtls));
+        dtls[4..8].copy_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+        assert!(!is_stun(&dtls));
+        // 随机垃圾与魔数不符
+        let garbage: Vec<u8> = (0..64u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8 | 0x40).collect();
+        assert!(!is_stun(&garbage));
+        let mut wrong = binding.clone();
+        wrong[7] = 0x43;
+        assert!(!is_stun(&wrong));
     }
 
     #[test]
