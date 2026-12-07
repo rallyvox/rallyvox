@@ -407,6 +407,8 @@ function renderRoster() {
 
 // 语音受阻的轻提示:每进一次语音频道最多自动弹一次(记着弹过的频道,离开语音后清空)
 let blockedNoticeRoom = null;
+// 上次报给 Android 原生的语音状态(见 renderVoice 末尾)
+let mobileVoice = '';
 // 语音相关:左下个人面板 + 频道舞台 + 底部按住说话栏
 function renderVoice() {
   const selectedRoom = rooms().find(room => room.id === selected) || rooms()[0];
@@ -526,6 +528,12 @@ function renderVoice() {
   $('#voice-card').toggleAttribute('hidden', !shout);
   setHtml($('#voice-card'), shout ? `<div class="talk-group"><button class="talk-button ${active('direct')}" type="button" data-talk="direct" ${off(commandOk)} title="${tr('app.voice.holdShout')}"><span class="label">${tr('app.voice.shout')}</span><kbd>${keyName(settings.keys.direct)}</kbd></button><button class="tool drop target${/^(branch|group):/.test(target) ? ' branch' : ''}" type="button" data-action="target" aria-haspopup="menu" title="${tr('app.voice.shoutTarget')}"><span class="truncate">${esc(targetName(target))}</span></button></div>
     ${broadcast ? `<button class="talk-button ${active('all')}" type="button" data-talk="all" ${off(commandOk)} title="${tr('app.voice.holdBroadcast')}"><span class="label">${tr('app.voice.broadcast')}</span><kbd>${keyName(settings.keys.all)}</kbd></button>` : ''}` : '');
+  // Android App 的原生桥接(普通浏览器与桌面端没有 window.RallyVoxMobile):进 / 换频道、开关麦、离开语音时把语音状态告诉原生(前台保活与通知栏),没变化不重复报
+  const mobileReport = voiceRoom ? [true, awayVoice ? awayVoice.guildName : state.guild.name, awayVoice ? awayVoice.roomName : roomName(self.room), !micReady] : [false, '', '', true];
+  if (JSON.stringify(mobileReport) !== mobileVoice) {
+    mobileVoice = JSON.stringify(mobileReport);
+    window.RallyVoxMobile?.onVoiceState(...mobileReport);
+  }
   renderMobile();
   fillMicTime();
 }
@@ -2828,6 +2836,16 @@ const onAction = async event => {
   }
 };
 for (const id of ['#voice-card', '#identity', '#voice-link', '#stage']) $(id).onclick = onAction;
+// Android App 通知栏按钮(原生经 evaluateJavascript 调用):toggle-mute 开关麦克风,leave 离开语音;与状态栏的麦克风、挂断按钮同一套处理
+if (window.RallyVoxMobile) window.__rallyvoxMobileAction = action => {
+  if (!state.member || !(away() ? state.voice.roomId : state.member.room)) return;
+  stopTalk();
+  if (action === 'leave') {
+    voice.releaseMic();
+    api('/api/room', { room: null }).catch(error => notify(error.message));
+  } else if (voice.mic?.readyState === 'live') voice.releaseMic();
+  else voice.enableMic(settings.noise, settings.audioIn).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
+};
 
 // ===== 状态栏音量滑块:拖动即生效;滚轮每格 5%,双击回到 100% =====
 // 数值、填充比例与悬停时上方的数值气泡都跟着设置走(在设置弹窗里拖,这里也同步)

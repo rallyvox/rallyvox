@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 与网页端 public/styles.css 的深色(深海曜石)变量一致 -->
+<resources>
+    <color name="bg">#0B0D11</color>
+    <color name="panel">#1A1F2A</color>
+    <color name="line">#12FFFFFF</color>
+    <color name="text">#E8EEF6</color>
+    <color name="muted">#8B93A1</color>
+    <color name="accent">#0EA5E9</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="danger">#E5484D</color>
+</resources>
