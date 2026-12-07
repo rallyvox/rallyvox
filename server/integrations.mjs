@@ -199,6 +199,8 @@ const roomAccess = room => ({ hidden: Boolean(room.hidden), minRole: room.minRol
   peekMinRole: room.peekMinRole || null, peekGroups: room.peekGroups || [] });
 
 // Bot 看到的黑名单条目:不含设备指纹
+// 身份组:旧的纯准入组仍是 { id, name },设了颜色 / 徽章 / 管理权重 / 能力的才带上对应字段
+const botGroup = ({ id, name, color, showBadge, priority, permissions }) => ({ id, name, ...(color && { color }), ...(showBadge && { showBadge: true }), ...(priority && { priority }), ...(permissions?.length && { permissions }) });
 const botBan =ban => ({ id: ban.id, name: ban.name, userId: ban.userId || null, externalIds: ban.externalIds || [], reason: ban.reason || '', by: ban.by || '', at: ban.at });
 
 // 拉黑社区内的成员:移出本社区、写黑名单(账号、昵称、设备与全部外部身份),对方收到被拉黑提示;返回黑名单条目
@@ -370,7 +372,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     return reply(res, 200, {
       guild: { name: guild.name, number: guild.number, reception: guild.reception, lang: guild.lang, timeZone: guild.timeZone },
       rooms: g.rooms.map(room => ({ id: room.id, num: room.num, name: room.name, parent: room.parent || null, mode: room.mode, ...roomAccess(room) })),
-      groups: (g.settings.groups || []).map(({ id, name }) => ({ id, name })),
+      groups: (g.settings.groups || []).map(botGroup),
       roles: botRoles.map(id => ({ id, name: t('zh-CN', roles[id].name), nameEn: t('en', roles[id].name) })),
       roleNames: g.settings.roleNames || {},
     });
@@ -585,6 +587,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       notify();
       return reply(res, 201, { ban: botBan(ban), created: true });
     }
+    // 改名只换 name,组的颜色 / 徽章 / 管理权重 / 能力原样保留(这些只在社区设置里改)。
     // 批量建 / 改名权限组(不开放删除,免得误删频道授权):groups 为 [{ id?, name }]——带 id 改名,不带 id 按名称建(已有同名的组视为已存在,幂等)。
     // 名称与上限与社区设置同一套规则(1–20 字、不分大小写不重名、最多 100 个);全部校验通过才写库,只记 1 条汇总日志,返回最新的组列表
     case '/api/v1/groups': {
@@ -619,7 +622,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
         persistGuild(g, withLog({ ...g, settings: { ...g.settings, groups: list } }, actor, 'log.botGroups', null, '', { created, renamed }, logMeta(g, [], touched)));
         notify();
       }
-      return reply(res, 200, { groups: list.map(({ id, name }) => ({ id, name })), created, renamed });
+      return reply(res, 200, { groups: list.map(botGroup), created, renamed });
     }
     // 本社区的自定义身份显示名(只改显示、不改权限):roleNames 为 { 身份: 名称 },只改传了的身份,空字符串恢复默认。
     // 1–20 字,不能含控制字符与 < > & " ' `;生效后各身份不能显示成同一个名字(仍用默认名的身份按中英文的全称与简称算)。

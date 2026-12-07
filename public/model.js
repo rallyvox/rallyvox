@@ -62,24 +62,26 @@ export function canChangeRole(actor, subject, subjectRoom, scopeRoom) {
   return roles[subject.role].scoped ? manages(actor, scopeRoom) : manages(actor, subjectRoom);
 }
 
-// 接待频道不可删除,删除二级频道需要管理它的上级子频道
-export function canDeleteRoom(actor, room, parentRoom, isDefault) {
+// 接待频道不可删除,删除二级频道需要管理它的上级子频道;持「管理频道」能力的可删(服务端另校验看得到)
+export function canDeleteRoom(actor, room, parentRoom, isDefault, groups = []) {
   if (!room || isDefault) return false;
+  if (hasPerm(actor, 'manageRooms', groups)) return true;
   return room.parent ? manages(actor, parentRoom) : isGlobal(actor.role) || (actor.role === 'ca' && actor.scope === room.id);
 }
 
-// 禁言、移出频道:身份须高于对方;CA/CA2 只能管自己频道里的人
-export function canModerate(actor, subject, subjectRoom) {
-  if (!actor || !subject || rank(actor.role) >= rank(subject.role)) return false;
-  return isGlobal(actor.role) || manages(actor, subjectRoom);
-}
+// 禁言(mute / unmute)、调频道与移出频道(move / kick-room):对方权力须低于自己(canOutrank);
+// 全局管理与管辖对方所在频道的 CA / CA2 照旧,另放行持对应能力的成员。不传 action 时任一能力即可(界面判断能否打开管理菜单用)
+const moderatePerms = { mute: 'muteMembers', unmute: 'muteMembers', move: 'moveMembers', 'kick-room': 'moveMembers' };
+export const canModerate = (actor, subject, subjectRoom, groups = [], action) => canOutrank(actor, subject, groups)
+  && (isGlobal(actor.role) || manages(actor, subjectRoom) || (action ? hasPerm(actor, moderatePerms[action], groups) : hasPerm(actor, 'muteMembers', groups) || hasPerm(actor, 'moveMembers', groups)));
 // 调频道的目的地(在 canModerate 之外另加的条件):自己管理的频道;或者对方本来就进得去的频道——
 // 子频道管理员可以把自己频道里的人请到大厅、分队频道这类公开频道,但不能塞进对方进不去、自己也不管的频道
 export const canMoveTo = (actor, subject, room, guild, rooms) => Boolean(actor && subject && room && (subject.temp ? room.id === subject.temp.roomId : manages(actor, room) || canEnter(subject, room, guild, rooms)));
-// 踢出公会仅限 MA 及以上
-export const canKickGuild = (actor, subject) => isGlobal(actor?.role) && rank(actor.role) < rank(subject?.role);
-// 定向喊话、全公会广播
+// 踢出社区、拉黑:MA 及以上或持「移出社区与拉黑」能力,且对方权力低于自己
+export const canKickGuild = (actor, subject, groups = []) => canOutrank(actor, subject, groups) && hasPerm(actor, 'kickMembers', groups);
+// 定向喊话、全公会广播(按身份;持「跨频道喊话」能力的成员用 canShoutMember)
 export const canShout = role => isGlobal(role);
+export const canShoutMember = (member, groups = []) => hasPerm(member, 'shout', groups);
 
 // ===== 横向频道权限组(与马甲阶梯正交):g.settings.groups 定义组,成员关系 groups 记所属组,频道 allowedGroups 限定准入 =====
 export const maxGroups = 100;
@@ -99,13 +101,41 @@ export const ruleGroups = room => [...(room.allowedGroups || []), ...(room.seeGr
 export const isSecretGroup = (groupId, rooms) => rooms.some(room => room.hidden && ruleGroups(room).includes(groupId));
 // 增删改权限组定义:OW / VP(站长另由服务端放行)
 export const canManageGroups = member => Boolean(member) && rank(member.role) >= 0 && rank(member.role) <= rank('vp');
-// 给成员分配 / 撤销某个组:OW 任意;VP 普通组与自己已持有的密室组;MA 只能动普通组(站长另由服务端放行)
-export function canAssignGroup(actor, groupId, rooms) {
+// 给成员分配 / 撤销某个组:OW 任意;VP 普通组与自己已持有的密室组;MA 只能动普通组(站长另由服务端放行);
+// 持「分配身份组」能力的其他成员只能动非私密、权重严格低于自己最高组、且所含能力自己全都有的组(防自提权)
+export function canAssignGroup(actor, groupId, rooms, groups = []) {
   if (actor?.role === 'owner') return true;
   const secret = isSecretGroup(groupId, rooms);
   if (actor?.role === 'vp') return !secret || Boolean(actor.groups?.includes(groupId));
-  return actor?.role === 'ma' && !secret;
+  if (actor?.role === 'ma') return !secret;
+  const group = groups.find(item => item.id === groupId);
+  return Boolean(group) && !secret && hasPerm(actor, 'assignGroups', groups) && (group.priority || 0) < maxGroupPriority(actor, groups)
+    && (group.permissions || []).every(perm => hasPerm(actor, perm, groups));
 }
+
+// ===== 自定义身份组:组可另设颜色 color、成员列表徽章 showBadge、管理权重 priority(0–99)与原子能力 permissions(缺省即旧的纯准入组)=====
+export const groupPermissions = ['prioritySpeak', 'shout', 'moveMembers', 'muteMembers', 'publishAlerts', 'manageInvites', 'kickMembers', 'manageRooms', 'viewAudit', 'assignGroups'];
+// 成员所属组的定义(按社区定义顺序);临时访客与游客的组不生效任何能力
+export const memberGroups = (member, groups = []) => (!member || member.temp || member.role === 'guest' ? [] : groups.filter(group => member.groups?.includes(group.id)));
+// 是否有某项能力:OW / VP / MA 全有;CA / CA2 / 会员 / 嘉宾看所属组;游客与临时访客一律没有
+export const hasPerm = (member, perm, groups = []) => Boolean(member && !member.temp && (isGlobal(member.role) || memberGroups(member, groups).some(group => group.permissions?.includes(perm))));
+export const maxGroupPriority = (member, groups = []) => Math.max(0, ...memberGroups(member, groups).map(group => group.priority || 0));
+// 权力比较(防越权核心):基础身份高者胜、低者永远不能反过来管;同一基础身份时 OW / VP / MA 互不能管,其余比所属组的最高权重(严格大于)
+export function canOutrank(actor, subject, groups = []) {
+  if (!actor || !subject || actor.id === subject.id) return false;
+  if (rank(actor.role) !== rank(subject.role)) return rank(actor.role) < rank(subject.role);
+  return !isGlobal(actor.role) && maxGroupPriority(actor, groups) > maxGroupPriority(subject, groups);
+}
+// 作战通知:MA 及以上、CA / CA2(管辖频道)或持「发布作战通知」能力
+export const canPublishAlerts = (member, groups = []) => Boolean(member && !member.temp && (['ca', 'ca2'].includes(member.role) || hasPerm(member, 'publishAlerts', groups)));
+export const canManageInvites = (member, groups = []) => hasPerm(member, 'manageInvites', groups);
+export const canBanMembers = (member, groups = []) => hasPerm(member, 'kickMembers', groups);
+export const canViewAudit = (member, groups = []) => hasPerm(member, 'viewAudit', groups);
+export const canManageRoom = (member, room, groups = []) => Boolean(room) && (manages(member, room) || hasPerm(member, 'manageRooms', groups));
+export const canManageQueue = (member, room, groups = []) => Boolean(room) && (manages(member, room) || hasPerm(member, 'muteMembers', groups));
+export const canAssignAnyGroup = (member, groups = []) => hasPerm(member, 'assignGroups', groups);
+// 成员列表徽章:所属组里开了徽章、权重最高的 1 个(同权重取定义靠前的)
+export const badgeGroupOf = (member, groups = []) => memberGroups(member, groups).filter(group => group.showBadge).reduce((best, group) => (!best || (group.priority || 0) > (best.priority || 0) ? group : best), null);
 
 // 临时访客(成员关系带 temp):硬隔离在链接绑定的单一频道,不含上级与其他二级频道
 export const isTemp = member => Boolean(member?.temp);
@@ -180,23 +210,25 @@ export function canHear(speaker, listener, rooms) {
   return speaker.talking === 'all' || speaker.talking === listener.room;
 }
 
-// 喊话权限:全员广播与单频道喊话限 MA 及以上;分层喊话的目标须是顶级频道,另允许管辖它的 CA(联队指挥向下属全部分队喊话)
-export function canShoutTo(member, target, rooms) {
+// 喊话权限:全员广播与单频道喊话限 MA 及以上或持「跨频道喊话」能力;分层喊话的目标须是顶级频道,另允许管辖它的 CA(联队指挥向下属全部分队喊话)。
+// 目标频道须看得到由服务端另行校验
+export function canShoutTo(member, target, rooms, groups = []) {
   if (!member || typeof target !== 'string') return false;
-  if (!target.startsWith('branch:')) return isGlobal(member.role);
+  const shout = hasPerm(member, 'shout', groups);
+  if (!target.startsWith('branch:')) return shout;
   const room = rooms.find(item => item.id === target.slice(7));
-  return Boolean(room && !room.parent && (isGlobal(member.role) || (member.role === 'ca' && member.scope === room.id)));
+  return Boolean(room && !room.parent && (shout || (member.role === 'ca' && member.scope === room.id)));
 }
 
-// 频道级单向监听(目标频道的人听得到来源频道的本频道讲话,反过来听不到):须同时管理两个频道
-export const canSetListenFrom = (actor, targetRoom, sourceRoom) => Boolean(actor && targetRoom && sourceRoom && targetRoom.id !== sourceRoom.id && manages(actor, targetRoom) && manages(actor, sourceRoom));
+// 频道级单向监听(目标频道的人听得到来源频道的本频道讲话,反过来听不到):须同时管理两个频道(或持「管理频道」能力)
+export const canSetListenFrom = (actor, targetRoom, sourceRoom, groups = []) => Boolean(actor && targetRoom && sourceRoom && targetRoom.id !== sourceRoom.id && canManageRoom(actor, targetRoom, groups) && canManageRoom(actor, sourceRoom, groups));
 // 个人旁听(人在别的语音频道,另外多听一个):须本人进得去,且是该频道的管理者
 export const canPersonalListen = (member, targetRoom, guild, rooms) => Boolean(member && targetRoom && member.room && member.room !== targetRoom.id && canEnter(member, targetRoom, guild, rooms) && manages(member, targetRoom));
 
-// 优先发言(开口时压低收听者那边其他人的音量):只有所在频道的管理者能开
-export const canPriority = (member, room) => Boolean(member && room && manages(member, room));
-// 喊话 / 分层喊话 / 全员广播自带优先;在本频道讲话须本人开着优先发言且仍管理该频道
-export const isPrioritySpeaker = (speaker, room) => Boolean(speaker?.talking && (speaker.talking !== 'current' || (speaker.priority && manages(speaker, room))));
+// 优先发言(开口时压低收听者那边其他人的音量):所在频道的管理者或持「优先发言」能力的成员能开
+export const canPriority = (member, room, groups = []) => Boolean(member && room && (manages(member, room) || hasPerm(member, 'prioritySpeak', groups)));
+// 喊话 / 分层喊话 / 全员广播自带优先;在本频道讲话须本人开着优先发言且仍有权开
+export const isPrioritySpeaker = (speaker, room, groups = []) => Boolean(speaker?.talking && (speaker.talking !== 'current' || (speaker.priority && canPriority(speaker, room, groups))));
 
 // 私聊权限三档 → 显示名词条(社区设置下拉与管理日志共用)
 export const dmPolicies = { all: 'ui.dmPolicyAll', noGuest: 'ui.dmPolicyNoGuest', staffOnly: 'ui.dmPolicyStaffOnly' };
@@ -244,12 +276,12 @@ export const activeSeconds = 3 * 3600;
 
 export const canUseNameColor = (member, key) => levelOf(member.voiceSeconds) >= nameColors[key]?.level;
 
-// 撤回 / 删除消息:本人可撤回;公屏消息由频道管理者删除身份低于自己或已退团成员的消息;私聊不可由第三方删除
-export function canDeleteMessage(actor, message, room, author) {
+// 撤回 / 删除消息:本人可撤回;公屏消息由频道管理者(或持「禁言与删消息」能力的成员)删除权力低于自己或已退团成员的消息;私聊不可由第三方删除
+export function canDeleteMessage(actor, message, room, author, groups = []) {
   if (!actor) return false;
   if (message.author === actor.id) return true;
-  if (!room || !manages(actor, room)) return false;
-  return !author || rank(actor.role) < rank(author.role);
+  if (!room || !(manages(actor, room) || hasPerm(actor, 'muteMembers', groups))) return false;
+  return !author || canOutrank(actor, author, groups);
 }
 
 // ===== 同主域多频道切换:跨子域名共享的书签 Cookie rv_guilds =====

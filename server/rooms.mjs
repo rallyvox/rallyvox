@@ -4,8 +4,8 @@ import { createReadStream, statSync, unlink } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
-import { canAssignGroup, canManageGroups, canSeeRoom, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
-import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShout, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
+import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
+import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
@@ -50,8 +50,43 @@ function roomGroups(g, actor, user, value, before = []) {
   const ids = [...new Set(value)];
   if (ids.some(id => !(g.settings.groups || []).some(group => group.id === id))) reject(400, 'err.params');
   const changed = [...ids.filter(id => !before.includes(id)), ...before.filter(id => !ids.includes(id))];
-  if (!user.superAdmin && changed.some(id => !canAssignGroup(actor, id, g.rooms))) reject(403, 'err.groupDenied');
+  if (!user.superAdmin && changed.some(id => !canAssignGroup(actor, id, g.rooms, g.settings.groups))) reject(403, 'err.groupDenied');
   return ids;
+}
+// 身份组的可选扩展字段(颜色 / 徽章 / 管理权重 / 能力):只处理请求里带了的;默认值不落库(旧组 { id, name } 与全默认等价)
+function groupExtras(input, group) {
+  const next = { ...group };
+  if (input.color !== undefined) {
+    if (typeof input.color !== 'string' || (input.color && !/^#[0-9a-f]{6}$/i.test(input.color))) reject(400, 'err.params');
+    next.color = input.color.toLowerCase();
+  }
+  if (input.showBadge !== undefined) {
+    if (typeof input.showBadge !== 'boolean') reject(400, 'err.params');
+    next.showBadge = input.showBadge;
+  }
+  if (input.priority !== undefined) {
+    if (!Number.isInteger(input.priority) || input.priority < 0 || input.priority > 99) reject(400, 'err.params');
+    next.priority = input.priority;
+  }
+  if (input.permissions !== undefined) {
+    if (!Array.isArray(input.permissions) || input.permissions.some(perm => !groupPermissions.includes(perm))) reject(400, 'err.params');
+    next.permissions = groupPermissions.filter(perm => input.permissions.includes(perm));
+  }
+  const { color, showBadge, priority, permissions, ...rest } = next;
+  return { ...rest, ...(color && { color }), ...(showBadge && { showBadge }), ...(priority && { priority }), ...(permissions?.length && { permissions }) };
+}
+// 管理日志明细:逐项列出改了的字段
+const groupChanges = (before, after) => [
+  before.name !== undefined && before.name !== after.name && { code: 'log.groupNameTo', params: { value: after.name } },
+  (before.color || '') !== (after.color || '') && { code: 'log.groupColor', params: { value: after.color || { code: 'log.groupColorNone' } } },
+  Boolean(before.showBadge) !== Boolean(after.showBadge) && { code: after.showBadge ? 'log.settingOn' : 'log.settingOff', params: { value: { code: 'ui.groupBadge' } } },
+  (before.priority || 0) !== (after.priority || 0) && { code: 'log.groupPriority', params: { value: after.priority || 0 } },
+  (before.permissions || []).join() !== (after.permissions || []).join() && { code: 'log.groupPerms', params: { value: after.permissions?.length || 0 } },
+].filter(Boolean);
+// 组失去「优先发言」或「跨频道喊话」能力(改配置或删组):持该组且正在说话的成员当场停麦,优先发言由 enforceTalking 按新规则收回
+function dropGroupTalk(g, group, after) {
+  if (!['prioritySpeak', 'shout'].some(perm => group.permissions?.includes(perm) && !after?.permissions?.includes(perm))) return;
+  for (const [id, spot] of presence) if (spot.guildId === g.id && spot.talking && g.members.find(item => item.id === id)?.groups?.includes(group.id)) clearTalk(spot);
 }
 export const groupNames = (g, ids) =>ids.map(id => g.settings.groups.find(group => group.id === id).name).join('、');
 
@@ -100,7 +135,7 @@ export const routes = {
       // 分层喊话(branch:<顶级频道>):CA 向自己管辖的频道喊话时,在该频道被禁言也不行
       const branch = typeof input.target === 'string' && input.target.startsWith('branch:') && g.rooms.find(item => item.id === input.target.slice(7));
       if (isMutedIn(actor, input.target === 'current' ? room : branch && !isGlobal(actor.role) ? branch : null)) reject(403, 'err.muted');
-      if (input.target !== 'current' && !canShoutTo(actor, input.target, g.rooms)) reject(403, 'err.shout');
+      if (input.target !== 'current' && !canShoutTo(actor, input.target, g.rooms, g.settings.groups)) reject(403, 'err.shout');
       if (input.target === 'current' && !canSpeakIn(actor, roomView(room))) reject(403, room.mode === 'chair' ? 'err.chairTalk' : 'err.queueTalk');
       if (!['all', 'current'].includes(input.target) && !branch && !g.rooms.some(room => room.id === input.target)) reject(404, 'err.targetRoom');
       // 不能向看不到的隐藏频道喊话
@@ -117,11 +152,11 @@ export const routes = {
     current.lastActiveAt = Date.now();
     if (hold) Object.assign(current, { slotHoldUntil: Date.now() + slotHoldMs, slotHoldRoom: current.room });
   },
-  // 优先发言开关:只有所在频道的管理者能开;换频道、离开语音、失去管理权时自动关(见 core 的 enforceTalking)
+  // 优先发言开关:所在频道的管理者或持「优先发言」能力的成员能开;换频道、离开语音、失去权限时自动关(见 core 的 enforceTalking)
   '/api/priority': ({ input, actor, current, g }) => {
     if (!current) reject(409, 'err.joinVoice');
     const enabled = input.enabled === true;
-    if (enabled && !canPriority(actor, g.rooms.find(item => item.id === current.room))) reject(403, 'err.priorityDenied');
+    if (enabled && !canPriority(actor, g.rooms.find(item => item.id === current.room), g.settings.groups)) reject(403, 'err.priorityDenied');
     current.priority = enabled;
     if (enabled) current.lastActiveAt = Date.now();
   },
@@ -166,19 +201,21 @@ export const routes = {
     if (active) active.talking = null;
     evictUnwelcome(g, [subject.id]);
   },
-  // 横向频道权限组的定义:仅 OW / VP 或站长可增改删;VP 动不了自己不持有的密室组(按不存在处理);仍被频道引用的组不能删
+  // 自定义身份组的定义:仅 OW / VP 或站长可增改删;VP 动不了自己不持有的密室组(按不存在处理);仍被频道引用的组不能删。
+  // 新建 { name, color?, showBadge?, priority?, permissions? };edit: <组 id> 改请求里带了的字段;rename: <组 id> 只改名(兼容旧调用,其余字段保留)
   '/api/guild-groups': ({ input, actor, user, g }) => {
     if (!canManageGroups(actor) && !user.superAdmin) reject(403, 'err.groupPermission');
     const list = g.settings.groups || [];
+    const editing = input.edit ?? input.rename;
     const named = name => {
       const value = text(name, 20);
       if (!value) reject(400, 'err.groupName');
-      if (list.some(group => group.id !== input.rename && group.name.toLowerCase() === value.toLowerCase())) reject(409, 'err.groupDuplicate');
+      if (list.some(group => group.id !== editing && group.name.toLowerCase() === value.toLowerCase())) reject(409, 'err.groupDuplicate');
       return value;
     };
     const target = id => {
       const group = list.find(item => item.id === id);
-      if (!group || (!user.superAdmin && !canAssignGroup(actor, id, g.rooms))) reject(404, 'err.groupMissing');
+      if (!group || (!user.superAdmin && !canAssignGroup(actor, id, g.rooms, list))) reject(404, 'err.groupMissing');
       return group;
     };
     const save = (groups, code, name, rest = {}, groupIds = []) => persistGuild(g, withLog({ ...g, ...rest, settings: { ...g.settings, groups } }, actor, code, { name }, '', {}, logMeta(g, [], groupIds)));
@@ -187,7 +224,17 @@ export const routes = {
       if (g.rooms.some(room => ruleGroups(room).includes(group.id))) reject(409, 'err.groupInUse');
       // 成员身上的这个组一并清掉
       const members = g.members.map(item => (item.groups?.includes(group.id) ? { ...item, groups: item.groups.filter(id => id !== group.id) } : item));
+      dropGroupTalk(g, group, null);
       return save(list.filter(item => item !== group), 'log.groupDelete', group.name, { members }, [group.id]);
+    }
+    if (input.edit !== undefined) {
+      const group = target(input.edit);
+      const next = groupExtras(input, { ...group, ...(input.name !== undefined && { name: named(input.name) }) });
+      const changes = groupChanges(group, next);
+      if (!changes.length) return;
+      persistGuild(g, withLog({ ...g, settings: { ...g.settings, groups: list.map(item => (item === group ? next : item)) } }, actor, 'log.groupUpdate', { name: next.name }, changes, {}, logMeta(g, [], [group.id])));
+      dropGroupTalk(g, group, next);
+      return;
     }
     if (input.rename !== undefined) {
       const group = target(input.rename);
@@ -197,19 +244,24 @@ export const routes = {
     const name = named(input.name);
     if (list.length >= maxGroups) reject(409, 'err.groupLimit', { max: maxGroups });
     const id = randomUUID();
-    save([...list, { id, name }], 'log.groupCreate', name, {}, [id]);
+    const group = groupExtras(input, { id, name });
+    const changes = groupChanges({}, group);
+    persistGuild(g, withLog({ ...g, settings: { ...g.settings, groups: [...list, group] } }, actor, 'log.groupCreate', { name }, changes.length ? changes : '', {}, logMeta(g, [], [id])));
   },
-  // 给成员设权限组(整组替换):OW / 站长任意;VP 普通组与自己持有的密室组;MA 只能动普通组(见 model.js 的 canAssignGroup)。
+  // 给成员设身份组(整组替换):OW / 站长任意;VP 普通组与自己持有的密室组;MA 只能动普通组;持「分配身份组」能力的其他成员
+  // 只能给权力低于自己的人动非私密、权重更低且能力是自己子集的组(见 model.js 的 canAssignGroup / canOutrank)。
   // 操作者动不了的组原样保留(界面上看不到的密室组不会被顺手清掉);想加上动不了的组返 403。撤销后已无权留下的当场移回接待频道
   '/api/member-groups': ({ input, actor, user, g }) => {
-    if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.groupDenied');
+    const list = g.settings.groups || [];
+    const staff = isGlobal(actor.role) || user.superAdmin;
+    if (!staff && !canAssignAnyGroup(actor, list)) reject(403, 'err.groupDenied');
     const subject = g.members.find(item => item.id === input.member);
     if (!subject) reject(404, 'err.memberMissing');
-    if (subject.temp) reject(403, 'err.groupDenied');
+    if (subject.temp || (!staff && !canOutrank(actor, subject, list))) reject(403, 'err.groupDenied');
     if (!Array.isArray(input.groups) || input.groups.length > maxGroups) reject(400, 'err.params');
     const wanted = [...new Set(input.groups)];
     if (wanted.some(id => !(g.settings.groups || []).some(group => group.id === id))) reject(400, 'err.params');
-    const free = id => user.superAdmin || canAssignGroup(actor, id, g.rooms);
+    const free = id => user.superAdmin || canAssignGroup(actor, id, g.rooms, list);
     const before = subject.groups || [];
     if (wanted.some(id => !before.includes(id) && !free(id))) reject(403, 'err.groupDenied');
     const groups = [...before.filter(id => !free(id)), ...wanted.filter(free)];
@@ -227,7 +279,7 @@ export const routes = {
       const room = g.rooms.find(item => item.id === input.delete);
       const parentRoom = g.rooms.find(item => item.id === room?.parent);
       const reception = receptionRoom(g);
-      if (!canDeleteRoom(actor, room, parentRoom, room?.id === reception.id || room?.id === reception.parent)) reject(403, 'err.deleteRoom');
+      if (!canDeleteRoom(actor, room, parentRoom, room?.id === reception.id || room?.id === reception.parent, g.settings.groups)) reject(403, 'err.deleteRoom');
       const deletedRooms = g.rooms.filter(item => item.id === room.id || item.parent === room.id);
       // 隐藏密室(含删上级时连带的隐藏二级频道)只有看得到它的人能删
       if (deletedRooms.some(item => !canSeeRoom(actor, item, guildView(g), g.rooms))) reject(403, 'err.deleteRoom');
@@ -267,7 +319,8 @@ export const routes = {
     }
     const parent = input.parent ? g.rooms.find(item => item.id === input.parent && !item.parent) : null;
     if (input.parent && !parent) reject(400, 'err.parentRoom');
-    if (parent ? !manages(actor, parent) || !canSeeRoom(actor, parent, guildView(g), g.rooms) : !canShout(actor.role)) reject(403, 'err.createRoom');
+    // 顶级频道:MA 及以上或持「管理频道」能力;二级频道:管理上级频道(或持该能力)且看得到它
+    if (parent ? !canManageRoom(actor, parent, g.settings.groups) || !canSeeRoom(actor, parent, guildView(g), g.rooms) : !hasPerm(actor, 'manageRooms', g.settings.groups)) reject(403, 'err.createRoom');
     const name = text(input.name, 24);
     const description = text(input.description, 80);
     if (!name) reject(400, 'err.enterRoomName');
@@ -412,7 +465,7 @@ export const routes = {
     const room = g.rooms.find(item => item.id === input.room);
     const guild = guildView(g);
     // 看不到的隐藏密室不能改(防 MA 偷改 VP / OW 的密室)
-    if (!room || !manages(actor, room) || !canSeeRoom(actor, room, guild, g.rooms)) reject(403, 'err.manageRoom');
+    if (!room || !canManageRoom(actor, room, g.settings.groups) || !canSeeRoom(actor, room, guild, g.rooms)) reject(403, 'err.manageRoom');
     const next = { ...room };
     if (input.mode !== undefined) {
       if (!Object.hasOwn(modes, input.mode)) reject(400, 'err.roomMode');
@@ -457,7 +510,7 @@ export const routes = {
       if (!sources || sources.length > 3) reject(400, 'err.listenLimit');
       if (sources.length && !sfuBin) reject(409, 'err.listenNeedSfu');
       const sourceRooms = sources.map(id => g.rooms.find(item => item.id === id));
-      if (sourceRooms.some(source => !canSetListenFrom(actor, room, source) || !canSeeRoom(actor, source, guild, g.rooms))) reject(403, 'err.listenDenied');
+      if (sourceRooms.some(source => !canSetListenFrom(actor, room, source, g.settings.groups) || !canSeeRoom(actor, source, guild, g.rooms))) reject(403, 'err.listenDenied');
       next.listenFrom = sources.length ? sources : undefined;
       if (sources.join() !== (room.listenFrom || []).join()) changes.push(sources.length ? { code: 'log.listenFrom', params: { value: sourceRooms.map(source => source.name).join('、') } } : { code: 'log.listenClear' });
     }
@@ -488,7 +541,7 @@ export const routes = {
     if (!room || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(404, 'err.roomMissing');
     if (room.mode !== 'queue') reject(409, 'err.notQueue');
     const queue = queueOf(room.id);
-    const admin = manages(actor, room);
+    const admin = canManageQueue(actor, room, g.settings.groups);
     const inRoom = id => presence.get(id)?.room === room.id;
     const wasHead = queue.list[0];
     const { action } = input;
@@ -540,11 +593,12 @@ export const routes = {
     // 只算对方在本社区里的语音位置
     const active = subject && presence.get(subject.id)?.guildId === g.id ? presence.get(subject.id) : undefined;
     const subjectRoom = active && g.rooms.find(item => item.id === active.room);
-    const allowed = input.action === 'kick-guild' ? canKickGuild(actor, subject) : canModerate(actor, subject, subjectRoom);
+    const allowed = input.action === 'kick-guild' ? canKickGuild(actor, subject, g.settings.groups) : canModerate(actor, subject, subjectRoom, g.settings.groups, input.action);
     if (!subject || !allowed) reject(403, 'err.moderate');
     if (input.action === 'mute' || input.action === 'unmute') {
       const muted = input.action === 'mute';
-      const global = isGlobal(actor.role);
+      // 管辖对方所在频道的 CA / CA2 按频道禁言;其余(MA 及以上、凭「禁言」能力的成员)一律全社区禁言
+      const global = !roles[actor.role].scoped || !manages(actor, subjectRoom);
       const channel = global ? '' : g.rooms.find(item => item.id === actor.scope).name;
       const next = global ? { ...subject, muted, ...(muted ? {} : { mutedIn: [] }) } : {
         ...subject,
@@ -604,7 +658,7 @@ export const routes = {
     const peer = g.members.find(item => item.id === input.to);
     const other = peer && presence.get(peer.id);
     // 直连信令只在同一社区的语音之间转发
-    if (!current || !other || actor.id === peer.id || other.guildId !== current.guildId || (current.room !== other.room && !canShout(actor.role) && !canShout(peer.role))) reject(403, 'err.signalTarget');
+    if (!current || !other || actor.id === peer.id || other.guildId !== current.guildId || (current.room !== other.room && !canShoutMember(actor, g.settings.groups) && !canShoutMember(peer, g.settings.groups))) reject(403, 'err.signalTarget');
     const signal = input.signal;
     if (!signal || (!signal.candidate && !['offer', 'answer'].includes(signal.description?.type))) reject(400, 'err.signal');
     // 最多 11 个对端同时协商，为每路 offer/answer 和 ICE 候选留出突发余量。

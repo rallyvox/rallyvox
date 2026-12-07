@@ -1,4 +1,4 @@
-import { canHear, canShout, canSpeakIn, guestCanTalk, isPrioritySpeaker } from './model.js';
+import { canHear, canShoutMember, canSpeakIn, guestCanTalk, isPrioritySpeaker } from './model.js';
 import { currentLanguage, t } from './i18n.js';
 
 // 槽位粘滞时长:自由说话因安静停麦后,这段时间内保留收发通路(与服务端 SLOT_HOLD_MS 的默认值一致)
@@ -178,7 +178,7 @@ export class Voice {
   updateDuck(self) {
     const rooms = this.state?.rooms;
     const speakers = !this.ducking ? [] : this.away ? this.state.voice.prioritySpeakers || []
-      : self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room))).map(other => other.id) : [];
+      : self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room), this.state.groups)).map(other => other.id) : [];
     if (speakers.length) {
       clearTimeout(this.duckTimer);
       this.duckTimer = null;
@@ -334,7 +334,7 @@ export class Voice {
     if (self?.room) {
       for (const other of state.members) {
         if (other.id === self.id || !other.room) continue;
-        if (self.room !== other.room && !canShout(self.role) && !canShout(other.role)) continue;
+        if (self.room !== other.room && !canShoutMember(self, state.groups) && !canShoutMember(other, state.groups)) continue;
         wanted.add(other.id);
         if (!this.peers.has(other.id)) this.createPeer(other.id);
       }

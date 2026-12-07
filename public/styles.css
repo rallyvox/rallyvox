@@ -267,6 +267,13 @@ a.button.block { display: flex; }
 .badge { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 100%; padding: 0 6px; height: 18px; border-radius: 4px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
   color: color-mix(in srgb, var(--badge) var(--ink-mix), var(--ink-base));
   background: color-mix(in srgb, var(--badge) 18%, transparent); }
+/* 身份组徽章:成员列表里限宽截断(完整组名在悬停提示),没设颜色的组用中性色 */
+.group-badge { --badge: var(--muted); max-width: 72px; }
+.pc-groups { display: flex; flex-wrap: wrap; gap: 4px; }
+.pc-groups .group-badge { max-width: 100%; }
+.group-dot { flex: none; width: 8px; height: 8px; border-radius: 99px; background: var(--badge); }
+.ban-row strong.group-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.group-perms { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .diamond { width: 5px; height: 5px; border-radius: 1px; background: var(--badge); transform: rotate(45deg); }
 .badge svg, .role-icon svg { width: 11px; height: 11px; color: var(--badge); }
 /* 频道树与成员列表共用的身份小图标 */
@@ -620,7 +627,7 @@ audio { display: none; }
 .checks { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: var(--fs-sm); }
 .checks legend { margin-bottom: 6px; font-weight: 600; }
 .checks label { display: flex !important; align-items: center; gap: 8px; font-weight: 500 !important; }
-.checks input, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
+.checks input, #group-edit-form input[type=checkbox], .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */
 .auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
@@ -635,7 +642,7 @@ audio { display: none; }
 .auth-tabs button[aria-selected='true'] { color: var(--green-strong); border-bottom-color: var(--green); }
 .auth-form { display: grid; gap: 12px; padding: 18px 22px 22px; }
 .auth-form label { display: grid; gap: 5px; font-size: var(--fs-sm); font-weight: 600; }
-.auth-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.auth-form label.inline, #group-edit-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 /* 外部系统接管:没权限改的那一项整行变灰(只有复选框灰、文字不灰会被当成能点) */
 #external-policy-form label.inline:has(input:disabled) { opacity: .45; cursor: not-allowed; }
 .auth-form input:not([type=checkbox]) { width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -789,7 +796,7 @@ audio { display: none; }
 .guild-head strong { display: block; margin-bottom: 4px; font-size: var(--fs-lg); }
 .guild-intro { padding: 10px 12px; border-radius: 8px; background: var(--panel-2); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text) !important; font-size: var(--fs-sm) !important; }
 .guild-edit.readonly { grid-template-columns: minmax(0, 1fr); }
-.guild-edit.readonly .edit-fields { display: none; }
+.guild-edit.readonly .edit-fields, .guild-edit.limited .edit-fields { display: none; }
 .guild-edit label.button { justify-self: start; max-width: 100%; display: inline-flex; align-items: center; cursor: pointer; }
 .guild-edit > button, .term-row small { grid-column: 1 / -1; }
 .term-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 8px; }

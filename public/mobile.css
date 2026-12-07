@@ -296,6 +296,10 @@ body:has(#context-menu:not([hidden])) #sheet-backdrop, body:has(#profile-card:no
 dialog:modal { width: 100% !important; max-width: 100% !important; max-height: calc(100dvh - 24px - var(--safe-t)); margin: auto 0 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; }
 dialog:modal:has(.modal-title) > .modal { padding-bottom: calc(20px + var(--safe-b)); }
 dialog[open] { animation: sheet-up .2s ease-out; }
+/* 身份组弹窗:手机上也是四周留边的浮层(不贴底、不贴边),内容滚动到底仍留出底部内边距 */
+#group-dialog:modal { width: calc(100% - 24px) !important; max-height: calc(100dvh - 24px - var(--safe-t) - var(--safe-b)); margin: auto; border-radius: 14px; }
+#group-dialog[open] { animation: pop-in .14s ease-out; }
+#group-dialog .modal { padding-bottom: 20px; }
 .modal input, .modal select, .modal textarea, .auth-form input:not([type=checkbox]) { min-height: var(--touch); font-size: var(--fs-lg); font-weight: 500; }
 .modal input[type=checkbox], .modal input[type=radio] { width: 20px; height: 20px; min-height: 0; }
 /* 主色 / 昵称颜色的色块:里面的输入框是铺满色块的透明点按区,不吃上面两条的尺寸 */

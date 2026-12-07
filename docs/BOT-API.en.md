@@ -80,7 +80,9 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 
 `rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by MA or above and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
 
-`groups` lists every access group of the community (created under Community settings → Access & invites → Access groups, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join; `seeMinRole` / `seeGroups` and `peekMinRole` / `peekGroups` are the channel's visibility and occupancy rules (see 3.16). `roleNames` holds this community's custom role display names (see 3.15), `{}` when none are set.
+`groups` lists every access group of the community (created under Community settings → Access & invites → Groups & permissions, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join; `seeMinRole` / `seeGroups` and `peekMinRole` / `peekGroups` are the channel's visibility and occupancy rules (see 3.16). `roleNames` holds this community's custom role display names (see 3.15), `{}` when none are set.
+
+In the web UI a group can also be turned into a **custom group**; its `groups[]` item then carries up to 4 optional fields (omitted when not set, so plain access groups stay `{ "id", "name" }`): `color` (badge color, lowercase `#rrggbb`), `showBadge: true` (shown as a badge in the member list), `priority` (management weight 1–99; within the same base role a higher weight can manage a lower one) and `permissions` (an array of permission keys: `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups`). These fields are edited in the web UI only and are read-only for the API; groups held by guests and temporary guests grant no permissions, and OW / VP / MA always outrank members who only gain powers through groups.
 
 `roles` lists only the 5 bot-assignable roles. Use `rooms[].id` for `ca` / `ca2` `scope` (`parent: null` indicates a top-level channel).
 
@@ -304,13 +306,13 @@ Removed guests are disconnected from voice and the live connection right away an
 
 ### 3.13 `POST /api/v1/groups` (`members:write`)
 
-Creates or renames access groups in bulk, so your portal can set up its groups once and then assign them with `sync` / `sync-batch`. **Deleting is not offered** (so a mistake cannot wipe channel access); delete groups in the web UI under Community settings → Access & invites → Access groups.
+Creates or renames access groups in bulk, so your portal can set up its groups once and then assign them with `sync` / `sync-batch`. **Deleting is not offered** (so a mistake cannot wipe channel access); delete groups in the web UI under Community settings → Access & invites → Groups & permissions.
 
 ```json
 { "groups": [{ "name": "Supers" }, { "id": "<group-id>", "name": "Scouts" }] }
 ```
 
-- `groups` has 1–100 items. Without `id`, a group is created by name; a group with the same name (case-insensitive) counts as already there and is skipped (idempotent). With `id`, that group is renamed.
+- `groups` has 1–100 items. Without `id`, a group is created by name; a group with the same name (case-insensitive) counts as already there and is skipped (idempotent). With `id`, that group is renamed; its color, badge, management weight and permissions are kept.
 - Names are 1–20 characters (longer values are cut). Renaming to another group's name returns `409 err.groupDuplicate`, an unknown `id` returns `404 err.groupMissing`, going over 100 groups returns `409 err.groupLimit`, and an empty name returns `400 err.groupName`. Nothing is saved unless every item is valid.
 - When anything was created or renamed, one summary admin-log entry is written ("API synced access groups: N created, M renamed"). Returns `200`:
 

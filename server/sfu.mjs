@@ -170,7 +170,7 @@ export function routeVoice() {
     const member = g?.members.find(item => item.id === id);
     // 优先发言者(喊话 / 分层喊话 / 广播,或开着优先发言的频道管理者)和指挥(MA 及以上、该频道管理者)固定转发,不参与转发服务的音量竞争
     const room = member && g.rooms.find(item => item.id === spot.room);
-    if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room) || isGlobal(member.role) || Boolean(room && manages(member, room)) });
+    if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups) || isGlobal(member.role) || Boolean(room && manages(member, room)) });
   }
   speakers.sort((a, b) => (a.talking === 'current') - (b.talking === 'current') || rank(a.role) - rank(b.role) || a.since - b.since);
   // 粘滞者排在所有正在说话的人之后(槽位满了就让位),彼此间刚停麦的优先;不固定转发,指挥也一样

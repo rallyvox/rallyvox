@@ -1,5 +1,5 @@
 // 作战通知:横幅、通知列表与发布表单、响应的增量更新、提醒合并与响铃、外部推送列表(在社区设置中心的「外部对接与推送」里)
-import { isGlobal, manages, roles } from '../model.js';
+import { canPublishAlerts, hasPerm, isGlobal, manages, roles } from '../model.js';
 import { setHtml } from '../overlay-view.js';
 
 export function initAlerts(ctx) {
@@ -34,7 +34,10 @@ export function initAlerts(ctx) {
   }
   const serverNow = () => Date.now() + ctx.clockOffset;
   const alertActive = alert => !alert.closedAt && serverNow() < (alert.startAt || alert.at) + 2 * 3_600_000;
-  const canPublishAlert = () => Boolean(ctx.state.member && (isGlobal(ctx.state.member.role) || ['ca', 'ca2'].includes(ctx.state.member.role)));
+  const canPublishAlert = () => canPublishAlerts(ctx.state.member, ctx.state.groups);
+  // 可选的集结 / 目标频道:管辖的频道;持「发布作战通知」能力(含 MA 及以上)的可选任意看得到的频道
+  const wideAlerts = () => hasPerm(ctx.state.member, 'publishAlerts', ctx.state.groups);
+  const alertRooms = () => rooms().filter(room => wideAlerts() || manages(ctx.state.member, room));
   const canManageAlert = alert => alert.by === ctx.state.member?.id || isGlobal(ctx.state.member?.role);
   const awaitingMe = alert => alertActive(alert) && alert.targeted && !alert.myResponse;
   const visibleAlerts = () => (ctx.state.member && ctx.state.alerts) || [];
@@ -236,9 +239,9 @@ export function initAlerts(ctx) {
     const self = ctx.state.member;
     const form = alertForm;
     form.reset();
-    const manageable = rooms().filter(room => manages(self, room));
+    const manageable = alertRooms();
     form.elements.room.replaceChildren(...manageable.map(room => new Option(room.name, room.id, false, room.id === (self.room && manageable.some(item => item.id === self.room) ? self.room : manageable[0]?.id))));
-    const types = isGlobal(self.role) ? ['all', 'roles', 'rooms'] : ['rooms'];
+    const types = wideAlerts() ? ['all', 'roles', 'rooms'] : ['rooms'];
     form.elements.scope.replaceChildren(...types.map(type => new Option(tr(`app.alert.scope.${type}`), type)));
     const local = new Date(serverNow() - new Date().getTimezoneOffset() * 60_000);
     form.elements.startAt.value = local.toISOString().slice(0, 16);
@@ -255,7 +258,7 @@ export function initAlerts(ctx) {
     const pick = $('#alert-pick');
     pick.toggleAttribute('hidden', type === 'all');
     const options = type === 'roles' ? Object.keys(roles).map(role => [role, ctx.roleLabel(role)])
-      : rooms().filter(room => manages(ctx.state.member, room)).map(room => [room.id, room.name]);
+      : alertRooms().map(room => [room.id, room.name]);
     pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
   }
 

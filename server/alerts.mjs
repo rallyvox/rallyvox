@@ -1,7 +1,7 @@
 // 作战通知:发布、响应、催促 / 结束、到点提醒,以及六平台官方群机器人外推
 import { randomUUID } from 'node:crypto';
 import { t } from '../public/i18n.js';
-import { canSeeRoom, isGlobal, manages, roles } from '../public/model.js';
+import { canPublishAlerts, canSeeRoom, hasPerm, isGlobal, manages, roles } from '../public/model.js';
 import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, origin, persist, persistGuild, presence, registerLimiter, reject, reply, sent, streams, tell, termParams, text, withLog } from './core.mjs';
 
 // ===== 作战通知 =====
@@ -82,7 +82,8 @@ const alertSource = g => ({ guildId: g.id, guildName: guildView(g).name });
 // 发布作战通知(公屏发布与 Bot API 共用):校验、写入、推送、可选外推;Bot 的 actor.id 为 null,不受频道管辖限制
 export function publishAlert(g, actor, input, global, base) {
   // 看不到的隐藏密室不能选,按频道发时也不连带其中的隐藏二级频道(发布者能看到完整目标名单,免得借此探出密室里有谁)
-  const may = room => !actor.id || (manages(actor, room) && canSeeRoom(actor, room, guildView(g), g.rooms));
+  // 持「发布作战通知」能力的可选任意看得到的频道
+  const may = room => !actor.id || ((manages(actor, room) || hasPerm(actor, 'publishAlerts', g.settings.groups)) && canSeeRoom(actor, room, guildView(g), g.rooms));
   const title = text(input.title, 40);
   if (!title) reject(400, 'err.alertTitle');
   const room = g.rooms.find(item => item.id === input.room);
@@ -143,10 +144,11 @@ setInterval(guarded('作战通知到点提醒', () => {
 
 export const routes = {
   '/api/alert': ({ req, res, input, actor, g }) => {
-    // 作战通知:MA+ 可发全员 / 按身份 / 按频道;CA、CA2 只能按管辖频道发
-    const global = isGlobal(actor.role);
-    if (!global && !['ca', 'ca2'].includes(actor.role)) reject(403, 'err.alertPublish');
-    const alert = publishAlert(g, actor, input, global, origin || `http://${req.headers.host}`);
+    // 作战通知:MA+ 与持「发布作战通知」能力的可发全员 / 按身份 / 按看得到的频道;CA、CA2 只能按管辖频道发;
+    // 外推到群机器人仍只限 MA+(免得普通指挥误刷外部群)
+    if (!canPublishAlerts(actor, g.settings.groups)) reject(403, 'err.alertPublish');
+    if (input.external && !isGlobal(actor.role)) reject(403, 'err.alertExternal');
+    const alert = publishAlert(g, actor, input, hasPerm(actor, 'publishAlerts', g.settings.groups), origin || `http://${req.headers.host}`);
     return reply(res, 200, { alert: alert.id });
   },
   '/api/alert-respond': ({ res, input, actor, g }) => {

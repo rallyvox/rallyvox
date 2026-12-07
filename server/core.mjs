@@ -6,7 +6,7 @@ import { runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
-import { canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups } from '../public/model.js';
+import { canBanMembers, canManageInvites, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups } from '../public/model.js';
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
@@ -664,7 +664,7 @@ export function voiceOf(userId, viewGuildId) {
       if (!other.talking || other.guildId !== g.id || id === userId) continue;
       const member = g.members.find(item => item.id === id);
       const speaker = member && { ...member, room: other.room, talking: other.talking, priority: other.priority };
-      if (speaker && canHear(speaker, listener, g.rooms) && isPrioritySpeaker(speaker, g.rooms.find(item => item.id === other.room))) view.prioritySpeakers.push(id);
+      if (speaker && canHear(speaker, listener, g.rooms) && isPrioritySpeaker(speaker, g.rooms.find(item => item.id === other.room), g.settings.groups)) view.prioritySpeakers.push(id);
     }
   }
   return view;
@@ -715,15 +715,16 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   // 防间谍:本人看不到的频道与语音位置不下发
   const privacy = privacyView(self, lookup);
   const messages = skip.messages ? undefined : g.messages.filter(item => visibleRooms.has(item.room));
-  // 黑名单只给 MA 及以上看,不下发设备指纹与账号 id
-  const bans = isGlobal(self?.role) && !skip.bans ? g.bans.map(banView) : undefined;
+  // 黑名单只给 MA 及以上或持「移出社区与拉黑」能力的成员看,不下发设备指纹与账号 id
+  const groups = g.settings.groups || [];
+  const bans = canBanMembers(self, groups) && !skip.bans ? g.bans.map(banView) : undefined;
   const own = ownById.get(id);
   // 插件配置只给 MA+,密钥只告知是否已设置
   const plugins = isGlobal(self?.role) ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig(g)) } : undefined;
-  // 临时访客链接:非 OW / 站长只给绑定频道看得到的(看不到的私密频道的链接码不能外泄)
-  const invites = isGlobal(self?.role) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())
+  // 邀请与临时访客链接:MA 及以上或持「管理邀请」能力;非 OW / 站长只给绑定频道看得到的临时链接(看不到的私密频道的链接码不能外泄)
+  const invites = canManageInvites(self, groups) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())
     && (item.kind !== 'temp' || self.role === 'owner' || user?.superAdmin || canSeeRoom(self, g.rooms.find(room => room.id === item.roomId), shared.guild, g.rooms))) : undefined;
-  const logs = isGlobal(self?.role) && !skip.logs ? visibleLogs(g, self, user?.superAdmin).slice(-100) : undefined;
+  const logs = canViewAudit(self, groups) && !skip.logs ? visibleLogs(g, self, user?.superAdmin).slice(-100) : undefined;
   // 已读位置只发给本人
   const reads = own?.reads || {};
   // 作战通知:目标、发布者与 MA+ 可见最近 24 小时的;外部推送地址只给 MA+
@@ -733,8 +734,8 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
   // 外部系统接管的三个开关(社区设置「外部对接与推送」):只给 MA+
   const externalPolicy = isGlobal(self?.role) ? { lockExternalIdentities: Boolean(g.settings.lockExternalIdentities), lockSyncedNames: Boolean(g.settings.lockSyncedNames), botCanRemoveProtected: Boolean(g.settings.botCanRemoveProtected) } : undefined;
-  // 同设备多号提示:只给本社区 MA+,只有成员 id
-  const altUserIds = isGlobal(self?.role) ? altGroups(g).ids : undefined;
+  // 同设备多号提示:只给本社区 MA+ 或持「查看审计」能力的成员,只有成员 id
+  const altUserIds = canViewAudit(self, groups) ? altGroups(g).ids : undefined;
   // 自定义身份显示名只随本社区成员的快照下发(未登录、非成员与临时访客拿不到,也不进公开的 /i18n.js)
   const guild = g.settings.roleNames && !self.temp ? { ...shared.guild, roleNames: g.settings.roleNames } : shared.guild;
   return { ...shared, guild, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, externalPolicy, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
@@ -784,7 +785,7 @@ function enforceTalking() {
     if (spot.talking !== 'current' && !spot.priority) continue;
     const room = g?.rooms.find(item => item.id === spot.room);
     // 优先发言随管理权一起收回(被降级、换了管辖频道);换频道、离开语音、掉线时在线位置整个重建,自然清零
-    if (spot.priority && !canPriority(member, room)) spot.priority = false;
+    if (spot.priority && !canPriority(member, room, g.settings.groups)) spot.priority = false;
     if (spot.talking === 'current' && (!member || !room || !canSpeakIn(member, roomView(room)))) spot.talking = null;
   }
 }
@@ -882,7 +883,8 @@ export function flushNotify() {
 export function listSources(self, g, userId) {
   const who = `${self?.role}|${self?.scope ?? ''}`;
   const hour = Math.floor(Date.now() / 3_600_000);
-  return { messages: [g.messages, g.rooms, g.settings, who], alerts: [g.alerts, who, hour], invites: [g.invites, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`, hour], bans: [g.bans, who], logs: [g.logs, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`],
+  // 邀请、黑名单、日志的可见与否还看本人所属组及组的能力(组定义在 g.settings 里)
+  return { messages: [g.messages, g.rooms, g.settings, who], alerts: [g.alerts, who, hour], invites: [g.invites, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`, hour], bans: [g.bans, g.settings, `${who}|${self?.groups?.join() ?? ''}`], logs: [g.logs, g.rooms, g.settings, `${who}|${self?.groups?.join() ?? ''}`],
     // 社区摘要:任一社区的消息、成员关系(已读、身份)、社区资料、频道,或本人语音所在社区变了才重算
     guilds: [data.messages, data.memberships, data.guilds, data.rooms, presence.get(userId)?.guildId ?? ''] };
 }

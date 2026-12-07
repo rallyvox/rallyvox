@@ -80,7 +80,9 @@ Content-Type: application/json
 
 `rooms` 列出社区的全部频道,包括设了「对无权进入者隐藏此频道」的隐藏频道(机器人令牌由 MA 及以上创建,按服务器侧集成看待,不按身份过滤);请勿把这份清单原样转发给普通成员。
 
-`groups` 是社区的全部横向频道权限组(在「社区设置 → 准入与邀请 → 频道权限组」里建,最多 100 个),供 SeAT `seat-connector:sync:sets` / AA 把自己的组或角色一对一映射过来;`rooms[].allowedGroups` 为限定准入的组 id(空数组为不限),`hidden` 表示对无权进入者隐藏;`seeMinRole` / `seeGroups`、`peekMinRole` / `peekGroups` 是频道的可见与看人数规则(见 3.16)。`roleNames` 是本社区的自定义身份显示名(见 3.15),没设时为 `{}`。
+`groups` 是社区的全部横向频道权限组(在「社区设置 → 准入与邀请 → 身份组与权限」里建,最多 100 个),供 SeAT `seat-connector:sync:sets` / AA 把自己的组或角色一对一映射过来;`rooms[].allowedGroups` 为限定准入的组 id(空数组为不限),`hidden` 表示对无权进入者隐藏;`seeMinRole` / `seeGroups`、`peekMinRole` / `peekGroups` 是频道的可见与看人数规则(见 3.16)。`roleNames` 是本社区的自定义身份显示名(见 3.15),没设时为 `{}`。
+
+组在网页里还可以设成**自定义身份组**,这时 `groups[]` 的元素按需多出 4 个可选字段(没设的不出现,纯准入组仍是 `{ "id", "name" }`):`color`(徽章颜色,`#rrggbb` 小写)、`showBadge: true`(在成员列表显示徽章)、`priority`(管理权重 1–99,同一基础身份下高的可以管理低的)、`permissions`(能力键数组,取值 `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups`)。这些字段只在网页里改,外部接口只读;游客与临时访客持有的组不生效任何能力,OW / VP / MA 始终高于只靠身份组获得能力的成员。
 
 `roles` 只列 Bot 可授予的 5 个身份。`ca` / `ca2` 的 `scope` 取 `rooms[].id`(`parent` 为 `null` 的是顶级子频道)。
 
@@ -281,13 +283,13 @@ Content-Type: application/json
 
 ### 3.13 `POST /api/v1/groups`(`members:write`)
 
-按列表批量新建或改名横向权限组,供外部系统把自己的组一次建好再用 `sync` / `sync-batch` 分配。**不开放删除**(免得误删频道的准入授权),删组请在网页「社区设置 → 准入与邀请 → 频道权限组」里操作。
+按列表批量新建或改名横向权限组,供外部系统把自己的组一次建好再用 `sync` / `sync-batch` 分配。**不开放删除**(免得误删频道的准入授权),删组请在网页「社区设置 → 准入与邀请 → 身份组与权限」里操作。
 
 ```json
 { "groups": [{ "name": "超旗组" }, { "id": "<组 id>", "name": "侦察组" }] }
 ```
 
-- `groups` 为 1–100 项:不带 `id` 按名称新建,已有同名(不分大小写)的组视为已存在、跳过(幂等);带 `id` 把该组改成新名称。
+- `groups` 为 1–100 项:不带 `id` 按名称新建,已有同名(不分大小写)的组视为已存在、跳过(幂等);带 `id` 把该组改成新名称,组的颜色、徽章、管理权重与能力原样保留。
 - 名称 1–20 字(超出截断);改名撞上其他组的名称 `409 err.groupDuplicate`,`id` 不存在 `404 err.groupMissing`,超过 100 个组 `409 err.groupLimit`,名称为空 `400 err.groupName`。整批全部校验通过才写库,任一项出错都不改动。
 - 有新建或改名时只记 1 条汇总管理日志(「外部接口同步权限组:新建 N 个,改名 M 个」)。返回 `200`:
 

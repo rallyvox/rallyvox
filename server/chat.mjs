@@ -1,6 +1,6 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
-import { canDeleteMessage, canDmInGuild, canEnter, canSeeRoom, isGlobal, isMutedIn, manages } from '../public/model.js';
+import { canDeleteMessage, canDmInGuild, canEnter, canManageRoom, canSeeRoom, canViewAudit, isGlobal, isMutedIn, manages } from '../public/model.js';
 import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
@@ -140,11 +140,11 @@ export const early = {
     if (!member) reject(401, 'err.join', termParams());
     return reply(res, 200, { conversations: store.dmConversations(member.id) });
   },
-  // ===== 审计(只给本社区 MA+,按需拉取,不进实时推送)=====
+  // ===== 审计(只给本社区 MA+ 或持「查看审计」能力的成员,按需拉取,不进实时推送)=====
   // 语音进出日志:member 按成员、room 按频道(进入或离开的频道)筛选;before 是上一页最后一条的「at:id」游标;limit 1–100,默认 50
   'GET /api/audit/voice': ({ res, member, self, g, searchParams }) => {
     if (!member) reject(401, 'err.join', termParams(g.settings));
-    if (!isGlobal(self?.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+    if (!canViewAudit(self, g.settings.groups)) reject(403, 'err.manageGuild', termParams(g.settings));
     const before = searchParams.get('before');
     const cursor = before === null ? null : /^(\d{1,15}):([\w-]{1,64})$/.exec(before);
     if (before !== null && !cursor) reject(400, 'err.params');
@@ -165,7 +165,7 @@ export const early = {
   // 同设备多号关联:只列本社区成员,不带设备指纹、IP 与会话
   'GET /api/audit/alts': ({ res, member, self, g }) => {
     if (!member) reject(401, 'err.join', termParams(g.settings));
-    if (!isGlobal(self?.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+    if (!canViewAudit(self, g.settings.groups)) reject(403, 'err.manageGuild', termParams(g.settings));
     const groups = altGroups(g).groups.map(list => ({ members: list.map(item => ({ id: item.id, name: item.name, role: item.role, joinedAt: item.joinedAt ?? null, online: streams.has(item.id) })) }));
     return reply(res, 200, { groups });
   },
@@ -277,7 +277,7 @@ export const routes = {
     if (channel) conversation(actor, found.room, g);
     else if (found.room !== dmKey(found.author, found.to) || ![found.author, found.to].includes(actor.id)) reject(403, 'err.deleteMessage');
     const author = g.members.find(item => item.id === found.author);
-    if (!canDeleteMessage(actor, found, channel, author)) reject(403, 'err.deleteMessage');
+    if (!canDeleteMessage(actor, found, channel, author, g.settings.groups)) reject(403, 'err.deleteMessage');
     // 回复过它的消息:引用快照只留 id 与已删除标记,不留正文和图片标记(内存窗口与库里同步抹除)
     const messages = g.messages.filter(item => item.id !== id)
       .map(item => (item.room === found.room && item.reply?.id === id ? { ...item, reply: { id, deleted: true } } : item));
@@ -320,7 +320,7 @@ export const routes = {
       next = { ...data, users: data.users.map(item => item.id === actor.id ? { ...item, avatar: id } : item) };
     } else if (input.purpose === 'room') {
       const room = g.rooms.find(item => item.id === input.room);
-      if (!room || !manages(actor, room)) reject(403, 'err.manageRoom');
+      if (!room || !canManageRoom(actor, room, g.settings.groups) || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.manageRoom');
       old = room.image;
       next = { ...g, rooms: g.rooms.map(item => item.id === room.id ? { ...item, image: id } : item) };
     } else if (input.purpose === 'logo' || input.purpose === 'banner') {

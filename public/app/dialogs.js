@@ -1,5 +1,6 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
-import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom,canShout, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
+import { canBanMembers, canManageInvites, canManageRoom, canViewAudit, groupPermissions, hasPerm } from '../model.js';
+import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, overlayDefaults, setHtml } from '../overlay-view.js';
 
@@ -178,16 +179,28 @@ export function initDialogs(ctx) {
       fillGuild();
       guildSection = 'basic';
     }
-    const editable = Boolean(ctx.state.invites);
-    if (!editable) {
-      guildSection = 'basic';
-      ctx.closeGameConfig();
-      clearAudit();
-    }
+    // MA 及以上看全部分区;其他成员凭身份组能力只看对应分区:管理邀请 → 「准入与邀请」里的邀请与临时链接,
+    // 移出社区与拉黑 → 黑名单,查看审计 → 管理日志、语音日志与多号关联;一项都没有时只有只读概览
+    const self = ctx.state.member;
+    const staff = isGlobal(self.role);
+    const audit = canViewAudit(self, groupList());
+    const tabs = { bans: canBanMembers(self, groupList()), logs: audit, voice: audit, alts: audit };
+    const allowed = { basic: true, access: staff || canManageInvites(self, groupList()), games: staff, integrations: staff, moderation: Object.values(tabs).some(Boolean) };
+    const editable = Object.values(allowed).filter(Boolean).length > 1;
+    if (!allowed[guildSection]) guildSection = 'basic';
+    if (!tabs[modTab]) modTab = Object.keys(tabs).find(key => tabs[key]) || 'bans';
+    if (!staff) ctx.closeGameConfig();
+    if (!audit) clearAudit();
     $('#guild-edit').classList.toggle('readonly', !editable);
-    $('#guild-intro-view').hidden = editable;
+    $('#guild-edit').classList.toggle('limited', editable && !staff);
+    $('#guild-intro-view').hidden = staff;
+    for (const button of $('#guild-nav').children) button.hidden = !allowed[button.dataset.section];
+    $('#guild-access-form').hidden = $('#group-section').hidden = !staff;
     showSection($('#guild-nav'), guildSection);
-    for (const button of $('#moderation-tabs').children) button.setAttribute('aria-selected', String(button.dataset.modTab === modTab));
+    for (const button of $('#moderation-tabs').children) {
+      button.hidden = !tabs[button.dataset.modTab];
+      button.setAttribute('aria-selected', String(button.dataset.modTab === modTab));
+    }
     for (const panel of dialog.querySelectorAll('[data-mod-panel]')) panel.hidden = panel.dataset.modPanel !== modTab;
     ctx.renderGames();
     renderGroups();
@@ -374,6 +387,8 @@ export function initDialogs(ctx) {
   };
 
   // ===== 界面主色:个人设置优先,否则跟随公会默认 =====
+  // 身份组徽章的预设色(取昵称色板,不含彩虹):身份组弹窗与下面的共用色板事件都用它
+  const groupColors = Object.values(nameColors).map(item => item.color).filter(Boolean);
   const accents = { '#0284c7': 'app.accent.stellar', '#16a34a': 'app.accent.yy', '#0ea5e9': 'app.accent.sky', '#2563eb': 'app.accent.blue', '#7c3aed': 'app.accent.violet', '#db2777': 'app.accent.pink', '#ea580c': 'app.accent.orange', '#0d9488': 'app.accent.teal', '#475569': 'app.accent.graphite' };
   function applyAccent() {
     const color = localStorage.getItem('echo-accent') || ctx.state.guild?.accent || '';
@@ -397,9 +412,12 @@ export function initDialogs(ctx) {
         for (const radio of row.querySelectorAll('[type=radio]')) radio.checked = radio.value === value;
       }
       const picker = row.querySelector('[type=color]');
-      picker.value = value || ctx.state.guild?.accent || '#0284c7';
+      // 身份组色板的预设色是 groupColors(不是社区主色 accents):据此判断「自定义色」是否选中,以及选「无颜色」后的缺省色
+      const group = row.id === 'group-color-row';
+      const presets = group ? groupColors : Object.keys(accents);
+      picker.value = value || (group ? groupColors[0] : ctx.state.guild?.accent || '#0284c7');
       picker.parentElement.style.setProperty('--c', picker.value);
-      picker.parentElement.classList.toggle('selected', Boolean(value && !accents[value]));
+      picker.parentElement.classList.toggle('selected', Boolean(value && !presets.includes(value)));
       if (row.id === 'accent-row') {
         if (value) localStorage.setItem('echo-accent', value);
         else localStorage.removeItem('echo-accent');
@@ -526,7 +544,7 @@ export function initDialogs(ctx) {
   // ===== 频道权限组:频道弹窗的多选、社区设置里的组列表、成员的权限组弹窗 =====
   const groupList = () => ctx.state.groups || [];
   // 操作者能不能增删某个组(密室组只有 OW、站长或已持有它的 VP 能动;服务端同一套规则)
-  const freeGroup = id => Boolean(ctx.state.superAdmin || canAssignGroup(ctx.state.member, id, rooms()));
+  const freeGroup = id => Boolean(ctx.state.superAdmin || canAssignGroup(ctx.state.member, id, rooms(), groupList()));
   const groupChecks = (selected, legend = '') => `${legend}${groupList().map(group => `<label${freeGroup(group.id) ? '' : ` title="${esc(tr('app.groups.locked'))}"`}><input type="checkbox" value="${esc(group.id)}"${selected.includes(group.id) ? ' checked' : ''}${freeGroup(group.id) ? '' : ' disabled'}><span class="truncate">${esc(group.name)}</span></label>`).join('')}`;
   const pickedGroups = form => [...form.querySelectorAll('[data-room-groups] :checked')].map(input => input.value);
   // 「仅限指定权限组进入」:没有组(或是接待频道)时整块收起;勾了组后「隐藏此频道」可用
@@ -558,8 +576,8 @@ export function initDialogs(ctx) {
   }
   function openChannelDialog(parent) {
     const form = $('#channel-form');
-    const parents = rooms().filter(room => !room.parent && manages(ctx.state.member, room));
-    form.elements.parent.innerHTML = `${canShout(ctx.state.member.role) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(room.name) })}</option>`).join('')}`;
+    const parents = rooms().filter(room => !room.parent && canManageRoom(ctx.state.member, room, groupList()));
+    form.elements.parent.innerHTML = `${hasPerm(ctx.state.member, 'manageRooms', groupList()) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(room.name) })}</option>`).join('')}`;
     if (parent) form.elements.parent.value = parent;
     form.elements.minRole.innerHTML = minRoleOptions('');
     form.elements.hidden.checked = false;
@@ -606,7 +624,7 @@ export function initDialogs(ctx) {
     fillRoomGroups(form, room.allowedGroups || [], room.id === ctx.state.guild?.reception);
     form.elements.minRole.onchange();
     // 单向监听:只在转发模式下、且我还管理着别的频道时出现;只列出我同时管理的其他频道
-    const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item)) : [];
+    const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item, groupList())) : [];
     const pick = $('#room-listen');
     pick.hidden = !sources.length;
     pick.dataset.initial = sources.filter(item => room.listenFrom?.includes(item.id)).map(item => item.id).join();
@@ -614,27 +632,53 @@ export function initDialogs(ctx) {
     $('#room-dialog').showModal();
   }
 
-  // 社区设置「准入与邀请」里的权限组列表:成员数与频道数按本人看得到的成员与频道计(看不到的密室不计入,不借计数漏出密室);
-  // OW / VP / 站长可新建、重命名、删除,MA 只读
+  // 社区设置「准入与邀请」里的身份组列表:彩色圆点 + 组名 + 管理权重 + 成员数 / 频道数 / 能力数;成员数与频道数按本人看得到的成员与频道计
+  // (看不到的密室不计入,不借计数漏出密室);OW / VP / 站长可新建、编辑、删除,MA 只读
   function renderGroups() {
     const manage = Boolean(canManageGroups(ctx.state.member) || ctx.state.superAdmin);
     $('#group-form').hidden = !manage;
     setHtml($('#group-list'), groupList().length ? groupList().map(group => {
-      const summary = tr('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => ruleGroups(item).includes(group.id)).length });
-      const actions = manage && freeGroup(group.id) ? `<button class="button" type="button" data-group-rename="${esc(group.id)}">${tr('app.groups.rename')}</button><button class="button" type="button" data-group-delete="${esc(group.id)}">${tr('app.groups.delete')}</button>` : '';
-      return `<div class="ban-row"><div><strong class="truncate" title="${esc(group.name)}">${esc(group.name)}</strong><small class="truncate">${summary}</small></div>${actions}</div>`;
+      const summary = [tr('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => ruleGroups(item).includes(group.id)).length }),
+        group.permissions?.length ? tr('app.groups.perms', { count: group.permissions.length }) : tr('app.groups.accessOnly')].join(' · ');
+      const actions = manage && freeGroup(group.id) ? `<button class="button" type="button" data-group-edit="${esc(group.id)}">${tr('app.groups.edit')}</button><button class="button" type="button" data-group-delete="${esc(group.id)}">${tr('app.groups.delete')}</button>` : '';
+      const dot = group.color ? `<span class="group-dot" style="--badge:${group.color}"></span>` : '';
+      const weight = group.priority ? `<span class="mode-tag" title="${esc(tr('app.groups.priorityTip', { value: group.priority }))}">P${group.priority}</span>` : '';
+      return `<div class="ban-row"><div><strong class="group-title" title="${esc(group.name)}">${dot}<span class="truncate">${esc(group.name)}</span>${weight}</strong><small class="truncate">${summary}</small></div>${actions}</div>`;
     }).join('') : `<p class="empty">${tr('app.groups.empty')}</p>`);
   }
-  bindForm('#group-form', values => api('/api/guild-groups', { name: values.name }), false);
+  // 身份组编辑弹窗:新建(不带 group)或编辑;能力按 3 组列出,每项短标签 + 悬停说明
+  const permSets = [['app.groups.permVoice', ['prioritySpeak', 'shout', 'moveMembers']], ['app.groups.permChannel', ['muteMembers', 'manageRooms', 'publishAlerts']], ['app.groups.permPeople', ['manageInvites', 'kickMembers', 'viewAudit', 'assignGroups']]];
+  function openGroupDialog(group) {
+    const form = $('#group-edit-form');
+    setText($('#group-edit-title'), group ? tr('app.groups.editTitle', { name: group.name }) : tr('app.groups.newTitle'));
+    $('#group-edit-title').title = $('#group-edit-title').textContent;
+    form.elements.id.value = group?.id || '';
+    form.elements.name.value = group?.name || '';
+    form.elements.showBadge.checked = Boolean(group?.showBadge);
+    form.elements.priority.value = group?.priority || 0;
+    const color = group?.color || '';
+    const custom = color && !groupColors.includes(color);
+    setHtml($('#group-color-row'), `<label class="swatch follow-swatch" title="${esc(tr('app.groups.noColor'))}"><input type="radio" name="color" value=""${color ? '' : ' checked'}><span style="--c:var(--line)"></span><small class="follow truncate">${esc(tr('app.groups.noColor'))}</small></label>
+      ${groupColors.map(value => `<label class="swatch" style="--c:${value}"><input type="radio" name="color" value="${value}" aria-label="${value}"${value === color ? ' checked' : ''}><span></span></label>`).join('')}
+      <label class="swatch custom-swatch ${custom ? 'selected' : ''}" title="${tr('app.accent.custom')}" style="--c:${esc(color || groupColors[0])}"><input type="color" id="group-color-custom" value="${esc(color || groupColors[0])}" aria-label="${tr('app.accent.customLabel')}"><span></span>${icon('plus')}</label>`);
+    setHtml($('#group-perms'), permSets.map(([legend, keys]) => `<fieldset class="checks"><legend>${tr(legend)}</legend>${keys.map(key => `<label title="${esc(tr(`perm.${key}.hint`))}"><input type="checkbox" name="perm" value="${key}"${group?.permissions?.includes(key) ? ' checked' : ''}><span class="truncate">${tr(`perm.${key}`)}</span></label>`).join('')}</fieldset>`).join(''));
+    $('#group-dialog').showModal();
+  }
+  $('#group-new').onclick = () => openGroupDialog();
+  bindForm('#group-edit-form', async values => {
+    const form = $('#group-edit-form');
+    const picked = form.querySelector('#group-color-row [type=radio]:checked');
+    const permissions = groupPermissions.filter(key => form.querySelector(`[name=perm][value="${key}"]`).checked);
+    const fields = { name: values.name, color: picked ? picked.value : $('#group-color-custom').value, showBadge: values.showBadge === 'on', priority: Number(values.priority), permissions };
+    await api('/api/guild-groups', values.id ? { edit: values.id, ...fields } : fields);
+  });
   $('#group-list').onclick = async event => {
-    const rename = event.target.closest('[data-group-rename]')?.dataset.groupRename;
+    const edit = event.target.closest('[data-group-edit]')?.dataset.groupEdit;
     const remove = event.target.closest('[data-group-delete]')?.dataset.groupDelete;
-    const group = groupList().find(item => item.id === (rename || remove));
+    const group = groupList().find(item => item.id === (edit || remove));
     if (!group) return;
-    if (rename) {
-      const name = await ctx.confirmBox(tr('app.groups.renamePrompt', { name: group.name }), { input: true, value: group.name });
-      if (name?.trim() && name.trim() !== group.name) api('/api/guild-groups', { rename: group.id, name }).catch(error => notify(error.message));
-    } else if (await ctx.confirmBox(tr('app.groups.deleteConfirm', { name: group.name }), { danger: true })) {
+    if (edit) openGroupDialog(group);
+    else if (await ctx.confirmBox(tr('app.groups.deleteConfirm', { name: group.name }), { danger: true })) {
       api('/api/guild-groups', { delete: group.id }).catch(error => notify(error.message));
     }
   };
@@ -695,15 +739,15 @@ export function initDialogs(ctx) {
     const hours = Math.floor((member.voiceSeconds || 0) / 3600);
     // 名字尽量完整显示:主名(有游戏身份时是「[缩写] 角色名」)可换行(最多 3 行,再长看悬停提示),昵称不同时另起一行(最多 2 行)
     const game = gameName(member);
-    // 所属权限组(成员列表里不堆标签,只在资料卡里列出)
-    const groupNames = (member.groups || []).map(id => groupList().find(group => group.id === id)?.name).filter(Boolean);
+    // 所属身份组(成员列表里只显示 1 枚徽章,资料卡里全部列出,各组带自定义颜色)
+    const memberGroupList = (member.groups || []).map(id => groupList().find(group => group.id === id)).filter(Boolean);
     card.innerHTML =`<div class="pc-banner"></div>
     <div class="pc-head">${avatar({ ...member, talking: null }, 'big')}<div><strong title="${esc(fullName(member))}">${nameHtml(game ? { ...member, name: game.tag } : member)}${activeDot(member)}</strong>${game?.nick ? `<small class="pc-nick" title="${esc(game.nick)}">${esc(game.nick)}</small>` : ''}<div class="pc-role">${roleTag(member.role)}${member.scope ? `<small class="truncate" title="${esc(roomName(member.scope))}">${esc(roomName(member.scope))}</small>` : ''}</div></div></div>
     <div class="pc-body">
       <div class="pc-level">${levelHtml(member, true)}<small>${tr('app.profile.hours', { hours })}${member.level !== undefined ? tr('app.profile.nextLevel', { hours: Math.ceil(hoursToNext(member.voiceSeconds)) }) : ''}</small></div>
       ${member.bio ? `<p class="pc-bio">${esc(member.bio)}</p>` : ''}
       ${member.tags?.length ? `<div class="pc-tags">${member.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}
-      ${groupNames.length ? `<small class="pc-groups">${esc(tr('app.profile.groups', { groups: groupNames.join(tr('app.list.separator')) }))}</small>` : ''}
+      ${memberGroupList.length ? `<div class="pc-groups" title="${esc(tr('app.profile.groups', { groups: memberGroupList.map(group => group.name).join(tr('app.list.separator')) }))}">${memberGroupList.map(group => `<span class="badge group-badge"${group.color ? ` style="--badge:${group.color}"` : ''}><span class="truncate">${esc(group.name)}</span></span>`).join('')}</div>` : ''}
       <small class="pc-meta"></small>
       ${ctx.state.altUserIds?.includes(member.id) ? `<button class="text-button pc-alts" type="button" data-pc="alts">${tr('app.alts.profileHint')}</button>` : ''}
       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}

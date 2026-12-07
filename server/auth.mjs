@@ -2,7 +2,7 @@
 import { randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { canEnter, canKickGuild, canSeeRoom, isGlobal } from '../public/model.js';
+import { canBanMembers, canEnter, canKickGuild, canManageInvites, canSeeRoom } from '../public/model.js';
 import { t } from '../public/i18n.js';
 import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
@@ -524,8 +524,8 @@ export const routes = {
   '/api/account/change-email-code': ({ req, res, input, user }) => sendChangeCode(req, res, input, user),
   '/api/account/change-email': ({ req, input, user, key }) => limit(req, user.username || user.id, () => changeEmail(input, user, key)),
   '/api/invites': ({ res, input, actor, g }) => {
-    // 邀请链接(属于本社区):MA 及以上可创建,可设有效天数、次数和默认身份
-    if (!isGlobal(actor.role)) reject(403, 'err.createInvite');
+    // 邀请链接(属于本社区):MA 及以上或持「管理邀请」能力可创建,可设有效天数、次数和默认身份
+    if (!canManageInvites(actor, g.settings.groups)) reject(403, 'err.createInvite');
     if (input.revoke) {
       const entry = g.invites.find(item => item.code === input.revoke && item.kind !== 'temp');
       if (entry) persistGuild(g, withLog({ ...g, invites: g.invites.filter(item => item.code !== entry.code) }, actor, 'log.revokeInvite', null, entry.code));
@@ -540,9 +540,9 @@ export const routes = {
     notify();
     return reply(res, 201, { code: entry.code });
   },
-  // 临时访客链接:MA 及以上或站长可创建 / 吊销;{ revoke: 链接 id, purge? } 吊销,否则按 roomId / hours / label / maxUses / allowTalk 创建
+  // 临时访客链接:MA 及以上、持「管理邀请」能力或站长可创建 / 吊销;{ revoke: 链接 id, purge? } 吊销,否则按 roomId / hours / label / maxUses / allowTalk 创建
   '/api/temp-links': ({ res, input, actor, user, g }) => {
-    if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.tempPermission');
+    if (!canManageInvites(actor, g.settings.groups) && !user.superAdmin) reject(403, 'err.tempPermission');
     const guild = guildView(g);
     if (input.revoke !== undefined) {
       const purged = revokeTempLink(g, actor, input.revoke, input.purge === true, tempScope(actor, user, g));
@@ -554,7 +554,7 @@ export const routes = {
     return reply(res, 201, { link });
   },
   '/api/temp-links/purge': ({ res, input, actor, user, g }) => {
-    if (!isGlobal(actor.role) && !user.superAdmin) reject(403, 'err.tempPermission');
+    if (!canManageInvites(actor, g.settings.groups) && !user.superAdmin) reject(403, 'err.tempPermission');
     const result = purgeGuildTemps(g, actor, input, tempScope(actor, user, g));
     notify();
     return reply(res, 200, { ok: true, ...result });
@@ -562,14 +562,14 @@ export const routes = {
   '/api/ban': ({ input, actor, g }) => {
     // 拉黑只作用于本社区:移出本社区并禁止再加入,全局账号保留
     const subject = g.members.find(item => item.id === input.member);
-    if (!subject || !canKickGuild(actor, subject)) reject(403, 'err.banMember');
+    if (!subject || !canKickGuild(actor, subject, g.settings.groups)) reject(403, 'err.banMember');
     // 顺带记下对方绑定的外部身份(如 EVE 角色):换号走 SSO / 外部同步也进不来
     const ban = { id: randomUUID(), guildId: g.id, userId: subject.id, name: subject.name, devices: subject.devices || [], externalIds: (subject.identities || []).map(item => `${item.provider}:${item.id}`), reason: text(input.reason, 80), by: actor.name, at: Date.now() };
     persistGuild(g, withLog({ ...g, bans: [...g.bans, ban], members: g.members.filter(item => item.id !== subject.id) }, actor, 'log.ban', subject, ban.reason));
     finishKick(g, subject, actor, notice('notice.banned', { name: actor.name }));
   },
   '/api/unban': ({ input, actor, g }) => {
-    if (!isGlobal(actor.role)) reject(403, 'err.manageBans');
+    if (!canBanMembers(actor, g.settings.groups)) reject(403, 'err.manageBans');
     const ban = g.bans.find(item => item.id === input.ban);
     if (!ban) reject(404, 'err.banMissing');
     persistGuild(g, withLog({ ...g, bans: g.bans.filter(item => item !== ban) }, actor, 'log.unban', { name: ban.name }));

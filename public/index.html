@@ -296,10 +296,10 @@
               <small class="admin-hint" data-i18n="ui.hideMemberRoomHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
-            <!-- 频道权限组:OW / VP / 站长可增改删,MA 只读 -->
-            <div class="hub-section">
+            <!-- 身份组与权限:OW / VP / 站长可增改删(新建与编辑走身份组弹窗),MA 只读 -->
+            <div class="hub-section" id="group-section">
               <h3 data-i18n="ui.accessGroups"></h3>
-              <form id="group-form" class="eve-row"><input name="name" maxlength="20" required data-i18n-placeholder="ui.groupName" data-i18n-aria-label="ui.groupName"><button class="button" type="submit" data-i18n="ui.add"></button></form>
+              <div id="group-form"><button class="button" type="button" id="group-new" data-i18n="ui.groupNew"></button></div>
               <div id="group-list" class="ban-list"></div>
               <small class="admin-hint" data-i18n="ui.accessGroupsHint"></small>
             </div>
@@ -886,6 +886,20 @@
       <label><span data-i18n="ui.newRole"></span><select name="role" required></select></label>
       <label id="scope-field" hidden><span data-i18n="ui.scope"></span><select name="scope"></select></label>
       <button class="button primary block" type="submit" data-i18n="ui.confirmRole"></button>
+    </form>
+  </dialog>
+  <!-- 身份组编辑:名称、徽章颜色、成员列表徽章、管理权重与 10 项能力(按语音与指挥 / 频道与聊天 / 社区与人事分组,由 dialogs.js 填充) -->
+  <dialog id="group-dialog">
+    <form id="group-edit-form" class="modal group-modal">
+      <div class="modal-title"><h2 class="truncate" id="group-edit-title"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
+      <input type="hidden" name="id">
+      <label><span data-i18n="ui.groupName"></span><input name="name" maxlength="20" required></label>
+      <fieldset class="swatches"><legend data-i18n="ui.groupColor"></legend><div class="accent-row" id="group-color-row"></div></fieldset>
+      <label class="inline"><input type="checkbox" name="showBadge"><span data-i18n="ui.groupBadge"></span></label>
+      <label><span data-i18n="ui.groupPriority"></span><input name="priority" type="number" min="0" max="99" step="1" required></label>
+      <small class="admin-hint" data-i18n="ui.groupPriorityHint"></small>
+      <div class="group-perms" id="group-perms"></div>
+      <button class="button primary block" type="submit" data-i18n="ui.save"></button>
     </form>
   </dialog>
   <dialog id="member-groups-dialog">
