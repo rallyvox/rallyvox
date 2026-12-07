@@ -31,6 +31,72 @@ use tauri::{
 /// 悬浮窗是否处于「调整位置」状态(可拖动、不穿透)
 static OVERLAY_UNLOCKED: AtomicBool = AtomicBool::new(false);
 
+/// 悬浮窗加载的服务器来源:悬浮窗意外不存在时据此重建
+struct OverlayServer(Url);
+
+/// 悬浮窗位置、大小(逻辑像素)与显隐:%APPDATA%\app.rallyvox.desktop\overlay.json。
+/// 缺字段用默认值,整份读不出或类型不对时整份回落默认
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+struct OverlayLayout {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+}
+
+impl Default for OverlayLayout {
+    fn default() -> Self {
+        Self { x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: true }
+    }
+}
+
+fn overlay_file(app: &AppHandle) -> tauri::Result<PathBuf> {
+    app.path().app_config_dir().map(|dir| dir.join("overlay.json"))
+}
+
+fn parse_layout(text: &str) -> OverlayLayout {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// 尺寸夹到 160–800 × 100–1000;左上角不在任何一块显示器的工作区(逻辑像素 x, y, 宽, 高)里时
+/// (副屏拔掉了、坐标异常)放回主屏 (16, 16)
+fn clamp_layout(layout: OverlayLayout, screens: &[(f64, f64, f64, f64)]) -> OverlayLayout {
+    let defaults = OverlayLayout::default();
+    let size = |value: f64, min: f64, max: f64, fallback: f64| if value.is_finite() { value.clamp(min, max) } else { fallback };
+    let inside = screens.iter().any(|&(x, y, width, height)| layout.x >= x && layout.y >= y && layout.x < x + width && layout.y < y + height);
+    let (x, y) = if inside { (layout.x, layout.y) } else { (defaults.x, defaults.y) };
+    OverlayLayout { x, y, width: size(layout.width, 160.0, 800.0, defaults.width), height: size(layout.height, 100.0, 1000.0, defaults.height), visible: layout.visible }
+}
+
+/// 读保存的悬浮窗布局,并按当前接着的显示器校验
+fn saved_layout(app: &AppHandle) -> OverlayLayout {
+    let layout = overlay_file(app).ok().and_then(|file| fs::read_to_string(file).ok()).map(|text| parse_layout(&text)).unwrap_or_default();
+    let screens: Vec<_> = app.available_monitors().unwrap_or_default().iter().map(|monitor| {
+        let (area, scale) = (monitor.work_area(), monitor.scale_factor());
+        (area.position.x as f64 / scale, area.position.y as f64 / scale, area.size.width as f64 / scale, area.size.height as f64 / scale)
+    }).collect();
+    clamp_layout(layout, &screens)
+}
+
+/// 记下悬浮窗当前的位置、大小与显隐(锁定、隐藏、关闭、退出时调用,不在拖动中逐像素写盘);拿不到几何信息或尺寸为 0 时只更新显隐
+fn save_layout(app: &AppHandle, visible: bool) {
+    let mut layout = overlay_file(app).ok().and_then(|file| fs::read_to_string(file).ok()).map(|text| parse_layout(&text)).unwrap_or_default();
+    if let Some(window) = app.get_webview_window("overlay") {
+        if let (Ok(position), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) {
+            if size.width > 0 && size.height > 0 {
+                let (position, size) = (position.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+                layout = OverlayLayout { x: position.x, y: position.y, width: size.width, height: size.height, visible };
+            }
+        }
+    }
+    layout.visible = visible;
+    if let Err(error) = write_config(overlay_file(app), &serde_json::to_string(&layout).expect("布局")) {
+        eprintln!("无法保存悬浮窗位置:{error}");
+    }
+}
+
 /// 保存服务器地址的配置文件:%APPDATA%\app.rallyvox.desktop\server.txt
 fn config_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir().map(|dir| dir.join("server.txt"))
@@ -274,13 +340,16 @@ fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replaci
     allow_permissions(&window, server)
 }
 
-/// 透明、置顶、鼠标穿透的游戏内悬浮窗,复用服务器上的 /overlay 页面
-fn build_overlay(app: &AppHandle, server: &Url, lang: &str) -> tauri::Result<()> {
+/// 透明、置顶、鼠标穿透的游戏内悬浮窗,复用服务器上的 /overlay 页面;位置、大小与显隐按 overlay.json 恢复
+/// (show 为 true 时不管上次是否隐藏都显示:悬浮窗意外不存在、用户要打开时重建)
+fn build_overlay(app: &AppHandle, server: &Url, lang: &str, show: bool) -> tauri::Result<()> {
+    let layout = saved_layout(app);
     let url = server.join("/overlay?desktop=1").expect("固定路径");
     let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::External(url))
         .title(tray_labels(lang).overlay)
-        .inner_size(260.0, 420.0)
-        .position(16.0, 16.0)
+        .inner_size(layout.width, layout.height)
+        .position(layout.x, layout.y)
+        .visible(show || layout.visible)
         .transparent(true)
         .decorations(false)
         .shadow(false)
@@ -294,7 +363,53 @@ fn build_overlay(app: &AppHandle, server: &Url, lang: &str) -> tauri::Result<()>
     Ok(())
 }
 
-/// 两个窗口共用服务器事件权限，只有主窗口可以控制窗口。
+/// 悬浮窗显隐与解锁状态:告诉主窗口(顶栏按钮按下态、设置里的按钮文案)与悬浮窗(虚线框与拖动抓手)
+fn emit_overlay_state(app: &AppHandle) {
+    let visible = app.get_webview_window("overlay").is_some_and(|window| window.is_visible().unwrap_or(false));
+    let unlocked = OVERLAY_UNLOCKED.load(Ordering::Relaxed);
+    let _ = app.emit_to("main", "desktop-overlay-state", serde_json::json!({ "visible": visible, "unlocked": unlocked }));
+    let _ = app.emit_to("overlay", "desktop-overlay-unlock", serde_json::json!({ "unlocked": unlocked }));
+}
+
+/// 解锁:不穿透、可缩放,由网页显示虚线框与抓手拖动(始终无系统标题栏、保持透明);锁定:恢复穿透与固定大小
+fn set_unlocked(window: &tauri::WebviewWindow, unlocked: bool) {
+    OVERLAY_UNLOCKED.store(unlocked, Ordering::Relaxed);
+    let _ = window.set_resizable(unlocked);
+    let _ = window.set_ignore_cursor_events(!unlocked);
+}
+
+/// 收起悬浮窗(关闭按钮、托盘、顶栏按钮):先锁定恢复穿透,再隐藏并记下位置与「隐藏」;窗口保留,随时再打开
+fn hide_overlay(app: &AppHandle, window: &tauri::WebviewWindow) {
+    set_unlocked(window, false);
+    let _ = window.hide();
+    save_layout(app, false);
+}
+
+/// 显示 / 隐藏悬浮窗;窗口意外不存在时按保存的服务器重建(Windows 上在事件回调里同步建窗会死锁,放到独立线程)
+fn toggle_overlay(app: &AppHandle) {
+    match app.get_webview_window("overlay") {
+        Some(window) if window.is_visible().unwrap_or(false) => hide_overlay(app, &window),
+        Some(window) => {
+            let _ = window.show();
+            save_layout(app, true);
+        }
+        None => {
+            let Some(server) = app.try_state::<OverlayServer>().map(|server| server.0.clone()) else { return };
+            let app = app.clone();
+            std::thread::spawn(move || match build_overlay(&app, &server, saved_lang(&app), true) {
+                Ok(()) => {
+                    save_layout(&app, true);
+                    emit_overlay_state(&app);
+                }
+                Err(error) => eprintln!("无法重建悬浮窗:{error}"),
+            });
+            return;
+        }
+    }
+    emit_overlay_state(app);
+}
+
+/// 两个窗口共用服务器事件权限;悬浮窗只多一个解锁时拖动抓手用的拖动权限,其余窗口控制只给主窗口。
 fn allow_server(app: &AppHandle, server: &Url) -> tauri::Result<()> {
     let origin = server.origin().ascii_serialization();
     let id: String = origin.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -303,6 +418,12 @@ fn allow_server(app: &AppHandle, server: &Url) -> tauri::Result<()> {
             .remote(format!("{origin}/*"))
             .windows(["main", "overlay"])
             .permission("core:event:default"),
+    )?;
+    app.add_capability(
+        CapabilityBuilder::new(format!("server-overlay-{id}"))
+            .remote(format!("{origin}/*"))
+            .windows(["overlay"])
+            .permission("core:window:allow-start-dragging"),
     )?;
     app.add_capability(
         CapabilityBuilder::new(format!("server-main-{id}"))
@@ -350,26 +471,28 @@ fn on_menu(app: &AppHandle, id: &str) {
     let overlay = app.get_webview_window("overlay");
     match id {
         "show" => show_main(app),
-        "overlay" => {
-            if let Some(window) = overlay {
-                let _ = if window.is_visible().unwrap_or(false) { window.hide() } else { window.show() };
-            }
-        }
+        "overlay" => toggle_overlay(app),
         // 交给网页切换并保存「全部成员 / 只显示说话者」
         "overlay-mode" => {
             let _ = app.emit_to("main", "desktop-overlay-mode", ());
         }
-        // 解锁后显示边框,可拖动和调整大小;再点一次锁定并恢复穿透
+        // 解锁后由网页显示虚线框与拖动抓手,可拖动和调整大小(不出系统标题栏);再点一次锁定并恢复穿透
         "overlay-move" => {
             if let Some(window) = overlay {
-                let unlocked = !OVERLAY_UNLOCKED.fetch_xor(true, Ordering::Relaxed);
                 let _ = window.show();
-                let _ = window.set_decorations(unlocked);
-                let _ = window.set_resizable(unlocked);
-                let _ = window.set_ignore_cursor_events(!unlocked);
+                let unlocked = !OVERLAY_UNLOCKED.load(Ordering::Relaxed);
+                set_unlocked(&window, unlocked);
+                // 锁定时记下拖好的位置与大小(不在拖动中逐像素写盘)
+                if !unlocked {
+                    save_layout(app, true);
+                }
+                emit_overlay_state(app);
             }
         }
         "server" => {
+            if let Some(window) = &overlay {
+                save_layout(app, window.is_visible().unwrap_or(true));
+            }
             // 清空旧地址后重启到本地连接页，同时销毁两个窗口及其来源授权。
             // 留下空文件而不是删除:程序目录里预置的 server.txt 只在没有这个文件时才采用
             match write_config(config_file(app), "") {
@@ -377,7 +500,12 @@ fn on_menu(app: &AppHandle, id: &str) {
                 Err(error) => eprintln!("无法清除已保存的服务器地址：{error}"),
             }
         }
-        "quit" => app.exit(0),
+        "quit" => {
+            if let Some(window) = &overlay {
+                save_layout(app, window.is_visible().unwrap_or(true));
+            }
+            app.exit(0);
+        }
         _ => {}
     }
 }
@@ -506,7 +634,8 @@ fn main() {
             };
             if let Some(server) = &server {
                 allow_server(&handle, server)?;
-                build_overlay(&handle, server, lang)?;
+                handle.manage(OverlayServer(server.clone()));
+                build_overlay(&handle, server, lang, false)?;
             }
             build_main(&handle, server.as_ref(), open.as_ref(), replacing.as_ref(), lang)?;
             build_tray(&handle, lang)?;
@@ -536,15 +665,29 @@ fn main() {
             // 语音设置里的「调整悬浮窗位置」,与托盘菜单同一操作
             let overlay_handle = handle.clone();
             app.listen_any("desktop-overlay-move", move |_| on_menu(&overlay_handle, "overlay-move"));
+            // 顶栏悬浮窗按钮:与托盘「显示/隐藏悬浮窗」同一操作
+            let toggle_handle = handle.clone();
+            app.listen_any("desktop-overlay-toggle", move |_| toggle_overlay(&toggle_handle));
+            // 主窗口或悬浮窗网页(重新)加载后回报当前显隐与解锁状态
+            let ready_handle = handle.clone();
+            app.listen_any("desktop-overlay-ready", move |_| emit_overlay_state(&ready_handle));
             hotkey::spawn(handle, keys.clone());
             Ok(())
         })
-        // 关闭主窗口只是隐藏到托盘,语音不断开
+        // 关闭主窗口只是隐藏到托盘,语音不断开;关闭悬浮窗(如 Alt+F4)也只是锁定并收起,不销毁,随时能再打开
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+                if window.label() == "overlay" {
+                    api.prevent_close();
+                    let app = window.app_handle();
+                    if let Some(overlay) = app.get_webview_window("overlay") {
+                        hide_overlay(app, &overlay);
+                    }
+                    emit_overlay_state(app);
                 }
             }
         })
@@ -555,8 +698,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        deep_link, deep_link_arg, granted, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_target, probe, read_server, server_origin,
-        tray_labels,
+        clamp_layout, deep_link, deep_link_arg, granted, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
+        server_origin, tray_labels, OverlayLayout,
     };
     use std::{fs, io::{Read, Write}, net::TcpListener};
     use tauri::Url;
@@ -584,6 +727,43 @@ mod tests {
         migrate_old_config(&new);
         assert!(!new.join("server.txt").exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn overlay_layout_round_trips_and_falls_back() {
+        let layout = OverlayLayout { x: -1500.0, y: 40.5, width: 300.0, height: 500.0, visible: false };
+        assert_eq!(parse_layout(&serde_json::to_string(&layout).unwrap()), layout);
+        let defaults = OverlayLayout::default();
+        assert_eq!(defaults, OverlayLayout { x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: true });
+        // 缺字段只补那一项;类型不对、不是 JSON、空文件整份回落默认
+        assert_eq!(parse_layout(r#"{"x":100,"visible":false}"#), OverlayLayout { x: 100.0, visible: false, ..defaults });
+        for text in [r#"{"x":"100"}"#, r#"{"visible":1}"#, "null", "不是 JSON", ""] {
+            assert_eq!(parse_layout(text), defaults, "{text}");
+        }
+    }
+
+    #[test]
+    fn overlay_layout_is_clamped_to_connected_screens() {
+        // 主屏 1920×1040 工作区 + 左侧副屏(负坐标)
+        let both = [(0.0, 0.0, 1920.0, 1040.0), (-1280.0, 0.0, 1280.0, 1000.0)];
+        let on_second = OverlayLayout { x: -1200.0, y: 300.0, width: 300.0, height: 500.0, visible: true };
+        assert_eq!(clamp_layout(on_second, &both), on_second, "在副屏上保持原位");
+        // 拔掉副屏:回到主屏 (16, 16),大小与显隐保留
+        let primary = [(0.0, 0.0, 1920.0, 1040.0)];
+        assert_eq!(clamp_layout(on_second, &primary), OverlayLayout { x: 16.0, y: 16.0, ..on_second });
+        // 左上角压在工作区右下边界外、最小化时的 -32000、取不到显示器:都回到 (16, 16)
+        for (x, y) in [(1920.0, 10.0), (10.0, 1040.0), (-32000.0, -32000.0)] {
+            let moved = clamp_layout(OverlayLayout { x, y, ..on_second }, &primary);
+            assert_eq!((moved.x, moved.y), (16.0, 16.0), "{x},{y}");
+        }
+        assert_eq!((clamp_layout(on_second, &[]).x, clamp_layout(on_second, &[]).y), (16.0, 16.0));
+        // 尺寸夹到 160–800 × 100–1000
+        let tiny = clamp_layout(OverlayLayout { width: 20.0, height: 5.0, ..OverlayLayout::default() }, &primary);
+        assert_eq!((tiny.width, tiny.height), (160.0, 100.0));
+        let huge = clamp_layout(OverlayLayout { width: 5000.0, height: 4000.0, ..OverlayLayout::default() }, &primary);
+        assert_eq!((huge.width, huge.height), (800.0, 1000.0));
+        let hidden = clamp_layout(OverlayLayout { visible: false, ..OverlayLayout::default() }, &primary);
+        assert_eq!(hidden, OverlayLayout { visible: false, ..OverlayLayout::default() });
     }
 
     #[test]

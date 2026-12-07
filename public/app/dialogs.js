@@ -1,7 +1,7 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
 import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom,canShout, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
-import { gameName, setHtml } from '../overlay-view.js';
+import { gameName, overlayDefaults, setHtml } from '../overlay-view.js';
 
 export function initDialogs(ctx) {
   const {
@@ -239,7 +239,8 @@ export function initDialogs(ctx) {
       .map(([id, label]) => `<option value="${id}"${id === current ? ' selected' : ''}>${label}</option>`).join('');
     access.elements.countMinRole.innerHTML = privacyOptions('app.privacy.countAll', guild.countMinRole);
     access.elements.peekMinRole.innerHTML = privacyOptions('app.privacy.peekAll', guild.peekMinRole);
-    access.elements.countMinRole.disabled = access.elements.peekMinRole.disabled = rank(role) > rank('vp') && !ctx.state.superAdmin;
+    access.elements.hideMemberRoom.checked = guild.hideMemberRoom;
+    access.elements.countMinRole.disabled = access.elements.peekMinRole.disabled = access.elements.hideMemberRoom.disabled = rank(role) > rank('vp') && !ctx.state.superAdmin;
     // 专属域名前缀:站长,或站长允许时的频道所有者可编辑(禁用的输入框不随表单提交);没权限但已设前缀时只读显示网址
     const canSlug = Boolean(ctx.state.superAdmin || (role === 'owner' && ctx.state.allowGuildSlug));
     $('#guild-domain').hidden = !canSlug && !guild.slug;
@@ -287,7 +288,7 @@ export function initDialogs(ctx) {
   bindForm('#guild-access-form', async values => {
     const { name, intro, accent } = ctx.state.guild;
     const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy,
-      countMinRole: values.countMinRole, peekMinRole: values.peekMinRole });
+      countMinRole: values.countMinRole, peekMinRole: values.peekMinRole, ...(!$('#guild-access-form').elements.hideMemberRoom.disabled && { hideMemberRoom: values.hideMemberRoom === 'on' }) });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   bindForm('#external-policy-form', async values => {
@@ -675,7 +676,9 @@ export function initDialogs(ctx) {
     if (card.hidden) return;
     const member = members().find(item => item.id === card.dataset.target);
     if (!member) return closeProfile();
-    const location = member.room ? tr('app.profile.inRoom', { room: roomName(member.room) }) : tr(member.online ? 'app.status.online' : 'app.status.offline');
+    // 社区开了「成员列表不显示他人所在频道」时,他人的资料卡只写在线 / 离线
+    const showRoom = member.room && !(ctx.state.guild?.hideMemberRoom && member.id !== ctx.state.member?.id);
+    const location = showRoom ? tr('app.profile.inRoom', { room: roomName(member.room) }) : tr(member.online ? 'app.status.online' : 'app.status.offline');
     setText(card.querySelector('.pc-meta'), [location, talkLabel(member)].filter(Boolean).join(' · ') + (member.joinedAt ? tr('app.profile.joined', { date: ctx.joinedDate.format(member.joinedAt) }) : ''));
     const listening = member.room && member.room === ctx.state.member?.room && member.id !== ctx.state.member.id;
     card.querySelector('.volume')?.toggleAttribute('hidden', !listening);
@@ -833,6 +836,8 @@ export function initDialogs(ctx) {
     if (section) openUserSettings(section);
   };
   const keyLabels = { current: 'app.voice.talkHere', direct: 'app.voice.shout', all: 'app.voice.broadcast' };
+  // 悬浮窗外观的三个滑块:表单项名 → [overlayStyle 里的键, 显示单位]
+  const overlayInputs = { overlayScale: ['scale', '%'], overlayFontSize: ['fontSize', 'px'], overlayOpacity: ['opacity', '%'] };
   let capturing = null;
   function renderSettings() {
     showSection($('#settings-nav'), userSection);
@@ -848,6 +853,12 @@ export function initDialogs(ctx) {
       form.elements[name].nextElementSibling.textContent = `${settings[name]}%`;
     }
     form.elements.overlay.value = settings.overlay;
+    // 悬浮窗外观:滑块右侧显示当前值
+    for (const [name, [key, unit]] of Object.entries(overlayInputs)) {
+      form.elements[name].value = settings.overlayStyle[key];
+      form.elements[name].nextElementSibling.textContent = `${settings.overlayStyle[key]}${unit}`;
+    }
+    form.elements.overlayTheme.value = settings.overlayStyle.theme;
     form.elements.channelSounds.checked = settings.channelSounds;
     form.elements.ducking.checked = settings.ducking;
     renderAccents($('#accent-row'), localStorage.getItem('echo-accent') || '');
@@ -897,9 +908,20 @@ export function initDialogs(ctx) {
       settings.overlay = value;
       renderPip();
     }
+    // 悬浮窗外观:拖动或切换即推给桌面悬浮窗与网页置顶浮窗
+    if (Object.hasOwn(overlayInputs, name) || name === 'overlayTheme') {
+      settings.overlayStyle = { ...settings.overlayStyle, ...(name === 'overlayTheme' ? { theme: value } : { [overlayInputs[name][0]]: Number(value) }) };
+      renderPip();
+    }
     saveSettings();
     renderSettings();
     renderVoice();
+  };
+  $('#overlay-style-reset').onclick = () => {
+    settings.overlayStyle = { ...overlayDefaults };
+    saveSettings();
+    renderSettings();
+    renderPip();
   };
   $('#key-list').onclick = event => {
     const capture = event.target.closest('[data-capture]')?.dataset.capture;

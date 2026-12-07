@@ -34,7 +34,7 @@ const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/setup/s
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 300 : 12);
 // script-src 的哈希对应 index.html 中的首屏主题脚本。
 const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
-  + "script-src 'self' 'sha256-wCefHsOwfiArVUtW5yqOdebAu8jg5QIfdnGHM7JXZDk=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+  + "script-src 'self' 'sha256-3k6lV9Xd7p4lQBAnTMZ9luDLnjYnBSN9Kfc8pF2H+Vc=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
   + "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -81,14 +81,16 @@ function isAllowedOrigin(req) {
   return from.protocol === site.protocol && from.port === site.port && from.hostname === `${hit.slug}.${baseDomain()}`;
 }
 
-// 静态文件按修改时间缓存字节与 ETag:文件没改就不重复读盘和算摘要,改了刷新即生效
+// 静态文件按修改时间缓存字节与 ETag:文件没改就不重复读盘和算摘要,改了刷新即生效。
+// 页面去掉开发注释再下发(F12 里看不到):整行的注释连同换行一起删,行内的只删注释本身;只在文件改动后处理一次
 const assetCache = new Map();
 function assetFile(asset) {
   const url = new URL(`./public/${asset}`, import.meta.url);
   const { mtimeMs } = statSync(url);
   let entry = assetCache.get(asset);
   if (entry?.mtimeMs !== mtimeMs) {
-    const bytes = readFileSync(url);
+    const raw = readFileSync(url);
+    const bytes = asset.endsWith('.html') ? Buffer.from(raw.toString().replace(/^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*\r?\n/gm, '').replace(/<!--(?:(?!-->)[\s\S])*-->/g, '')) : raw;
     entry = { mtimeMs, bytes, etag: `"${createHash('sha256').update(bytes).digest('base64url').slice(0, 22)}"` };
     assetCache.set(asset, entry);
   }

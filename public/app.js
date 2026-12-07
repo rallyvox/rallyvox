@@ -3,7 +3,7 @@ import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } f
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
 import { setupTerms, termPresets } from './i18n/html.js';
 import { Voice, probeVoice, voiceDebug } from './voice.js';
-import { avatarInitial, avatarStyle, gameName, overlayHtml, setHtml } from './overlay-view.js';
+import { applyOverlayStyle, avatarInitial, avatarStyle, gameName, overlayDefaults, overlayHtml, setHtml } from './overlay-view.js';
 import { initDialogs } from './app/dialogs.js';
 import { initComposer } from './app/composer.js';
 import { initAlerts } from './app/alerts.js';
@@ -60,6 +60,8 @@ if (coarse) $('#settings-form [name=mode][value=ptt] + span').dataset.i18n = 'ap
 const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
 settings.keys = { ...defaultKeys, ...settings.keys };
 settings.noise = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, rnnoise: !coarse, ...settings.noise };
+// 悬浮窗外观(缩放、字号、深浅、背景不透明度):旧设置没有这一项时用默认值
+settings.overlayStyle = { ...overlayDefaults, ...settings.overlayStyle };
 // 桌面客户端(Tauri)才有的事件接口;普通浏览器里为 undefined
 const desktop = window.__TAURI__?.event;
 const saveSettings = () => {
@@ -375,7 +377,9 @@ function renderRoster() {
       lastGroup = group;
     }
     const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
-    const sub = talkLabel(member) || roomName(member.room) || (member.online ? tr('app.status.online') : tr('app.status.offline'));
+    // 社区开了「成员列表不显示他人所在频道」时,他人只显示说话态或在线 / 离线;频道树与同频道语音仍按 member.room
+    const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
+    const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
     const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${mutedMark(member)}${roleIcon(member)}`;
     const cls = `member-row ${member.online ? '' : 'offline'}`;
     const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}">${contents}</div>`;
@@ -677,7 +681,7 @@ $('#room-notice').onclick = event => {
 let pip;
 function overlayData() {
   const self = state.member;
-  return { lang, room: roomName(self?.room) || null, members: members().filter(member => self?.room && member.room === self.room), mode: settings.overlay };
+  return { lang, room: roomName(self?.room) || null, members: members().filter(member => self?.room && member.room === self.room), mode: settings.overlay, style: settings.overlayStyle };
 }
 let desktopOverlay;
 function renderPip() {
@@ -686,11 +690,14 @@ function renderPip() {
   if (data && data !== desktopOverlay) desktop.emit('desktop-overlay', JSON.parse(desktopOverlay = data));
   if (!pip) return;
   pip.document.documentElement.lang = lang;
+  applyOverlayStyle(pip.document.documentElement, settings.overlayStyle);
   const content = pip.document.querySelector('#ov');
   setHtml(content, overlayHtml(overlayData()));
   setText(pip.document.querySelector('#ov-mode'), settings.overlay === 'all' ? tr('app.overlay.all') : tr('app.overlay.speakers'));
 }
 $('#pip-toggle').onclick = async () => {
+  // 桌面端只切换原生透明悬浮窗(显隐由 Rust 回报 desktop-overlay-state),不再另开带浏览器边框的网页小窗
+  if (desktop) return desktop.emit('desktop-overlay-toggle');
   if (pip) return pip.close();
   if (!window.documentPictureInPicture) return notify(tr('app.overlay.unsupported'));
   pip = await documentPictureInPicture.requestWindow({ width: 240, height: 300 });
@@ -715,7 +722,10 @@ $('#obs-copy').onclick = async () => {
   if (!needMember()) return;
   try {
     const { key } = await api('/api/overlay-key', {});
-    const url = `${location.origin}/overlay?key=${key}&mode=${settings.overlay}`;
+    // 外观只附带与默认值不同的项,默认外观的链接与旧版一致
+    const style = { scale: 'scale', fontSize: 'fs', theme: 'theme', opacity: 'opacity' };
+    const extra = Object.entries(style).filter(([name]) => settings.overlayStyle[name] !== overlayDefaults[name]).map(([name, param]) => `&${param}=${settings.overlayStyle[name]}`).join('');
+    const url = `${location.origin}/overlay?key=${key}&mode=${settings.overlay}${extra}`;
     await navigator.clipboard.writeText(url);
     notify(tr('app.overlay.obsCopied'));
   } catch (error) {
@@ -2999,11 +3009,20 @@ if (desktop) {
     else if (held?.mode === action) stopTalk('desktop');
   });
   desktop.listen('desktop-overlay-ready', () => { desktopOverlay = undefined; renderPip(); });
+  // 原生悬浮窗显隐与解锁状态(托盘、顶栏按钮、关闭按钮都会改):同步顶栏按钮按下态与设置里「调整 / 锁定」按钮文案
+  desktop.listen('desktop-overlay-state', ({ payload: { visible, unlocked } }) => {
+    $('#pip-toggle').setAttribute('aria-pressed', visible);
+    const move = $('#overlay-move');
+    move.dataset.i18n = unlocked ? 'ui.lockOverlay' : 'ui.moveOverlay';
+    move.textContent = tr(move.dataset.i18n);
+  });
   desktop.listen('desktop-overlay-mode', () => {
     settings.overlay = settings.overlay === 'all' ? 'speaking' : 'all';
     saveSettings();
     renderPip();
   });
+  // 主窗口加载完也报一次就绪:Rust 回报悬浮窗当前显隐(启动时可能按上次保存的隐藏态创建)
+  desktop.emit('desktop-overlay-ready');
 }
 // 子模块(public/app/*.js)只经 ctx 取用主文件的函数与状态;可变状态用 getter / setter,其余是引用
 const ctx = {

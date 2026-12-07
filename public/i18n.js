@@ -53,6 +53,8 @@ export const zh = {
   'overlay.reconnecting': '连接中断,正在重连…',
   'overlay.noChannel': '未接入语音频道',
   'overlay.muted': '禁',
+  'overlay.lock': '锁定',
+  'overlay.lockHint': '锁定位置,恢复点击穿透',
   'voice.secureContext': '请在 localhost 或 HTTPS 中启用麦克风。',
   ...htmlZh, ...appZh, ...serverZh,
 };
@@ -106,6 +108,8 @@ export const en = {
   'overlay.reconnecting': 'Connection lost. Reconnecting…',
   'overlay.noChannel': 'No voice channel connected',
   'overlay.muted': 'Muted',
+  'overlay.lock': 'Lock',
+  'overlay.lockHint': 'Lock position and restore click-through',
   'voice.secureContext': 'Use localhost or HTTPS to enable your microphone.',
   ...htmlEn, ...appEn, ...serverEn,
 };

@@ -14,7 +14,6 @@
   <link rel="apple-touch-icon" href="/icon-192.png">
   <title data-i18n="product.name"></title>
   <script>
-    // 首屏前应用主题,避免闪烁
     document.documentElement.dataset.theme = localStorage.getItem('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const accent = localStorage.getItem('echo-accent') || localStorage.getItem('echo-guild-accent');
     if (accent) document.documentElement.style.setProperty('--accent', accent);
@@ -293,6 +292,8 @@
               <label><span data-i18n="ui.countMinRole"></span><select name="countMinRole"></select></label>
               <label><span data-i18n="ui.peekMinRole"></span><select name="peekMinRole"></select></label>
               <small class="admin-hint" id="guild-privacy-hint" data-i18n="ui.privacyHint"></small>
+              <label class="inline"><input type="checkbox" name="hideMemberRoom"><span data-i18n="ui.hideMemberRoom"></span></label>
+              <small class="admin-hint" data-i18n="ui.hideMemberRoomHint"></small>
               <button class="button primary" type="submit" data-i18n="ui.save"></button>
             </form>
             <!-- 频道权限组:OW / VP / 站长可增改删,MA 只读 -->
@@ -520,6 +521,15 @@
                 <label><input type="radio" name="overlay" value="all"><span data-i18n="ui.allMembers"></span></label>
                 <label><input type="radio" name="overlay" value="speaking"><span data-i18n="ui.speakersOnly"></span></label>
               </fieldset>
+              <!-- 悬浮窗外观:拖动即生效,桌面悬浮窗、网页置顶浮窗与复制的 OBS 链接共用 -->
+              <label class="volume-row"><span data-i18n="ui.overlayScale"></span><span class="volume"><input type="range" name="overlayScale" min="70" max="150" step="10"><span></span></span></label>
+              <label class="volume-row"><span data-i18n="ui.overlayFontSize"></span><span class="volume"><input type="range" name="overlayFontSize" min="11" max="20" step="1"><span></span></span></label>
+              <label class="volume-row"><span data-i18n="ui.overlayOpacity"></span><span class="volume"><input type="range" name="overlayOpacity" min="0" max="90" step="5"><span></span></span></label>
+              <fieldset class="seg"><legend data-i18n="ui.overlayTheme"></legend>
+                <label><input type="radio" name="overlayTheme" value="dark"><span data-i18n="ui.themeDark"></span></label>
+                <label><input type="radio" name="overlayTheme" value="light"><span data-i18n="ui.themeLight"></span></label>
+              </fieldset>
+              <button class="text-button" type="button" id="overlay-style-reset" data-i18n="ui.overlayReset"></button>
               <button class="button" type="button" id="overlay-move" hidden data-i18n="ui.moveOverlay"></button>
               <div class="obs-row"><button class="button" type="button" id="obs-copy" data-i18n="ui.copyObs"></button><small data-i18n="ui.obsHint"></small></div>
             </section>

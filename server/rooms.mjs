@@ -331,6 +331,13 @@ export const routes = {
       changes.push({ code: `log.${key}`, params: { value: { code: input[key] ? roles[input[key]].name : 'log.allRoles' } } });
       settings[key] = input[key];
     }
+    // 成员列表不显示他人所在频道(只显示在线 / 离线;频道树与语音仍按 peek 规则):与上两项同一权限口径
+    if (input.hideMemberRoom !== undefined && input.hideMemberRoom !== Boolean(g.settings.hideMemberRoom)) {
+      if (typeof input.hideMemberRoom !== 'boolean') reject(400, 'err.params');
+      if (rank(actor.role) > rank('vp') && !user.superAdmin) reject(403, 'err.privacyPermission');
+      changes.push({ code: input.hideMemberRoom ? 'log.settingOn' : 'log.settingOff', params: { value: { code: 'ui.hideMemberRoom' } } });
+      settings.hideMemberRoom = input.hideMemberRoom;
+    }
     // 挂机自动移动:独立开关 afkEnabled;超时 5–240 分钟;挂机频道须是本社区未隐藏的频道(空串清除)。开着时须选好挂机频道
     if (input.afkEnabled !== undefined) {
       if (typeof input.afkEnabled !== 'boolean') reject(400, 'err.params');
