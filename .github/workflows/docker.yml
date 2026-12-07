@@ -57,7 +57,7 @@ jobs:
       # 标签:main → latest;v1.2.3 → 1.2.3、1.2、stable(只有打 v* 标签才更新 stable);另附提交短哈希
       - name: 生成镜像标签
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
