@@ -424,25 +424,27 @@ const backupMs = Math.min(2_147_483_647, Number(process.env.BACKUP_INTERVAL_MS) 
 const backupKeep = Math.min(90, Math.max(1, Number(process.env.BACKUP_KEEP) || 7));
 // 给诊断接口的状态,不含目录路径
 export const backupStatus = { enabled: backupMs > 0, intervalHours: backupHours, keep: backupKeep, lastAt: null, lastSize: null, lastError: null };
-// 立即备份一次(定时任务与站长面板「立即备份」共用,导出到同一目录、按同一份数滚动保留);失败记进状态与最近错误后照旧抛出
-export function runBackupNow() {
+// 立即备份一次(定时任务与站长面板「立即备份」共用,导出到同一目录、按同一份数滚动保留);在工作线程里导出,不卡事件循环。
+// 失败记进状态与最近错误后照旧抛出;已有备份在跑时抛出带 busy 的错误(不算失败),由调用方决定回 409 还是跳过本轮
+export async function runBackupNow() {
   try {
-    const result = runOnlineBackup(store, backupDir, backupKeep);
+    const result = await runOnlineBackup(store.path, backupDir, backupKeep);
     Object.assign(backupStatus, { lastAt: result.at, lastSize: result.size, lastError: null });
     return result;
   } catch (error) {
-    backupStatus.lastError = scrub(error.message);
-    recordError('backup', error.message);
+    if (!error.busy) {
+      backupStatus.lastError = scrub(error.message);
+      recordError('backup', error.message);
+    }
     throw error;
   }
 }
-if (backupStatus.enabled) setInterval(guarded('在线备份', () => {
-  try {
-    runBackupNow();
-  } catch (error) {
-    console.error('在线备份失败', error.message);
-  }
-}), backupMs).unref();
+// 定时备份:上一份(或站长手动的)还没导完就跳过本轮
+if (backupStatus.enabled) setInterval(() => {
+  void runBackupNow().catch(error => {
+    if (!error.busy) console.error('在线备份失败', error.message);
+  });
+}, backupMs).unref();
 
 export const roomView = room => {
   const queue = queues.get(room.id);
@@ -733,8 +735,9 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const groups = g.settings.groups || [];
   const bans = canBanMembers(self, groups) && !skip.bans ? g.bans.map(banView) : undefined;
   const own = ownById.get(id);
-  // 插件配置只给 MA+,密钥只告知是否已设置
-  const plugins = isGlobal(self?.role) ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig(g)) } : undefined;
+  // 插件配置只给频道所有者与站长,密钥只告知是否已设置
+  const ownerView = self.role === 'owner' || Boolean(user?.superAdmin);
+  const plugins = ownerView ? { eve: (({ clientSecret, ...cfg }) => ({ ...cfg, hasSecret: Boolean(clientSecret) }))(eveConfig(g)) } : undefined;
   // 邀请与临时访客链接:MA 及以上或持「管理邀请」能力;非 OW / 站长只给绑定频道看得到的临时链接(看不到的私密频道的链接码不能外泄)
   const invites = canManageInvites(self, groups) && !skip.invites ? g.invites.filter(item => !(item.expiresAt && item.expiresAt < Date.now())
     && (item.kind !== 'temp' || self.role === 'owner' || user?.superAdmin || canSeeRoom(self, g.rooms.find(room => room.id === item.roomId), shared.guild, g.rooms))) : undefined;
@@ -744,8 +747,8 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   // 作战通知:目标、发布者与 MA+ 可见最近 24 小时的;外部推送地址只给 MA+
   const alerts = skip.alerts ? undefined : g.alerts.filter(alert => alertVisible(alert, self) && Date.now() - alert.at < 86_400_000).map(alert => alertView(alert, self));
   const webhooks = isGlobal(self?.role) ? (g.settings.webhooks || []).map(webhookView) : undefined;
-  // 外部接口令牌只给 MA+,不下发哈希
-  const botTokens = isGlobal(self?.role) ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
+  // 外部接口令牌只给频道所有者与站长,不下发哈希
+  const botTokens = ownerView ? (g.settings.botTokens || []).map(({ hash, ...entry }) => entry) : undefined;
   // 外部系统接管的三个开关(社区设置「外部对接与推送」):只给 MA+
   const externalPolicy = isGlobal(self?.role) ? { lockExternalIdentities: Boolean(g.settings.lockExternalIdentities), lockSyncedNames: Boolean(g.settings.lockSyncedNames), botCanRemoveProtected: Boolean(g.settings.botCanRemoveProtected) } : undefined;
   // 同设备多号提示:只给本社区 MA+ 或持「查看审计」能力的成员,只有成员 id

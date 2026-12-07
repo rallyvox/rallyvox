@@ -269,7 +269,8 @@ export function openStore(dir) {
     getFile: id => getFile.get(id),
     dropUnusedFiles,
     dropOrphanChatFiles: (olderThanMs = 3_600_000) => dropOrphanChat.run(Date.now() - olderThanMs).changes,
-    backup: target => vacuumInto(db, target),
+    // 数据库文件路径:在线备份在工作线程里另开连接导出(server/backup-worker.mjs),不占主线程
+    path: join(dir, 'guild.db'),
     close: () => db.close(),
   };
 }

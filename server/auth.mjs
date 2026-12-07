@@ -30,6 +30,8 @@ export async function hashPassword(password) {
   const hash = await derivePassword(password, salt);
   return `scrypt$${salt.toString('base64')}$${hash.toString('base64')}`;
 }
+// 登录时用户名不存在(或账号没设密码)就拿这份格式相同的假哈希照样跑一次 scrypt,响应耗时不暴露用户名是否存在
+const dummyHash = `scrypt$${randomBytes(16).toString('base64')}$${randomBytes(32).toString('base64')}`;
 async function checkPassword(password, stored) {
   const [, salt, hash] = String(stored || '').split('$');
   if (!salt || !hash) return false;
@@ -303,7 +305,8 @@ export async function register(res, input, username, device) {
 export async function login(res, input, username, device) {
   // 黑名单按社区隔离,只挡进入 / 重新加入对应社区,不挡登录本身
   const account = data.users.find(item => item.username === username);
-  if (!account || !(await checkPassword(String(input.password || ''), account.passwordHash))) reject(403, 'err.credentials');
+  const valid = await checkPassword(String(input.password || ''), account?.passwordHash || dummyHash);
+  if (!account || !valid) reject(403, 'err.credentials');
   const current = data.users.find(item => item.id === account.id);
   if (!current || current.passwordHash !== account.passwordHash || current.username !== username) reject(403, 'err.credentials');
   const next = startSession(res, current, input.remember, device, true);
@@ -590,6 +593,8 @@ export const routes = {
     const subject = g.members.find(item => item.id === input.member);
     if (!subject || subject.temp || subject.id === actor.id || subject.identities?.length || (actor.role !== 'owner' && !user.superAdmin)) reject(403, 'err.resetPassword');
     if (!allowed({ ...actor, superAdmin: user.superAdmin }, subject)) reject(403, 'err.resetPasswordCross');
+    // 开了邮箱验证且对方已绑邮箱:由本人用邮箱验证码自助找回,管理员不代为重置
+    if (emailVerifyRequired() && subject.email) reject(403, 'err.resetPasswordUseEmail');
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
     const password = Array.from({ length: 12 }, () => alphabet[randomInt(alphabet.length)]).join('');
     const passwordHash = await hashPassword(password);
@@ -597,11 +602,13 @@ export const routes = {
     const fresh = guildData(g.id);
     const current = fresh?.members.find(item => item.id === subject.id);
     const operator = fresh?.members.find(item => item.id === actor.id);
-    if (!current || current.passwordHash !== subject.passwordHash || !operator || !allowed({ ...operator, superAdmin: userById(actor.id)?.superAdmin }, current)) reject(409, 'err.resetPassword');
+    if (!current || current.passwordHash !== subject.passwordHash || !operator || !allowed({ ...operator, superAdmin: userById(actor.id)?.superAdmin }, current)
+      || (emailVerifyRequired() && current.email)) reject(409, 'err.resetPassword');
     const next = { ...userById(current.id), passwordHash, sessions: [] };
     persistGuild(fresh, withLog(fresh, operator, 'log.resetPassword', next), () => {});
     persist({ ...data, users: data.users.map(item => item.id === next.id ? next : item) });
-    closeRevokedStreams(next);
+    // 在线的本人收到明确提示(谁重置了密码),不静默断线
+    closeRevokedStreams(next, notice('notice.passwordReset', { name: operator.name }));
     notify();
     return reply(res, 200, { username: next.username || null, password });
   },

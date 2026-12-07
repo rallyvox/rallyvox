@@ -3,7 +3,7 @@
 use std::{
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,16 @@ struct Ptt {
 /// 默认键位与网页一致
 pub fn default_keys() -> Keys {
     Arc::new(Mutex::new(["F7", "F8", "F9"].map(|code| vk(code).unwrap())))
+}
+
+/// 两次改绑生效之间至少间隔
+const REBIND_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 网页发来的改绑是否生效(防恶意或被入侵的服务器页面在后台循环改绑、采样全局按键)。
+/// last 为上次生效的时间:还没有(进程启动后的第一次,网页同步 localStorage 里的键位)直接放行;
+/// 此后须主窗口在前台、且距上次生效满 2 秒,否则静默忽略
+pub fn allow_rebind(last: Option<Instant>, focused: bool, now: Instant) -> bool {
+    last.map_or(true, |last| focused && now.duration_since(last) >= REBIND_INTERVAL)
 }
 
 /// 忽略多余动作。三个固定动作须同时有效且键位互异，才替换现有绑定。
@@ -313,6 +323,28 @@ mod tests {
         }
         assert_eq!(parse_keys(r#"{"current":["F1","F2"],"direct":"F8","all":"F9"}"#), None);
         assert_eq!(parse_keys(r#"{"current":"F1","all":"F9"}"#), None);
+    }
+
+    #[test]
+    fn first_rebind_passes_even_when_unfocused() {
+        assert!(allow_rebind(None, false, Instant::now()));
+        assert!(allow_rebind(None, true, Instant::now()));
+    }
+
+    #[test]
+    fn later_rebinds_need_focus() {
+        let last = Instant::now();
+        // 失焦时哪怕隔了很久也不生效
+        assert!(!allow_rebind(Some(last), false, last + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn later_rebinds_are_rate_limited_to_two_seconds() {
+        let last = Instant::now();
+        assert!(!allow_rebind(Some(last), true, last));
+        assert!(!allow_rebind(Some(last), true, last + Duration::from_millis(1999)));
+        assert!(allow_rebind(Some(last), true, last + Duration::from_secs(2)));
+        assert!(allow_rebind(Some(last), true, last + Duration::from_secs(5)));
     }
 
     #[test]

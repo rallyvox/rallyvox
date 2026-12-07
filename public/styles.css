@@ -433,6 +433,8 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .hub-pane h3 { font-size: var(--fs-md); }
 /* 同一分区里上下两块:一条分隔线隔开 */
 .hub-section + .hub-section, .hub-form + .hub-section { padding-top: 16px; border-top: 1px solid var(--line); }
+/* 分区第一块按身份隐藏时(如外部接口令牌只给频道所有者与站长),紧跟的那块就是首块,不画分隔线 */
+.hub-pane > [hidden]:first-child + .hub-section { padding-top: 0; border-top: 0; }
 .hub-form > .button.primary { justify-self: start; min-width: 96px; }
 .hub-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .hub-back { justify-self: start; display: inline-flex; align-items: center; gap: 6px; }

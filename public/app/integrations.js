@@ -37,9 +37,10 @@ export function initIntegrations(ctx) {
     }
   }
 
-  // 外部接口令牌(MA+):列表只有前缀,明文只在创建后显示一次
+  // 外部接口令牌(频道所有者与站长):列表只有前缀,明文只在创建后显示一次
   function renderBotTokens() {
-    // 失去管理权限(被降级)后清掉令牌列表与刚生成的明文,不留旧数据在屏幕上
+    $('#bot-token-section').hidden = !ctx.state.botTokens;
+    // 不是频道所有者或站长(含被降级、移交)时隐藏整块,并清掉令牌列表与刚生成的明文,不留旧数据在屏幕上
     if (!ctx.state.botTokens) {
       setHtml($('#bot-token-list'), '');
       $('#bot-token-value').value = '';
@@ -73,7 +74,7 @@ export function initIntegrations(ctx) {
     if (item && await ctx.confirmBox(tr('app.bot.revokeConfirm', { name: item.name }), { danger: true })) api('/api/bot-tokens', { revoke: id }).catch(error => notify(error.message));
   };
 
-  // ===== EVE 集成设置(MA+) =====
+  // ===== EVE 集成设置(频道所有者与站长) =====
   let eveDraft;
   const eveRoles = ['member', 'vip', 'guest'];
   const roleOptions = (list, value) => list.map(role => `<option value="${role}"${role === value ? ' selected' : ''}>${ctx.roleLabel(role)}</option>`).join('');

@@ -344,6 +344,12 @@ export const zh = {
   'activate.username': '登录名',
   'activate.password': '新密码(选填)',
   'activate.passwordHint': '8–128 位;留空则直接登录,不改密码。',
+  // 安全加固(任务 45a)
+  'err.ownerOrAdmin': '只有频道所有者或站长能进行此操作。',
+  'err.botNoIdentity': '该成员没有绑定外部身份,外部接口不能为其签发登录链接。',
+  'err.backupBusy': '已有备份正在进行,请稍后再试。',
+  'err.resetPasswordUseEmail': '该成员已绑定邮箱,请让对方在登录页用邮箱验证码自助找回密码。',
+  'notice.passwordReset': '{name} 重置了你的密码,请用新密码重新登录。',
 };
 
 export const en = {
@@ -690,4 +696,9 @@ export const en = {
   'activate.username': 'Username',
   'activate.password': 'New password (optional)',
   'activate.passwordHint': '8–128 characters. Leave blank to sign in without changing it.',
+  'err.ownerOrAdmin': 'Only the channel owner or the server admin can do this.',
+  'err.botNoIdentity': 'This member has no linked external identity. The API cannot issue a sign-in link for them.',
+  'err.backupBusy': 'A backup is already running. Try again later.',
+  'err.resetPasswordUseEmail': 'This member has a linked email. Ask them to reset their password with an email code on the sign-in page.',
+  'notice.passwordReset': '{name} reset your password. Sign in again with the new password.',
 };

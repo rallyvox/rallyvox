@@ -380,7 +380,8 @@
             </div>
           </section>
           <section class="hub-pane" data-pane="integrations" hidden>
-            <div class="hub-section">
+            <!-- 外部接口令牌:只给频道所有者与站长(快照里有 botTokens 才显示) -->
+            <div id="bot-token-section" class="hub-section" hidden>
               <h3 class="truncate" data-i18n="ui.botTokens" data-i18n-title="ui.botTokens"></h3>
               <form id="bot-token-form" class="bot-token-form">
                 <label><span data-i18n="ui.botTokenName"></span><input name="name" maxlength="32" required></label>

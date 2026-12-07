@@ -6,8 +6,11 @@ mod hotkey;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 use tauri_plugin_notification::NotificationExt;
@@ -666,10 +669,23 @@ fn main() {
                     let _ = lang_handle.run_on_main_thread(move || apply_lang(&app, lang));
                 }
             });
-            // 网页启动和改键时同步键位(来自 localStorage 的 echo-settings.keys)
+            // 网页启动和改键时同步键位(来自 localStorage 的 echo-settings.keys)。启动后第一次直接生效;
+            // 此后须主窗口在前台且距上次生效满 2 秒(hotkey::allow_rebind),防服务器页面在后台循环改绑采样按键。
+            // 键位没变的(网页每次保存设置都会重发)不算一次改绑,免得调个音量就挡住紧接着的改键
+            let keys_handle = handle.clone();
+            let last_rebind = Mutex::new(None);
             app.listen_any("desktop-keys", move |event| {
-                if let Some(next) = hotkey::parse_keys(event.payload()) {
-                    *listener_keys.lock().unwrap() = next;
+                let Some(next) = hotkey::parse_keys(event.payload()) else { return };
+                let focused = keys_handle.get_webview_window("main").and_then(|window| window.is_focused().ok()).unwrap_or(false);
+                let mut last = last_rebind.lock().unwrap();
+                let mut keys = listener_keys.lock().unwrap();
+                if last.is_some() && *keys == next {
+                    return;
+                }
+                let now = Instant::now();
+                if hotkey::allow_rebind(*last, focused, now) {
+                    *last = Some(now);
+                    *keys = next;
                 }
             });
             let alert_handle = handle.clone();

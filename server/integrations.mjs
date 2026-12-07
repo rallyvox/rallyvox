@@ -211,10 +211,12 @@ function banMember(g, subject, actor, reason) {
   return ban;
 }
 
-// 只读运维诊断:只给计数、开关与告警,不含任何密钥、成员信息、聊天内容、地址与目录路径
+// 只读运维诊断:只给计数、开关与告警,不含任何密钥、成员信息、聊天内容、地址与目录路径。
+// 计数只算本社区(多租户下社区令牌看不到别的社区的在线与语音人数);最近运行错误只在单社区实例里给
 function diagnostics(g) {
   const sfu = sfuStatus();
-  const count = map => [...map.values()].reduce((total, connections) => total + connections.size, 0);
+  const ids = new Set(g.members.map(member => member.id));
+  const count = map => [...map].reduce((total, [id, connections]) => total + (ids.has(id) ? connections.size : 0), 0);
   const memory = process.memoryUsage();
   const checks = [
     sfuLocalOnly && { id: 'sfu_public_ip', level: 'warn', detail: 'SFU_PUBLIC_IP is unset or loopback while PUBLIC_ORIGIN is public; remote clients cannot reach voice' },
@@ -226,8 +228,9 @@ function diagnostics(g) {
   return {
     version, node: process.version, uptimeSec: Math.floor(process.uptime()),
     memoryMb: { rss: Math.round(memory.rss / 1_048_576), heapUsed: Math.round(memory.heapUsed / 1_048_576) },
-    counts: { guilds: data.guilds.length, members: g.members.length, online: streams.size, inVoice: presence.size, streams: count(streams), overlays: count(overlays), rooms: g.rooms.length },
-    sfu, backup: backupStatus, checks, recentErrors,
+    counts: { members: g.members.length, online: [...streams.keys()].filter(id => ids.has(id)).length, inVoice: [...presence.values()].filter(spot => spot.guildId === g.id).length,
+      streams: count(streams), overlays: count(overlays), rooms: g.rooms.length },
+    sfu, backup: backupStatus, checks, recentErrors: data.guilds.length <= 1 ? recentErrors : [],
   };
 }
 
@@ -686,6 +689,8 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       if (!subject || subject.temp) reject(404, 'err.memberMissing');
       if (botProtected(subject.role)) reject(403, 'err.botProtectedRole');
       if (sharedAccount(subject)) reject(403, 'err.botCrossGuild');
+      // 只给已绑定外部身份的成员签发(激活 / 找回外部同步的成员);纯本地注册的账号不属于外部系统,不能凭 memberId 拿到免密登录链接
+      if (!subject.identities?.length) reject(403, 'err.botNoIdentity');
       const now = Date.now();
       for (const [key, item] of activateTokens) if (item.expiresAt < now) activateTokens.delete(key);
       if (activateTokens.size >= 1000) reject(429, 'err.botRate');
@@ -830,7 +835,7 @@ export const early = {
     const subject = g && entry.expiresAt > Date.now() && g.members.find(item => item.id === entry.memberId);
     if (!subject) return back('#eve_err=state');
     // 签发后的 15 分钟内对方可能已升为受保护身份或加入了别的社区:消费时按最新数据再核一遍(与签发时同一条规则)
-    if (botProtected(subject.role) || sharedAccount(subject)) return back('#eve_err=state');
+    if (botProtected(subject.role) || sharedAccount(subject) || !subject.identities?.length) return back('#eve_err=state');
     if (banned(g, subject.name, device, subject.id, subject.devices, subject.identities)) return back('#eve_err=banned');
     // 重设密码只对有登录名的账号生效(单端顶号本就作废其他会话);账号 id、语音时长与身份照旧
     const account = startSession(res, { ...subject, lastGuildId: g.id, ...(passwordHash && subject.username && { passwordHash }) }, true, device, true);
@@ -842,9 +847,9 @@ export const early = {
 };
 
 export const routes = {
-  '/api/bot-tokens': ({ res, input, actor, g }) => {
-    // 外部接口令牌:MA 及以上创建 / 吊销;明文只在创建时返回一次,库里只存摘要
-    if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+  '/api/bot-tokens': ({ res, input, actor, user, g }) => {
+    // 外部接口令牌:令牌拿到的是社区完整视角,只有频道所有者或站长能创建 / 吊销;明文只在创建时返回一次,库里只存摘要
+    if (actor.role !== 'owner' && !user.superAdmin) reject(403, 'err.ownerOrAdmin');
     const list = g.settings.botTokens || [];
     const save = (botTokens, code, name) => persistGuild(g, withLog({ ...g, settings: { ...g.settings, botTokens } }, actor, code, null, name));
     if (input.revoke !== undefined) {
@@ -859,7 +864,8 @@ export const routes = {
     if (!name || !scopes.length || scopes.some(scope => !botScopes.includes(scope))) reject(400, 'err.params');
     if (list.length >= 10) reject(409, 'err.botTokenLimit');
     const token = `rvx_bot_${randomBytes(32).toString('base64url')}`;
-    const { hash, ...entry } = { id: randomUUID(), name, prefix: token.slice(0, 12), hash: digest(token), scopes, by: actor.name, createdAt: Date.now(), lastUsedAt: null };
+    // byId:创建者账号 id(by 是可改的昵称,只作展示)
+    const { hash, ...entry } = { id: randomUUID(), name, prefix: token.slice(0, 12), hash: digest(token), scopes, by: actor.name, byId: actor.id, createdAt: Date.now(), lastUsedAt: null };
     save([...list, { ...entry, hash }], 'log.botTokenCreate', name);
     notify();
     return reply(res, 201, { token, entry });
@@ -891,8 +897,9 @@ export const routes = {
     if (next.role === 'guest' && actor.role !== 'guest') demoteGuest(g, actor.id);
     if (next.role !== actor.role || next.scope !== actor.scope) evictUnwelcome(g, [actor.id]);
   },
-  '/api/plugins/eve': ({ input, actor, g }) => {
-    if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+  // EVE 集成的配置、解析与立即同步:只有频道所有者或站长(规则能把 VP / MA 判为未命中而移出或降级)
+  '/api/plugins/eve': ({ input, actor, user, g }) => {
+    if (actor.role !== 'owner' && !user.superAdmin) reject(403, 'err.ownerOrAdmin');
     const current = eveConfig(g);
     const pick = (value, list) => (list.includes(value) ? value : reject(400, 'err.params'));
     const digits = value => (/^\d{1,12}$/.test(String(value ?? '')) ? String(value) : reject(400, 'err.params'));
@@ -921,8 +928,8 @@ export const routes = {
     if (cfg.enabled && !cfg.clientId) reject(400, 'err.eveClientId');
     persistGuild(g, withLog({ ...g, settings: { ...g.settings, plugins: { ...g.settings.plugins, eve: cfg } } }, actor, 'log.eveConfig'));
   },
-  '/api/plugins/eve/resolve': async ({ res, input, actor, g }) => {
-    if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+  '/api/plugins/eve/resolve': async ({ res, input, actor, user }) => {
+    if (actor.role !== 'owner' && !user.superAdmin) reject(403, 'err.ownerOrAdmin');
     const type = ['corp', 'alliance'].includes(input.type) ? input.type : reject(400, 'err.params');
     const query = text(input.query, 64);
     if (!query) reject(400, 'err.params');
@@ -937,8 +944,8 @@ export const routes = {
     if (!found) reject(404, 'err.eveNotFound');
     return reply(res, 200, found);
   },
-  '/api/plugins/eve/sync': async ({ res, actor, g }) => {
-    if (!isGlobal(actor.role)) reject(403, 'err.manageGuild', termParams(g.settings));
+  '/api/plugins/eve/sync': async ({ res, actor, user, g }) => {
+    if (actor.role !== 'owner' && !user.superAdmin) reject(403, 'err.ownerOrAdmin');
     limitMember(eveSyncAttempts, actor.id, 60_000, 3, 'err.eveRate');
     try {
       return reply(res, 200, await eveSync(g, actor));

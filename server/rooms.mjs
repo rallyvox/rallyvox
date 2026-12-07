@@ -12,6 +12,7 @@ import { listenMax, memberMax, roomMax } from './core.mjs';
 import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
+import { vacuumAsync } from './backup.mjs';
 
 const signalAttempts = registerLimiter(new Map(), 10_000);
 const voiceOfferAttempts = registerLimiter(new Map(), 60_000);
@@ -943,13 +944,15 @@ export const routes = {
     return reply(res, 200, adminOverview(user));
   },
   // 立即在线备份:与定时备份同一目录、同一份数滚动保留;只回文件名,不回服务器路径
-  '/api/admin/backup-now': ({ res, user }) => {
+  // 导出在工作线程里跑,期间照常响应其他请求;已有备份(含定时的、下载快照)在跑时回 409
+  '/api/admin/backup-now': async ({ res, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');
     limitMember(backupAttempts, user.id, 60_000, 2, 'err.attempts');
     let result;
     try {
-      result = runBackupNow();
+      result = await runBackupNow();
     } catch (error) {
+      if (error.busy) reject(409, 'err.backupBusy');
       console.error('立即备份失败', error.message);
       reject(500, 'err.backupFailed');
     }
@@ -1041,13 +1044,19 @@ export const early = {
       .sort((a, b) => rank(a.role) - rank(b.role) || a.name.localeCompare(b.name));
     return reply(res, 200, { guildId: g.id, guildName: guildView(g).name, ownerId: g.settings.ownerId || null, members });
   },
-  // 下载数据库快照:VACUUM INTO 导出到系统临时目录的一次性文件,流式发出;读完、出错或客户端中断都会关掉读流并删掉临时文件
-  'GET /api/admin/backup-download': ({ res, member }) => {
+  // 下载数据库快照:VACUUM INTO(工作线程)导出到系统临时目录的一次性文件,流式发出;读完、出错或客户端中断都会关掉读流并删掉临时文件。
+  // 已有备份在跑时回 409
+  'GET /api/admin/backup-download': async ({ res, member }) => {
     if (!member) reject(401, 'err.join', termParams());
     if (!member.superAdmin) reject(403, 'err.superAdminOnly');
     limitMember(downloadAttempts, member.id, 60_000, 3, 'err.attempts');
     const file = join(tmpdir(), `rallyvox-snap-${Date.now()}-${randomBytes(4).toString('hex')}.db`);
-    store.backup(file);
+    try {
+      await vacuumAsync(store.path, file);
+    } catch (error) {
+      if (error.busy) reject(409, 'err.backupBusy');
+      throw error;
+    }
     const now = new Date();
     const pad = value => String(value).padStart(2, '0');
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;

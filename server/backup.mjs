@@ -1,13 +1,32 @@
-// 在线备份:定时任务用的 runOnlineBackup,以及部署脚本 / 运维手动执行的命令行入口
+// 在线备份:工作线程导出 vacuumAsync、定时任务用的 runOnlineBackup,以及部署脚本 / 运维手动执行的命令行入口
 //   node server/backup.mjs <数据目录> <目标文件>
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { vacuumInto } from '../store.mjs';
 
+// 进程内单飞:同一时刻只跑一份导出(定时备份、立即备份、下载快照共用),防连续触发打满磁盘 IO
+let backupInFlight = false;
+// 在工作线程里另开连接执行 VACUUM INTO(大库要几秒到几十秒,放主线程会卡住信令、SSE 心跳与开麦)。
+// 已有导出在跑时抛出带 busy 的错误,由调用方决定回 409 还是跳过本轮
+export async function vacuumAsync(dbPath, target) {
+  if (backupInFlight) throw Object.assign(new Error('backup already running'), { busy: true });
+  backupInFlight = true;
+  try {
+    await new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./backup-worker.mjs', import.meta.url), { workerData: { dbPath, target } });
+      worker.once('error', reject);
+      worker.once('exit', code => (code === 0 ? resolve() : reject(new Error(`backup worker exited with code ${code}`))));
+    });
+  } finally {
+    backupInFlight = false;
+  }
+}
+
 // 导出到 dir/guild-YYYYMMDD-HHMMSS.db(本地时间;同一秒内重复则加序号),只保留最新的 keep 份
-export function runOnlineBackup(store, dir, keep) {
+export async function runOnlineBackup(dbPath, dir, keep) {
   mkdirSync(dir, { recursive: true });
   const at = Date.now();
   const now = new Date(at);
@@ -19,7 +38,7 @@ export function runOnlineBackup(store, dir, keep) {
   const same = existing.filter(name => name.startsWith(`guild-${stamp}`)).map(serial);
   const name = same.length ? `guild-${stamp}-${Math.max(...same) + 1}.db` : `guild-${stamp}.db`;
   const file = join(dir, name);
-  store.backup(file);
+  await vacuumAsync(dbPath, file);
   const order = name => name.slice(6, 21) + String(serial(name)).padStart(6, '0');
   const sorted = [...existing, name].sort((a, b) => (order(a) < order(b) ? -1 : 1));
   for (const old of sorted.slice(0, -keep)) rmSync(join(dir, old));

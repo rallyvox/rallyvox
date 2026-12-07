@@ -180,17 +180,17 @@ export function initDialogs(ctx) {
       fillGuild();
       guildSection = 'basic';
     }
-    // MA 及以上看全部分区;其他成员凭身份组能力只看对应分区:管理邀请 → 「准入与邀请」里的邀请与临时链接,
-    // 移出社区与拉黑 → 黑名单,查看审计 → 管理日志、语音日志与多号关联;一项都没有时只有只读概览
+    // MA 及以上看除「游戏集成」外的全部分区(游戏集成只给频道所有者与站长,即快照里有 plugins 时);其他成员凭身份组能力只看对应分区:
+    // 管理邀请 → 「准入与邀请」里的邀请与临时链接,移出社区与拉黑 → 黑名单,查看审计 → 管理日志、语音日志与多号关联;一项都没有时只有只读概览
     const self = ctx.state.member;
     const staff = isGlobal(self.role);
     const audit = canViewAudit(self, groupList());
     const tabs = { bans: canBanMembers(self, groupList()), logs: audit, voice: audit, alts: audit };
-    const allowed = { basic: true, access: staff || canManageInvites(self, groupList()), games: staff, integrations: staff, moderation: Object.values(tabs).some(Boolean) };
+    const allowed = { basic: true, access: staff || canManageInvites(self, groupList()), games: Boolean(ctx.state.plugins), integrations: staff, moderation: Object.values(tabs).some(Boolean) };
     const editable = Object.values(allowed).filter(Boolean).length > 1;
     if (!allowed[guildSection]) guildSection = 'basic';
     if (!tabs[modTab]) modTab = Object.keys(tabs).find(key => tabs[key]) || 'bans';
-    if (!staff) ctx.closeGameConfig();
+    if (!allowed.games) ctx.closeGameConfig();
     if (!audit) clearAudit();
     $('#guild-edit').classList.toggle('readonly', !editable);
     $('#guild-edit').classList.toggle('limited', editable && !staff);
@@ -762,7 +762,7 @@ export function initDialogs(ctx) {
       ${memberGroupList.length ? `<div class="pc-groups" title="${esc(tr('app.profile.groups', { groups: memberGroupList.map(group => group.name).join(tr('app.list.separator')) }))}">${memberGroupList.map(group => `<span class="badge group-badge"${group.color ? ` style="--badge:${group.color}"` : ''}><span class="truncate">${esc(group.name)}</span></span>`).join('')}</div>` : ''}
       <small class="pc-meta"></small>
       ${ctx.state.altUserIds?.includes(member.id) ? `<button class="text-button pc-alts" type="button" data-pc="alts">${tr('app.alts.profileHint')}</button>` : ''}
-      ${!self && isGlobal(ctx.state.member?.role) && ctx.state.plugins?.eve?.enabled ? '<details class="pc-eve" hidden></details>' : ''}
+      ${!self && isGlobal(ctx.state.member?.role) && ctx.state.guild?.eveLogin ? '<details class="pc-eve" hidden></details>' : ''}
       <span class="quality"></span>
       ${ctx.coarse && !self ? ctx.memberVolume(member) : ''}
       <div class="pc-actions${self ? " self" : ""}">${self ? `${ctx.state.account?.temp ? '' : `<button class="button primary" type="button" data-pc="edit">${tr("app.profile.edit")}</button>`}<button class="button danger" type="button" data-pc="logout">${tr('ui.logout')}</button>` : ''}${!self && ctx.state.member && !ctx.state.account?.temp && !member.temp ? `<button class="button" type="button" data-pc="dm">${tr('app.member.dm')}</button>` : ''}${!self && menuItems(member).some(item => item.action !== 'dm') ? `<button class="button" type="button" data-pc="manage">${tr('app.profile.manage')}</button>` : ''}</div>

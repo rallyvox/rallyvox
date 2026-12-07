@@ -6,7 +6,8 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 
 ## 1. Tokens
 
-- Created under **Community settings → Integrations → API tokens** (Server Admin `MA` and above). Up to 10 tokens per instance.
+- Created under **Community settings → Integrations → API tokens** (channel owner or site admin only: a token sees the whole community, including every hidden channel and private group). Up to 10 tokens per instance.
+- Since v0.8.1 only the channel owner or the site admin can create, view and revoke tokens. Tokens created earlier by a Head Admin (VP) or Server Admin (MA) keep working after the upgrade; channel owners should review the token list after upgrading and revoke any token they do not recognize.
 - Plaintext format: `rvx_bot_<43 chars>`, **shown once at creation time**. The server stores only the SHA-256 digest and displays the first 12 characters in the token list.
 - Scopes (at least one required):
 
@@ -51,6 +52,7 @@ Content-Type: application/json
 | 403 | `err.botLocalOnly` | `BOT_API_LOCAL_ONLY=1` is set and the request came through a reverse proxy or from a public address |
 | 403 | `err.botProtectedRole` | Target member is OW / VP / MA (VP / MA can be removed when the community allows it; see 3.5) |
 | 403 | `err.botCrossGuild` | Issuing an activation link for a member who also belongs to other communities (or is the site admin); see 3.4 |
+| 403 | `err.botNoIdentity` | Issuing an activation link for a member with no linked external identity (a local-only account); see 3.4 |
 | 403 | `err.banned` | The synced account, nickname or external identity is on this community's ban list (stops scheduled syncs from bringing banned players back) |
 | 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
@@ -80,7 +82,7 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 }
 ```
 
-`rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by MA or above and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
+`rooms` lists every channel in the community, including channels hidden from members who cannot join them (bot tokens are created by the channel owner or site admin only and treated as server-side integrations, so this list is not filtered by role). Do not forward it to regular members as is.
 
 `groups` lists every access group of the community (created under Community settings → Access & invites → Groups & permissions, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join; `seeMinRole` / `seeGroups` and `peekMinRole` / `peekGroups` are the channel's visibility and occupancy rules (see 3.16). `roleNames` holds this community's custom role display names (see 3.15), `{}` when none are set.
 
@@ -155,7 +157,7 @@ Send `{ "memberId": "<uuid>" }` or `{ "provider": "eve", "externalId": "9001" }`
 ```
 
 - Valid for **15 minutes**, **single-use**, held in server memory only (invalidated on server restart).
-- Protected roles (`OW` / `VP` / `MA`) cannot be activated (`403 err.botProtectedRole`). Neither can accounts that also belong to other communities or the site admin (`403 err.botCrossGuild`): one community's token must not issue a link that signs in to other communities, so these members sign in with their own username and password.
+- Protected roles (`OW` / `VP` / `MA`) cannot be activated (`403 err.botProtectedRole`). Neither can accounts that also belong to other communities or the site admin (`403 err.botCrossGuild`): one community's token must not issue a link that signs in to other communities, so these members sign in with their own username and password. Members with no linked external identity (local-only accounts that do not belong to the external system) cannot be activated either (`403 err.botNoIdentity`); any other member with a linked external identity can, including those who already set a local password. These rules are checked again against the latest data when the player confirms; if they no longer pass, the page redirects to `/#eve_err=state`.
 - **Members who forgot their password**: just issue a new activation link. For accounts with a username, the confirmation page shows an optional **New password** field (8–128 characters): fill it in to reset the password and sign in, or leave it blank to only sign in. The account id, voice time, external identities and groups are kept, so there is no need to delete and recreate the account. Synced accounts without a username do not see the field; they can set a username and password under Account and security after signing in.
 - Opening the link renders a confirmation page (`GET`, does **not** consume the token, preventing chat link-preview bots from burning it). Clicking Confirm submits a same-origin `POST /api/auth/activate` (`token` and the optional `password` form fields), which consumes the token, sets the login session cookie (signing out other sessions for that account), and redirects to `/`. An invalid new password returns `400 err.passwordLength` without using up the token.
 - On error after submission: expired/used redirects to `/#eve_err=state`; banned name/device redirects to `/#eve_err=banned`.
@@ -204,7 +206,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
 }
 ```
 
-- `counts`: registered `members`, `online` members, `inVoice` users, active SSE `streams`, OBS `overlays`, and `rooms`.
+- `counts`: this token's community only. Registered `members`, `online` members, `inVoice` users in this community's voice channels, active SSE `streams`, OBS `overlays`, and `rooms`.
 - `sfu`: whether `SFU_BIN` is configured (`enabled`), currently `running`, `workers` count, base UDP `port`, abnormal `restarts` since boot, `lastExitCode` (`null` if terminated by signal), and aggregated 5-second packet `stats` (`null` until first frame or right after exit).
 - `backup`: schedule settings, last backup timestamp/size (`null` after restart until next run), and `lastError` (cleared on next success).
 - `checks`: active warnings/errors only (empty array when healthy):
@@ -217,7 +219,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
   | `backup_failed` | `warn` | Most recent scheduled backup failed |
   | `turn_partial` | `warn` | Only one of `TURN_URLS` or `TURN_SECRET` is configured |
 
-- `recentErrors`: last 30 runtime errors in memory (`source`: `sfu`, `backup`, or `timer`), message capped at 160 chars with file paths scrubbed to `<path>`.
+- `recentErrors`: last 30 runtime errors in memory (`source`: `sfu`, `backup`, or `timer`), message capped at 160 chars with file paths scrubbed to `<path>`. Always an empty array when the server hosts more than one community, so a community token never sees other communities' errors.
 - Shares the 60 req/min per-token rate limit; poll at 5-second intervals or slower.
 
 ### 3.8 `POST /api/v1/members/sync-batch` (`members:write`)
