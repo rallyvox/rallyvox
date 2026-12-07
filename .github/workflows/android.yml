@@ -37,7 +37,7 @@ jobs:
           java-version: "17"
 
       # 缓存 Gradle,并校验 gradle-wrapper.jar 是官方发布的版本
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       # 版本号取仓库根目录 package.json(app/build.gradle.kts 同样读它)
       - name: 构建 APK
