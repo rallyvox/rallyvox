@@ -37,7 +37,9 @@ export function initAlerts(ctx) {
   const canPublishAlert = () => canPublishAlerts(ctx.state.member, ctx.state.groups);
   // 可选的集结 / 目标频道:管辖的频道;持「发布作战通知」能力(含 MA 及以上)的可选任意看得到的频道
   const wideAlerts = () => hasPerm(ctx.state.member, 'publishAlerts', ctx.state.groups);
-  const alertRooms = () => rooms().filter(room => wideAlerts() || manages(ctx.state.member, room));
+  const alertRooms = () => rooms().filter(room => wideAlerts() || manages(ctx.state.member, room, rooms()));
+  // 本社区看得到的身份组(看不到的私密组服务端已剔除)
+  const alertGroups = () => ctx.state.groups || [];
   const canManageAlert = alert => alert.by === ctx.state.member?.id || isGlobal(ctx.state.member?.role);
   const awaitingMe = alert => alertActive(alert) && alert.targeted && !alert.myResponse;
   const visibleAlerts = () => (ctx.state.member && ctx.state.alerts) || [];
@@ -54,6 +56,8 @@ export function initAlerts(ctx) {
   function alertScopeText(alert) {
     if (alert.scope.type === 'all') return tr('app.alert.scopeAll');
     if (alert.scope.type === 'roles') return alert.scope.roles.map(role => ctx.roleLabel(role)).join(tr('app.list.separator'));
+    // 按身份组:组已删除(或看不到)时显示兜底词条
+    if (alert.scope.type === 'groups') return alert.scope.groups.map(id => alertGroups().find(group => group.id === id)?.name || tr('app.groups.gone')).join(tr('app.list.separator'));
     return alert.scope.rooms.map(roomName).join(tr('app.list.separator'));
   }
 
@@ -241,7 +245,7 @@ export function initAlerts(ctx) {
     form.reset();
     const manageable = alertRooms();
     form.elements.room.replaceChildren(...manageable.map(room => new Option(room.name, room.id, false, room.id === (self.room && manageable.some(item => item.id === self.room) ? self.room : manageable[0]?.id))));
-    const types = wideAlerts() ? ['all', 'roles', 'rooms'] : ['rooms'];
+    const types = wideAlerts() ? ['all', 'roles', 'rooms', ...(alertGroups().length ? ['groups'] : [])] : ['rooms'];
     form.elements.scope.replaceChildren(...types.map(type => new Option(tr(`app.alert.scope.${type}`), type)));
     const local = new Date(serverNow() - new Date().getTimezoneOffset() * 60_000);
     form.elements.startAt.value = local.toISOString().slice(0, 16);
@@ -252,14 +256,14 @@ export function initAlerts(ctx) {
     form.elements.title.focus();
   }
 
-  // 按身份 / 按频道时列出可勾选项
+  // 按身份 / 按频道 / 按身份组时列出可勾选项
   function renderAlertPick() {
     const type = alertForm.elements.scope.value;
     const pick = $('#alert-pick');
     pick.toggleAttribute('hidden', type === 'all');
     const options = type === 'roles' ? Object.keys(roles).map(role => [role, ctx.roleLabel(role)])
-      : alertRooms().map(room => [room.id, room.name]);
-    pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
+      : type === 'groups' ? alertGroups().map(group => [group.id, group.name]) : alertRooms().map(room => [room.id, room.name]);
+    pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : type === 'groups' ? 'app.alert.pickGroups' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
   }
 
   $('#alerts-open').onclick = () => {
@@ -284,7 +288,7 @@ export function initAlerts(ctx) {
     const startAt = form.startAt.value ? new Date(form.startAt.value).getTime() + ctx.clockOffset : undefined;
     await api('/api/alert', {
       title: form.title.value, note: form.note.value, room: form.room.value, startAt, level: form.urgent.checked ? 'urgent' : 'normal',
-      external: form.external.checked, scope: { type, ...(type === 'roles' && { roles: picked }), ...(type === 'rooms' && { rooms: picked }) },
+      external: form.external.checked, scope: { type, ...(type === 'roles' && { roles: picked }), ...(type === 'rooms' && { rooms: picked }), ...(type === 'groups' && { groups: picked }) },
     });
     alertForm.hidden = true;
     notify(tr('app.alert.published'));

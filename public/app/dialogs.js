@@ -1,5 +1,6 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
 import { canBanMembers, canManageInvites, canManageRoom, canViewAudit, groupPermissions, hasPerm } from '../model.js';
+import { canPlaceRoom, maxRoomDepth, roomAncestors, roomDepth, scopeFits, sortRooms, underHidden } from '../model.js';
 import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
 import { gameName, overlayDefaults, setHtml } from '../overlay-view.js';
@@ -267,7 +268,7 @@ export function initDialogs(ctx) {
     const zones = timeZones.includes(guild.timeZone) ? timeZones : [...timeZones, guild.timeZone];
     form.elements.timeZone.replaceChildren(...zones.map(zone => new Option(zone === 'UTC' ? tr('app.guild.utcEve') : zone, zone)));
     form.elements.timeZone.value = guild.timeZone;
-    const open = rooms().filter(room => !room.hidden && !rooms().find(parent => parent.id === room.parent)?.hidden);
+    const open = rooms().filter(room => !underHidden(room, rooms()));
     form.elements.afkRoomId.innerHTML = `<option value="">${tr('app.afk.none')}</option>${open.map(room => `<option value="${esc(room.id)}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('')}`;
     form.elements.afkRoomId.value = guild.afkRoomId;
     form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${tr('app.afk.minutes', { count: value })}</option>`).join('');
@@ -516,8 +517,11 @@ export function initDialogs(ctx) {
   bindForm('#role-form', values => api('/api/role', values));
   bindForm('#room-form', async values => {
     if (roomImageData) await api('/api/upload', { purpose: 'room', room: values.room, data: roomImageData });
+    // 所属上级改了:先移动(排到新上级下的末尾),再按新位置保存其余设置(改名查重按新上级算)
+    const { listen, parent, ...rest } = values;
+    const before = rooms().find(item => item.id === values.room);
+    if (!$('#room-parent-field').hidden && parent !== (before.parent || '')) await api('/api/room-move', { room: values.room, parent: parent || null });
     // 监听来源:只有动过才提交(免得改个名字就把上级管理员配的来源冲掉)
-    const { listen, ...rest } = values;
     const pick = $('#room-listen');
     const listenFrom = [...pick.querySelectorAll(':checked')].map(input => input.value);
     // 权限组同理:只有动过才提交
@@ -536,7 +540,7 @@ export function initDialogs(ctx) {
     const field = $('#scope-field');
     field.hidden = !roles[role]?.scoped;
     if (field.hidden) return;
-    const options = rooms().filter(room => (role === 'ca' ? !room.parent : room.parent) && manages(ctx.state.member, room));
+    const options = rooms().filter(room => scopeFits(role, room, rooms()) && manages(ctx.state.member, room, rooms()));
     form.elements.scope.innerHTML = options.map(room => `<option value="${room.id}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('');
   }
   $('#role-form').elements.role.onchange = syncScope;
@@ -574,10 +578,13 @@ export function initDialogs(ctx) {
     box.closest('label').hidden = off;
     if (off) box.checked = false;
   }
+  // 频道按树的顺序(先序,同级按 order)与完整路径「顶级 / 二级 / 三级」
+  const treeOrder = (parent = null) => sortRooms(rooms().filter(room => (room.parent || null) === parent)).flatMap(room => [room, ...treeOrder(room.id)]);
+  const roomPath = room => [...roomAncestors(room, rooms()).reverse(), room].map(item => item.name).join(' / ');
   function openChannelDialog(parent) {
     const form = $('#channel-form');
-    const parents = rooms().filter(room => !room.parent && canManageRoom(ctx.state.member, room, groupList()));
-    form.elements.parent.innerHTML = `${hasPerm(ctx.state.member, 'manageRooms', groupList()) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(room.name) })}</option>`).join('')}`;
+    const parents = treeOrder().filter(room => roomDepth(room, rooms()) < maxRoomDepth && canManageRoom(ctx.state.member, room, groupList(), rooms()));
+    form.elements.parent.innerHTML = `${hasPerm(ctx.state.member, 'manageRooms', groupList()) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(roomPath(room)) })}</option>`).join('')}`;
     if (parent) form.elements.parent.value = parent;
     form.elements.minRole.innerHTML = minRoleOptions('');
     form.elements.hidden.checked = false;
@@ -624,7 +631,12 @@ export function initDialogs(ctx) {
     fillRoomGroups(form, room.allowedGroups || [], room.id === ctx.state.guild?.reception);
     form.elements.minRole.onchange();
     // 单向监听:只在转发模式下、且我还管理着别的频道时出现;只列出我同时管理的其他频道
-    const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item, groupList())) : [];
+    const sources = ctx.state.sfu ? rooms().filter(item => canSetListenFrom(ctx.state.member, room, item, groupList(), rooms())) : [];
+    // 所属上级(持「管理频道」能力):只列挪过去不超过 3 层、不是自己子孙的频道;保存时先移动再改设置
+    const parentField = $('#room-parent-field');
+    parentField.hidden = !hasPerm(ctx.state.member, 'manageRooms', groupList());
+    form.elements.parent.innerHTML = `<option value="">${tr('app.room.noParent')}</option>${treeOrder().filter(item => canPlaceRoom(room, item, rooms())).map(item => `<option value="${esc(item.id)}">${esc(roomPath(item))}</option>`).join('')}`;
+    form.elements.parent.value = room.parent || '';
     const pick = $('#room-listen');
     pick.hidden = !sources.length;
     pick.dataset.initial = sources.filter(item => room.listenFrom?.includes(item.id)).map(item => item.id).join();

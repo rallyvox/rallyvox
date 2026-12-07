@@ -178,7 +178,7 @@ export class Voice {
   updateDuck(self) {
     const rooms = this.state?.rooms;
     const speakers = !this.ducking ? [] : this.away ? this.state.voice.prioritySpeakers || []
-      : self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room), this.state.groups)).map(other => other.id) : [];
+      : self?.room ? this.state.members.filter(other => canHear(other, self, rooms) && isPrioritySpeaker(other, rooms.find(room => room.id === other.room), this.state.groups, rooms)).map(other => other.id) : [];
     if (speakers.length) {
       clearTimeout(this.duckTimer);
       this.duckTimer = null;
@@ -479,7 +479,7 @@ export class Voice {
     const now = Date.now();
     const room = self?.room && this.state.rooms.find(item => item.id === self.room);
     // 发送端粘滞:自由说话因安静停麦后的一小段时间里(见 holdSend),对同频道的人不摘轨道(麦克风已关,只发静音),再开口时不用等换轨道
-    const holding = this.mic && this.sendHold?.until > now && this.sendHold.room === self?.room && canSpeakIn(self, room);
+    const holding = this.mic && this.sendHold?.until > now && this.sendHold.room === self?.room && canSpeakIn(self, room, this.state.rooms);
     for (const [id, peer] of this.peers) {
       const other = this.state.members.find(item => item.id === id);
       const near = Boolean(room && other?.room === room.id);
@@ -496,7 +496,7 @@ export class Voice {
         this.routeAfter(holdMs);
       }
       if (peer.audio) {
-        const sticky = peer.heardUntil > now && near && canSpeakIn(other, room);
+        const sticky = peer.heardUntil > now && near && canSpeakIn(other, room, this.state.rooms);
         const muted = this.deafened || !(canHear(other, self, this.state.rooms) || sticky);
         this.applyVolume(peer.audio, id, muted);
         if (voiceDebug) this.debugListen(peer, 'peer', id, id, sticky, muted);
@@ -820,7 +820,7 @@ export class Voice {
       const other = id && this.state.members.find(item => item.id === id);
       // 粘滞槽位:对方刚因安静停麦(说话态已清空),服务端还给他留着槽位。同频道且仍有发言权就不静音,对方再开口时首包直接出声;
       // 离开频道、被禁言、频道模式收回发言权或槽位被清空,立即静音
-      const sticky = Boolean(other && !other.talking && room && other.room === room.id && canSpeakIn(other, room));
+      const sticky = Boolean(other && !other.talking && room && other.room === room.id && canSpeakIn(other, room, this.state.rooms));
       const muted = this.deafened || !other || !(canHear(other, self, this.state.rooms) || sticky);
       this.applyVolume(audio, id, muted);
       if (voiceDebug) this.debugListen(audio, 'slot', index, id, sticky, muted);

@@ -160,7 +160,7 @@ export function routeVoice() {
       const g = guildData(spot.guildId);
       const holder = g?.members.find(item => item.id === id);
       const room = g?.rooms.find(item => item.id === spot.room);
-      if (spot.slotHoldUntil > now && spot.slotHoldRoom === spot.room && holder && room && canSpeakIn(holder, roomView(room))) {
+      if (spot.slotHoldUntil > now && spot.slotHoldRoom === spot.room && holder && room && canSpeakIn(holder, roomView(room), g.rooms)) {
         holders.push({ id, guildId: spot.guildId, room: spot.room, talking: 'current', until: spot.slotHoldUntil });
       } else spot.slotHoldUntil = 0;
       continue;
@@ -170,7 +170,7 @@ export function routeVoice() {
     const member = g?.members.find(item => item.id === id);
     // 优先发言者(喊话 / 分层喊话 / 广播,或开着优先发言的频道管理者)和指挥(MA 及以上、该频道管理者)固定转发,不参与转发服务的音量竞争
     const room = member && g.rooms.find(item => item.id === spot.room);
-    if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups) || isGlobal(member.role) || Boolean(room && manages(member, room)) });
+    if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups, g.rooms) || isGlobal(member.role) || Boolean(room && manages(member, room, g.rooms)) });
   }
   speakers.sort((a, b) => (a.talking === 'current') - (b.talking === 'current') || rank(a.role) - rank(b.role) || a.since - b.since);
   // 粘滞者排在所有正在说话的人之后(槽位满了就让位),彼此间刚停麦的优先;不固定转发,指挥也一样
@@ -178,8 +178,11 @@ export function routeVoice() {
   scheduleHoldExpiry(holders.length ? Math.ceil(Math.min(...holders.map(holder => holder.until)) / 1000) * 1000 : Infinity);
   const candidates = [...speakers, ...holders];
   for (const [id, spot] of presence) {
-    const listener = { id, room: spot.room, listening: spot.listening || [] };
-    const rooms = guildData(spot.guildId)?.rooms || [];
+    const g = guildData(spot.guildId);
+    // 组内喊话按收听者在语音所在社区持有的身份组判断:漏带 groups 会让转发模式下谁都听不到组内喊话
+    const listenerMember = g?.members.find(item => item.id === id);
+    const listener = { id, room: spot.room, listening: spot.listening || [], groups: listenerMember?.groups || [] };
+    const rooms = g?.rooms || [];
     // 严格按社区隔离:只转发同一社区的说话者(别的社区的全员广播也听不到);
     // 粘滞槽位只留给同频道的人;经监听 / 旁听跨频道听到的不占粘滞
     const chosen = candidates.filter(speaker => speaker.guildId === spot.guildId && (speaker.until ? speaker.id !== id && speaker.room === spot.room : canHear(speaker, listener, rooms))).slice(0, sfuSlots).map(speaker => speaker.id);

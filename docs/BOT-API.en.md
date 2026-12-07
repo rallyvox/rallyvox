@@ -12,9 +12,9 @@ For **Alliance Auth**, **SeAT**, **Neucore**, or custom community portals to syn
 
 | Scope | Allowed Endpoints |
 | --- | --- |
-| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans`, `GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge`, `POST /api/v1/groups`, `POST /api/v1/role-names`, `POST /api/v1/rooms/:id/access` |
-| `alerts:write` | `POST /api/v1/alerts` |
+| `members:read` | `GET /api/v1/meta`, `GET /api/v1/members`, `GET /api/v1/bans`, `GET /api/v1/temp-links`, `GET /api/v1/alerts` |
+| `members:write` | `POST /api/v1/members/sync`, `POST /api/v1/members/sync-batch`, `POST /api/v1/members/activate`, `DELETE /api/v1/members/:id`, `POST /api/v1/bans`, `DELETE /api/v1/bans/:id`, `POST /api/v1/temp-links`, `DELETE /api/v1/temp-links/:id`, `POST /api/v1/temp-links/purge`, `POST /api/v1/groups`, `DELETE /api/v1/groups/:id`, `POST /api/v1/role-names`, `POST /api/v1/rooms/:id/access` |
+| `alerts:write` | `POST /api/v1/alerts`, `GET /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics` (read-only operational health; unchecked by default) |
 | `audit:read` | `GET /api/v1/alts`, `GET /api/v1/logs`, `GET /api/v1/voice-logs` (read-only security audit; unchecked by default) |
 
@@ -40,25 +40,27 @@ Content-Type: application/json
 | HTTP | Code | Meaning |
 | --- | --- | --- |
 | 400 | `err.params` | Missing/invalid parameters (including attempting to assign protected roles) |
-| 400 | `err.caScope` / `err.ca2Scope` | `ca` requires a top-level channel id; `ca2` requires a subchannel id |
+| 400 | `err.caScope` / `err.ca2Scope` | `ca` requires a top-level channel id; `ca2` requires a second-level channel id (third-level channels cannot be scopes) |
 | 401 | `err.botToken` | Missing, invalid, or revoked token |
 | 403 | `err.botScope` | Token lacks the required scope |
 | 400 | `err.groupName` | Empty access group name |
 | 400 | `err.roleName` | Role display name longer than 20 characters or containing control characters or `` < > & " ' ` `` (see 3.15) |
 | 400 | `err.seeNeedHidden` / `err.hiddenNeedRole` | A channel with a visibility rule cannot be unhidden / a channel without join or visibility rules cannot be hidden (see 3.16) |
-| 400 | `err.reception` | The reception channel cannot have join or visibility limits, and its parent cannot be hidden (see 3.16) |
+| 400 | `err.reception` | The reception channel cannot have join or visibility limits, and none of its parents can be hidden (see 3.16) |
+| 400 | `err.alertScope` | Invalid alert scope (for example an empty group list or a group from another community; see 3.6) |
 | 403 | `err.botLocalOnly` | `BOT_API_LOCAL_ONLY=1` is set and the request came through a reverse proxy or from a public address |
 | 403 | `err.botProtectedRole` | Target member is OW / VP / MA (VP / MA can be removed when the community allows it; see 3.5) |
 | 403 | `err.botCrossGuild` | Issuing an activation link for a member who also belongs to other communities (or is the site admin); see 3.4 |
 | 403 | `err.banned` | The synced account, nickname or external identity is on this community's ban list (stops scheduled syncs from bringing banned players back) |
 | 404 | `err.banMissing` | Ban entry not found |
 | 404 | `err.memberMissing` | Member not found |
-| 404 | `err.groupMissing` | The access group to rename does not exist |
+| 404 | `err.groupMissing` | The access group to rename or delete does not exist |
 | 404 | `err.roomMissing` | Channel not found |
 | 409 | `err.eveBoundOther` | An external character is already bound to another member (including more than one holder, or a holder in another community or the site admin; see 3.3) |
 | 409 | `err.groupDuplicate` / `err.groupLimit` | Duplicate access group name / already 100 groups |
+| 409 | `err.groupInUse` | The access group to delete is still used by channel rules (see 3.17) |
 | 409 | `err.roleNameDuplicate` | Two roles would share a display name (see 3.15) |
-| 409 | `err.memberLimit` | Instance reached the 500-member limit |
+| 409 | `err.memberLimit` | The community is full (500 members by default; the server can change it with `MEMBER_MAX`) |
 | 413 | `err.tooLarge` | Request body too large |
 | 429 | `err.botRate` | Rate limit exceeded |
 
@@ -177,7 +179,7 @@ Add `?deleteOrphan=1` (or `true`) to **physically delete** the account together 
 }
 ```
 
-- Omit `scope` to notify everyone; or use `{ "type": "roles", "roles": [...] }` or `{ "type": "rooms", "rooms": ["<room-id>"] }` (online members in those channels and their subchannels).
+- Omit `scope` to notify everyone; or use `{ "type": "roles", "roles": [...] }` , `{ "type": "rooms", "rooms": ["<room-id>"] }` (online members in those channels and their second- and third-level subchannels), or `{ "type": "groups", "groups": ["<group-id>"] }` (members holding any of the chosen groups; the list must be non-empty and contain only this community's groups, otherwise `400 err.alertScope`).
 - Omit `startAt` for immediate formup; allowed range is 5 minutes in the past to 7 days ahead. `level` is `normal` or `urgent`.
 - `external: true` also dispatches to configured Discord / Telegram / Slack / WeCom / DingTalk / Feishu webhooks.
 - Publisher name is the token name. Returns `201 { "alert": "<id>" }`.
@@ -306,7 +308,7 @@ Removed guests are disconnected from voice and the live connection right away an
 
 ### 3.13 `POST /api/v1/groups` (`members:write`)
 
-Creates or renames access groups in bulk, so your portal can set up its groups once and then assign them with `sync` / `sync-batch`. **Deleting is not offered** (so a mistake cannot wipe channel access); delete groups in the web UI under Community settings → Access & invites → Groups & permissions.
+Creates or renames access groups in bulk, so your portal can set up its groups once and then assign them with `sync` / `sync-batch`. Deleting uses `DELETE /api/v1/groups/:id` (see 3.17); groups still used by channel rules are not deleted.
 
 ```json
 { "groups": [{ "name": "Supers" }, { "id": "<group-id>", "name": "Scouts" }] }
@@ -371,13 +373,36 @@ Sets a channel's three independent access rules. Each rule is a minimum role plu
 
 - Only the fields you send change. Roles take `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip` (not `guest`); `""` or `null` clears them. Groups take an array of existing group ids in this community (up to 100); `[]` clears them. `hidden` is a boolean. Invalid values return `400 err.params`; an unknown channel returns `404 err.roomMissing`.
 - Consistency: a channel with a visibility rule is hidden automatically, and `hidden: false` then returns `400 err.seeNeedHidden` (on the web, Hide this channel is greyed out and stays checked, and the external rules are shown read-only). Hiding needs a join or visibility rule; `hidden: true` without either returns `400 err.hiddenNeedRole`, and clearing all rules unhides the channel.
-- The reception channel cannot have join or visibility limits, and its parent cannot be hidden (`400 err.reception`); occupancy rules are allowed.
-- After saving, anyone in the channel or its subchannels who may no longer stay is moved back to the reception channel with a notice, and online members' views update live. Each change writes one audit log entry (entries about hidden channels are shown only to members who can see them).
+- The reception channel cannot have join or visibility limits, and none of its parents can be hidden (`400 err.reception`); occupancy rules are allowed.
+- After saving, anyone in the channel or its subchannels (second and third level) who may no longer stay is moved back to the reception channel with a notice, and online members' views update live. Each change writes one audit log entry (entries about hidden channels are shown only to members who can see them).
 - Access groups used by any of the three rules cannot be deleted on the web (`409 err.groupInUse`). Returns `200`:
 
 ```json
 { "room": { "id": "<channel id>", "name": "War Room", "hidden": true, "minRole": "ma", "allowedGroups": [], "seeMinRole": null, "seeGroups": ["<group id>"], "peekMinRole": "vp", "peekGroups": ["<group id>"] }, "changed": true }
 ```
+
+### 3.17 `DELETE /api/v1/groups/:id` (`members:write`)
+
+Deletes an access group.
+
+- Unknown group: `404 err.groupMissing`. A group still used by any channel's join, visibility or occupancy rule returns `409 err.groupInUse` (groups in use are never force-deleted; remove the group from those rules with 3.16 or on the web first).
+- The group is removed from every member. Anyone talking thanks to the group's "shout across channels" or "priority speaker" permission, and anyone currently shouting to this group, is stopped on the spot. One audit log entry "API deleted access group" is written (entries about secret groups are shown only to members who can see them). Returns `200 { "ok": true }`.
+
+### 3.18 `GET /api/v1/alerts` (`alerts:write` or `members:read`)
+
+Lists this community's Rally Alerts, for bots that relay them incrementally or for dashboards.
+
+- `?active=1` (or `true`): only alerts still running (not closed, and within 2 hours after the start time).
+- `?since=<ms timestamp>`: only alerts published after `since` (`at > since`), oldest first (pass the last `at` as the next `since`). Without `since`, newest first.
+- `?limit=1–100`, default 50; non-numeric values return `400 err.params`. A community keeps its latest 50 alerts.
+- Only counts are returned, never the member IDs of targets or responses. Returns `200`:
+
+```json
+{ "alerts": [{ "id": "<alert-id>", "title": "Saturday 20:00 form-up", "note": "Bring your gear", "room": "<room-id>", "roomName": "Lobby", "startAt": 1763990000000, "level": "urgent",
+  "scope": { "type": "groups", "groups": ["<group-id>"] }, "byName": "Token name", "at": 1763980000000, "closedAt": null, "counts": { "ack": 3, "omw": 1, "no": 0, "pending": 8 } }] }
+```
+
+`scope` is the one used when publishing (`all` / `roles` / `rooms` / `groups`); `closedAt` is when the alert was closed by hand, or `null`.
 
 ## 4. Integration Guides
 

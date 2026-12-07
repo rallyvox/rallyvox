@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { canBanMembers, canEnter, canKickGuild, canManageInvites, canSeeRoom } from '../public/model.js';
 import { t } from '../public/i18n.js';
-import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
+import { backupStatus, banned, closeRevokedStreams, cookieName, data, defaultGuildId, digest, emailVerifyRequired, finishKick, guildData, guildIdsOf, guildLang, guildView, invite, limitMember, matches, memberMax, needsSetup, notice, notify, origin, overlays, ownerCode, persist, persistGuild, persistUser, pickGuild, purgeTemps, logMeta, registerLimiter, reject, reply, rootCookieDomain, secure, sendSystemMail, setupToken, snapshot, startSession, streams, termParams, text, trustProxy, userById, who, withLog } from './core.mjs';
 import { sfuStatus, sfuLocalOnly, voiceProbe } from './sfu.mjs';
 
 // ===== 账号:邀请注册、登录、退出、改密、会长恢复 =====
@@ -278,7 +278,7 @@ export async function register(res, input, username, device) {
     // 旧版无密码的会长账号用恢复码接管，保留原昵称。
     const legacyOwner = isOwner && g.members.find(item => item.role === 'owner');
     if (!legacyOwner && data.users.some(item => item.name.toLowerCase() === name.toLowerCase())) reject(409, 'err.nicknameTaken');
-    if (!legacyOwner && g.members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+    if (!legacyOwner && g.members.filter(item => !item.temp).length >= memberMax) reject(409, 'err.memberLimit', termParams(g.settings));
     return { entry, legacyOwner, guildId };
   }
   checkRegistration();
@@ -453,7 +453,7 @@ export function purgeGuildTemps(g, actor, input, visible) {
 }
 // 界面上管理临时链接的可见范围:OW 与站长不限,其余(MA / VP)只限绑定频道看得到的
 const tempScope = (actor, user, g) => (actor.role === 'owner' || user.superAdmin ? undefined : room => canSeeRoom(actor, room, guildView(g), g.rooms));
-// 凭临时链接免注册加入:昵称 1–128 字,重名自动加 #2… 后缀;按昵称 + 设备查本社区黑名单;每社区同时最多 200 名临时访客(不占 500 人永久名额)
+// 凭临时链接免注册加入:昵称 1–128 字,重名自动加 #2… 后缀;按昵称 + 设备查本社区黑名单;每社区同时最多 200 名临时访客(不占永久成员名额 MEMBER_MAX)
 async function tempJoin(res, input, device) {
   const link = liveTempLink(text(input.code, 64));
   if (!link) reject(403, 'err.tempExpired');

@@ -175,14 +175,14 @@ export const routes = {
   '/api/message': ({ input, actor, g }) => {
     const room = g.rooms.find(item => item.id === input.room);
     if (room && !canEnter(actor, room, guildView(g), g.rooms)) reject(403, 'err.channelMessages');
-    if (isMutedIn(actor, room)) reject(403, 'err.muted');
+    if (isMutedIn(actor, room, g.rooms)) reject(403, 'err.muted');
     if (!room) reject(400, 'err.messageRoom');
     const content = text(input.text, 500);
     const extras = messageExtras(actor, input, room.id, g);
     if (!content && !extras.image) reject(400, 'err.messageRoom');
     // @某人:以正文扫描为准(前端补全传入的 mentions 只要确实写在正文里,必然也会被扫描命中);@全体:MA+,CA/CA2 限管辖频道
     const mentions = scanMentions(content, actor, g);
-    const everyone = Boolean(input.everyone) && /@(全体成员|everyone)/.test(content) && manages(actor, room);
+    const everyone = Boolean(input.everyone) && /@(全体成员|everyone)/.test(content) && manages(actor, room, g.rooms);
     limitMember(messageAttempts, actor.id, 10_000, 5, 'err.messageRate');
     const message = { id: randomUUID(), author: actor.id, authorName: actor.name, room: room.id, text: content, at: Date.now(), ...extras,
       ...(mentions.length && { mentions }), ...(everyone && { everyone }) };
@@ -225,7 +225,7 @@ export const routes = {
     // 正在输入:只推给能看到该会话的其他在线成员,不存库
     const room = conversation(actor, input.room, g);
     const channel = g.rooms.find(item => item.id === room);
-    if (channel && isMutedIn(actor, channel)) reject(403, 'err.muted');
+    if (channel && isMutedIn(actor, channel, g.rooms)) reject(403, 'err.muted');
     if (!channel) dmAllowed(actor, room.split(':').find(id => id !== 'dm' && id !== actor.id));
     limitMember(typingAttempts, actor.id, 10_000, 10, 'err.typingRate');
     const payload = { room, member: actor.id, at: Date.now() };
@@ -277,7 +277,7 @@ export const routes = {
     if (channel) conversation(actor, found.room, g);
     else if (found.room !== dmKey(found.author, found.to) || ![found.author, found.to].includes(actor.id)) reject(403, 'err.deleteMessage');
     const author = g.members.find(item => item.id === found.author);
-    if (!canDeleteMessage(actor, found, channel, author, g.settings.groups)) reject(403, 'err.deleteMessage');
+    if (!canDeleteMessage(actor, found, channel, author, g.settings.groups, g.rooms)) reject(403, 'err.deleteMessage');
     // 回复过它的消息:引用快照只留 id 与已删除标记,不留正文和图片标记(内存窗口与库里同步抹除)
     const messages = g.messages.filter(item => item.id !== id)
       .map(item => (item.room === found.room && item.reply?.id === id ? { ...item, reply: { id, deleted: true } } : item));
@@ -320,7 +320,7 @@ export const routes = {
       next = { ...data, users: data.users.map(item => item.id === actor.id ? { ...item, avatar: id } : item) };
     } else if (input.purpose === 'room') {
       const room = g.rooms.find(item => item.id === input.room);
-      if (!room || !canManageRoom(actor, room, g.settings.groups) || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.manageRoom');
+      if (!room || !canManageRoom(actor, room, g.settings.groups, g.rooms) || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(403, 'err.manageRoom');
       old = room.image;
       next = { ...g, rooms: g.rooms.map(item => item.id === room.id ? { ...item, image: id } : item) };
     } else if (input.purpose === 'logo' || input.purpose === 'banner') {

@@ -3,12 +3,12 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
-import { activeSeconds, hasSeeRule, isGlobal, levelOf, maxGroups, roles, ruleGroups } from '../public/model.js';
-import { altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { activeSeconds, hasSeeRule, holdsReception, isGlobal, levelOf, maxGroups, roles, roomDescendants, ruleGroups, scopeFits } from '../public/model.js';
+import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
-import { publishAlert } from './alerts.mjs';
+import { alertActive, publishAlert } from './alerts.mjs';
 import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
-import { groupNames } from './rooms.mjs';
+import { dropGroupShout, dropGroupTalk, groupNames } from './rooms.mjs';
 
 // ===== EVE 集成(每个社区各自配置):角色归属刷新、规则同步、退团处置 =====
 const eveStates = new Map();
@@ -143,7 +143,7 @@ async function eveCallback(res, pending, code) {
       next = result.next;
     } else {
       if (cfg.authority !== 'builtin') eveFail('externalOnly');
-      if (g.members.filter(item => !item.temp).length >= 500) eveFail('memberLimit');
+      if (g.members.filter(item => !item.temp).length >= memberMax) eveFail('memberLimit');
       if (banned(g, holderUser.name, pending.device, holderUser.id, holderUser.devices, holderUser.identities)) eveFail('banned');
       const hit = eve.evaluate(cfg, [identity], g.rooms);
       if (!hit && cfg.unmatched !== 'guest') eveFail('notAllowed');
@@ -157,7 +157,7 @@ async function eveCallback(res, pending, code) {
   }
   // 新账号:外部接管模式不自动建号;内置规则模式按规则给身份,陌生人按策略拒绝或设为游客
   if (cfg.authority !== 'builtin') eveFail('externalOnly');
-  if (g.members.filter(item => !item.temp).length >= 500) eveFail('memberLimit');
+  if (g.members.filter(item => !item.temp).length >= memberMax) eveFail('memberLimit');
   const hit = eve.evaluate(cfg, [identity], g.rooms);
   if (!hit && cfg.unmatched !== 'guest') eveFail('notAllowed');
   const base = cfg.syncNickname ? eve.nickname(identity) : [...character.name].slice(0, 128).join('');
@@ -281,7 +281,7 @@ function syncMember(g, members, input) {
   let scope;
   if (roles[input.role].scoped) {
     const room = g.rooms.find(item => item.id === input.scope);
-    if (!room || (input.role === 'ca') !== !room.parent) reject(400, input.role === 'ca' ? 'err.caScope' : 'err.ca2Scope');
+    if (!scopeFits(input.role, room, g.rooms)) reject(400, input.role === 'ca' ? 'err.caScope' : 'err.ca2Scope');
     scope = room.id;
   }
   const given = input.identities === undefined ? null : botIdentities(input.identities);
@@ -308,7 +308,7 @@ function syncMember(g, members, input) {
     && !members.some(member => member.id === holders[0].id) ? holders[0] : null;
   if (!orphan && holders.some(user => !owners.has(members.find(member => member.id === user.id)))) reject(409, 'err.eveBoundOther');
   if (orphan && banned(g, orphan.name, null, orphan.id, orphan.devices, orphan.identities)) reject(403, 'err.banned', termParams(g.settings));
-  if (!existing && members.filter(item => !item.temp).length >= 500) reject(409, 'err.memberLimit', termParams(g.settings));
+  if (!existing && members.filter(item => !item.temp).length >= memberMax) reject(409, 'err.memberLimit', termParams(g.settings));
   if (!existing && !orphan) {
     const baseName = nick || [...externalId].slice(0, 128).join('');
     const name = uniqueName(baseName, undefined, members) || `${[...baseName].slice(0, 123).join('')}#${randomBytes(2).toString('hex')}`;
@@ -468,6 +468,34 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     notify();
     return reply(res, 200, { ok: true, purged });
   }
+  // 删身份组(members:write):仍被任一频道规则引用的不删(409,不强删在用组);成员身上的该组一并清掉,
+  // 靠它喊话 / 优先发言的人与正在对它组内喊话的人当场停麦
+  if (req.method === 'DELETE' && path.startsWith('/api/v1/groups/')) {
+    need('members:write');
+    const group = (g.settings.groups || []).find(item => item.id === tail('/api/v1/groups/'));
+    if (!group) reject(404, 'err.groupMissing');
+    if (g.rooms.some(room => ruleGroups(room).includes(group.id))) reject(409, 'err.groupInUse');
+    const members = g.members.map(item => (item.groups?.includes(group.id) ? { ...item, groups: item.groups.filter(id => id !== group.id) } : item));
+    dropGroupTalk(g, group, null);
+    dropGroupShout(g, group.id);
+    persistGuild(g, withLog({ ...g, members, settings: { ...g.settings, groups: g.settings.groups.filter(item => item !== group) } }, actor, 'log.botGroupDelete', { name: group.name }, '', {}, logMeta(g, [], [group.id])));
+    notify();
+    return reply(res, 200, { ok: true });
+  }
+  // 作战通知(alerts:write 或 members:read 任一):active=1 只要进行中的(未结束且未过 2 小时有效期);since=<ms> 只要 at > since 的,从旧到新(便于增量外推),
+  // 不带 since 时最新在前;limit 1–100(默认 50)。只给统计数字,不含目标与响应的成员 id
+  if (req.method === 'GET' && path === '/api/v1/alerts') {
+    if (!token.scopes.includes('alerts:write') && !token.scopes.includes('members:read')) reject(403, 'err.botScope');
+    const limit = Number(searchParams.get('limit') ?? 50);
+    const since = searchParams.get('since') === null ? null : Number(searchParams.get('since'));
+    if (!Number.isFinite(limit) || (since !== null && !Number.isFinite(since))) reject(400, 'err.params');
+    const count = Math.min(100, Math.max(1, Math.floor(limit)));
+    const active = ['1', 'true'].includes(searchParams.get('active'));
+    const sorted = g.alerts.filter(alert => !active || alertActive(alert)).sort((a, b) => a.at - b.at);
+    const picked = since === null ? sorted.slice(-count).reverse() : sorted.filter(alert => alert.at > since).slice(0, count);
+    return reply(res, 200, { alerts: picked.map(alert => ({ id: alert.id, title: alert.title, note: alert.note, room: alert.room, roomName: g.rooms.find(room => room.id === alert.room)?.name || '',
+      startAt: alert.startAt, level: alert.level, scope: alert.scope, byName: alert.byName, at: alert.at, closedAt: alert.closedAt ?? null, counts: alertCounts(alert) })) });
+  }
   if (req.method !== 'POST') reject(404, 'err.notFound');
   // 批量同步放宽到 256 KB(100 人的身份列表),其余接口仍是默认 32 KB
   const input = await body(req, path === '/api/v1/members/sync-batch' ? 262_144 : 32_768);
@@ -497,7 +525,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
     if (input.hidden === true && !see && !enter) reject(400, 'err.hiddenNeedRole');
     next.hidden = see || ((input.hidden ?? Boolean(room.hidden)) && enter) || undefined;
     const reception = receptionRoom(g);
-    if ((room.id === reception.id && (enter || next.hidden)) || (room.id === reception.parent && next.hidden)) reject(400, 'err.reception');
+    if ((room.id === reception.id && enter) || (holdsReception(room, reception, g.rooms) && next.hidden)) reject(400, 'err.reception');
     const same = key => JSON.stringify(next[key] ?? null) === JSON.stringify(room[key] ?? null);
     const role = value => ({ code: value ? roles[value].name : 'log.allRoles' });
     const groups = ids => (ids ? groupNames(g, ids) : { code: 'log.groupsNone' });
@@ -515,7 +543,7 @@ async function botRoute(req, res, path, searchParams, { token, g }) {
       // 改前或改后是隐藏频道的,日志只给看得到它的人(频道日后被删则只给 OW 与站长)
       const meta = logMeta({ ...g, rooms }, [room.id], [...ruleGroups(room), ...ruleGroups(next)]);
       persistGuild(g, withLog({ ...g, rooms }, actor, 'log.botRoomAccess', { name: room.name }, changes, {}, { ...meta, ...(room.hidden && { secret: true }) }));
-      const affected = new Set([room.id, ...g.rooms.filter(item => item.parent === room.id).map(item => item.id)]);
+      const affected = new Set([room.id, ...roomDescendants(room.id, g.rooms).map(item => item.id)]);
       evictUnwelcome(g, [...presence].filter(([, spot]) => affected.has(spot.room)).map(([id]) => id));
       notify();
     }

@@ -6,7 +6,7 @@ import { runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
-import { canBanMembers, canManageInvites, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups } from '../public/model.js';
+import { canBanMembers, canManageInvites, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
@@ -111,6 +111,14 @@ data.memberships = data.memberships.map(item => ({ ...item, role: legacyRoles[it
 // smtp / turn:站长面板的发信与中继热配置(null 表示回落环境变量);siteName:裸域名访问登录页时展示的站点名称
 // baseDomain:泛子域名根域名(空串回落 BASE_DOMAIN);allowGuildSlug:是否允许各社区频道所有者自己设专属域名前缀
 data.system = { defaultGuildId: 'default', allowUserCreateGuild: false, maxGuildsPerUser: 3, requireEmailVerify: false, siteName: '', smtp: null, turn: null, baseDomain: '', allowGuildSlug: false, ...data.system };
+// 可配置软上限(环境变量,默认不变,超出范围夹紧):单社区永久成员数、单社区频道数、个人旁听频道数
+const envLimit = (name, fallback, min, max) => {
+  const value = Number.parseInt(process.env[name], 10);
+  return Number.isNaN(value) ? fallback : Math.min(max, Math.max(min, value));
+};
+export const memberMax = envLimit('MEMBER_MAX', 500, 50, 5000);
+export const roomMax = envLimit('ROOM_MAX', 40, 10, 200);
+export const listenMax = envLimit('LISTEN_MAX', 2, 1, 8);
 // 全新空库:建默认社区与初始频道
 if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
 if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
@@ -139,7 +147,7 @@ export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName,
   slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g) });
 // 挂机自动移动:独立开关 afkEnabled(默认关),关掉时保留已选的挂机频道与超时(默认 30 分钟);挂机频道被删或改成隐藏(含上级隐藏)时按关闭处理
 export function afkConfig(g) {
-  const room = g.rooms.find(item => item.id === g.settings.afkRoomId && !item.hidden && !g.rooms.find(parent => parent.id === item.parent)?.hidden);
+  const room = g.rooms.find(item => item.id === g.settings.afkRoomId && !underHidden(item, g.rooms));
   return { afkEnabled: Boolean(g.settings.afkEnabled && room), afkRoomId: room?.id || '', afkMinutes: g.settings.afkMinutes || 30 };
 }
 // EVE 插件配置(默认值 + 已保存的部分);clientSecret 绝不下发
@@ -550,7 +558,9 @@ function stripGroups(member, hide) {
   return cache.get(key);
 }
 // 看不到的频道 id 也不能经旁听、喊话目标、频道监听来源漏出去
-const talkRoom = talking => (talking && talking !== 'current' && talking !== 'all' ? talking.replace(/^branch:/, '') : null);
+const talkRoom = talking => (talking && talking !== 'current' && talking !== 'all' && !talking.startsWith('group:') ? talking.replace(/^branch:/, '') : null);
+// 组内喊话的目标组:看不到的私密组不能经说话态漏出去
+const talkGroup = talking => (talking?.startsWith('group:') ? talking.slice(6) : null);
 // 社区里有隐藏频道或设了 peekMinRole 时,按本人能看到的频道与能窥视的语音位置过滤 rooms / members;返回 null 表示与共享视图相同(零开销快速路径)。
 // 同一次推送内按桶缓存:看得到全部频道与全部语音位置的人共用共享视图;其余按身份 | 管辖频道 | 所在频道 | 旁听分桶
 export function privacyView(self, lookup) {
@@ -562,7 +572,7 @@ export function privacyView(self, lookup) {
     const key = `temp|${roomId}|${self.room === roomId ? '' : self.id}`;
     if (!lookup.views.has(key)) {
       const members = shared.members.filter(member => member.room === roomId || member.id === self.id)
-        .map(member => ({ ...member, groups: [], listening: [], scope: null, ...(talkRoom(member.talking) && talkRoom(member.talking) !== roomId && { talking: null }) }));
+        .map(member => ({ ...member, groups: [], listening: [], scope: null, ...(((talkRoom(member.talking) && talkRoom(member.talking) !== roomId) || talkGroup(member.talking)) && { talking: null }) }));
       lookup.views.set(key, { key, rooms: rooms.filter(room => room.id === roomId).map(room => ({ ...room, parent: undefined, listenFrom: undefined })), members, groups: [] });
     }
     return lookup.views.get(key);
@@ -574,7 +584,9 @@ export function privacyView(self, lookup) {
   const roleKey = `${self.role}|${self.scope ?? ''}|${self.groups.filter(id => lookup.secret.has(id)).sort().join()}`;
   if (!lookup.full.has(roleKey)) lookup.full.set(roleKey, rooms.every(room => canPeekRoom({ ...self, room: null }, room, guild, rooms)));
   if (lookup.full.get(roleKey)) return null;
-  const key = `${roleKey}|${self.room ?? ''}|${self.listening.join()}`;
+  // 此刻有人在组内喊话时,本人是否持有被喊的组决定听不听得到(见下方 canHear),也要进分桶键
+  lookup.shouted ??= new Set(shared.members.map(member => talkGroup(member.talking)).filter(Boolean));
+  const key = `${roleKey}|${self.room ?? ''}|${self.listening.join()}|${self.groups.filter(id => lookup.shouted.has(id)).sort().join()}`;
   let view = lookup.views.get(key);
   if (view) return view;
   const seen = new Set(rooms.filter(room => canSeeRoom(self, room, guild, rooms)).map(room => room.id));
@@ -588,8 +600,10 @@ export function privacyView(self, lookup) {
     // 不在语音里的、在看得到且窥视得到的频道里的照常;正在向本人听得到的频道说话(喊话、单向监听、旁听)且所在频道看得到的,保留说话态
     if (member.room && !peek.has(member.room) && !(seen.has(member.room) && canHear(member, self, rooms))) return stripGroups(masked(member), hide);
     const target = talkRoom(member.talking);
-    if (!member.listening.some(id => !seen.has(id)) && !(target && !seen.has(target))) return stripGroups(member, hide);
-    return stripGroups({ ...member, listening: member.listening.filter(id => seen.has(id)), ...(target && !seen.has(target) && { talking: null }) }, hide);
+    // 喊向看不到的频道,或在对看不到的私密组喊话:抹掉说话态
+    const blind = Boolean((target && !seen.has(target)) || hide.has(talkGroup(member.talking)));
+    if (!member.listening.some(id => !seen.has(id)) && !blind) return stripGroups(member, hide);
+    return stripGroups({ ...member, listening: member.listening.filter(id => seen.has(id)), ...(blind && { talking: null }) }, hide);
   });
   const groups = hide.size ? shared.groups.filter(group => !hide.has(group.id)) : shared.groups;
   lookup.views.set(key, view = { key, rooms: visibleRooms, members, groups });
@@ -602,7 +616,7 @@ export function logMeta(g, roomIds = [], groupIds = []) {
   const ids = [...new Set(roomIds.filter(Boolean))];
   const secret = ids.some(id => {
     const room = g.rooms.find(item => item.id === id);
-    return Boolean(room && (room.hidden || g.rooms.find(item => item.id === room.parent)?.hidden));
+    return Boolean(room && underHidden(room, g.rooms));
   }) || groupIds.some(id => isSecretGroup(id, g.rooms));
   return { ...(ids.length && { roomIds: ids }), ...(groupIds.length && { groupIds: [...new Set(groupIds)] }), ...(secret && { secret: true }) };
 }
@@ -654,17 +668,17 @@ export function voiceOf(userId, viewGuildId) {
   // 说话 / 优先发言 / 旁听态一并给出:跨社区浏览时成员列表里没有本人的语音位置,底部语音条靠这里显示。
   // canTalk:按语音所在社区的身份与频道,此刻能不能在本频道讲话(跨社区浏览时前端拿不到那边的成员与频道,不用猜)
   const self = g.members.find(item => item.id === userId);
-  const view = { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room)) };
+  const view = { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms) };
   // 跨社区浏览时另给 prioritySpeakers:语音所在社区里此刻我听得到的优先发言者(喊话 / 广播 / 开着优先发言的频道管理者),前端据此压低其余人的音量。
   // 只在跨社区时算(同社区时前端按成员表自己算),免得每次推送都给每个在线的人扫一遍在线表
   if (viewGuildId !== undefined && viewGuildId !== g.id) {
-    const listener = { id: userId, room: spot.room, listening: spot.listening || [] };
+    const listener = { id: userId, room: spot.room, listening: spot.listening || [], groups: self?.groups || [] };
     view.prioritySpeakers = [];
     for (const [id, other] of presence) {
       if (!other.talking || other.guildId !== g.id || id === userId) continue;
       const member = g.members.find(item => item.id === id);
       const speaker = member && { ...member, room: other.room, talking: other.talking, priority: other.priority };
-      if (speaker && canHear(speaker, listener, g.rooms) && isPrioritySpeaker(speaker, g.rooms.find(item => item.id === other.room), g.settings.groups)) view.prioritySpeakers.push(id);
+      if (speaker && canHear(speaker, listener, g.rooms) && isPrioritySpeaker(speaker, g.rooms.find(item => item.id === other.room), g.settings.groups, g.rooms)) view.prioritySpeakers.push(id);
     }
   }
   return view;
@@ -785,8 +799,8 @@ function enforceTalking() {
     if (spot.talking !== 'current' && !spot.priority) continue;
     const room = g?.rooms.find(item => item.id === spot.room);
     // 优先发言随管理权一起收回(被降级、换了管辖频道);换频道、离开语音、掉线时在线位置整个重建,自然清零
-    if (spot.priority && !canPriority(member, room, g.settings.groups)) spot.priority = false;
-    if (spot.talking === 'current' && (!member || !room || !canSpeakIn(member, roomView(room)))) spot.talking = null;
+    if (spot.priority && !canPriority(member, room, g.settings.groups, g.rooms)) spot.priority = false;
+    if (spot.talking === 'current' && (!member || !room || !canSpeakIn(member, roomView(room), g.rooms))) spot.talking = null;
   }
 }
 

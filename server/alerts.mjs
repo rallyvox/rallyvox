@@ -1,12 +1,12 @@
 // 作战通知:发布、响应、催促 / 结束、到点提醒,以及六平台官方群机器人外推
 import { randomUUID } from 'node:crypto';
 import { t } from '../public/i18n.js';
-import { canPublishAlerts, canSeeRoom, hasPerm, isGlobal, manages, roles } from '../public/model.js';
+import { canPublishAlerts, canSeeRoom, hasPerm, isGlobal, isSecretGroup, manages, roles, roomDescendants, ruleGroups } from '../public/model.js';
 import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, origin, persist, persistGuild, presence, registerLimiter, reject, reply, sent, streams, tell, termParams, text, withLog } from './core.mjs';
 
 // ===== 作战通知 =====
 const alertLife = 2 * 3_600_000;
-const alertActive = alert => !alert.closedAt && Date.now() < (alert.startAt || alert.at) + alertLife;
+export const alertActive = alert => !alert.closedAt && Date.now() < (alert.startAt || alert.at) + alertLife;
 const alertAttempts = registerLimiter(new Map(), 60_000);
 // 只允许各平台官方地址,防止借服务器访问内网(SSRF)
 const webhookHosts = { discord: ['discord.com', 'discordapp.com'], telegram: ['api.telegram.org'], slack: ['hooks.slack.com'], wecom: ['qyapi.weixin.qq.com'], dingtalk: ['oapi.dingtalk.com'], feishu: ['open.feishu.cn', 'open.larksuite.com'] };
@@ -83,7 +83,7 @@ const alertSource = g => ({ guildId: g.id, guildName: guildView(g).name });
 export function publishAlert(g, actor, input, global, base) {
   // 看不到的隐藏密室不能选,按频道发时也不连带其中的隐藏二级频道(发布者能看到完整目标名单,免得借此探出密室里有谁)
   // 持「发布作战通知」能力的可选任意看得到的频道
-  const may = room => !actor.id || ((manages(actor, room) || hasPerm(actor, 'publishAlerts', g.settings.groups)) && canSeeRoom(actor, room, guildView(g), g.rooms));
+  const may = room => !actor.id || ((manages(actor, room, g.rooms) || hasPerm(actor, 'publishAlerts', g.settings.groups)) && canSeeRoom(actor, room, guildView(g), g.rooms));
   const title = text(input.title, 40);
   if (!title) reject(400, 'err.alertTitle');
   const room = g.rooms.find(item => item.id === input.room);
@@ -104,11 +104,18 @@ export function publishAlert(g, actor, input, global, base) {
   } else if (type === 'rooms') {
     const chosen = picked('rooms').map(id => g.rooms.find(item => item.id === id));
     if (!chosen.length || chosen.some(item => !item || !may(item))) reject(403, 'err.alertRoom');
-    // 按频道 = 发布时在这些频道(含子频道)里的在线成员
-    const inside = new Set(chosen.flatMap(item => [item.id, ...g.rooms.filter(kid => kid.parent === item.id && may(kid)).map(kid => kid.id)]));
+    // 按频道 = 发布时在这些频道(含二级、三级子频道)里的在线成员
+    const inside = new Set(chosen.flatMap(item => [item.id, ...roomDescendants(item.id, g.rooms).filter(may).map(kid => kid.id)]));
     scope = { type, rooms: chosen.map(item => item.id) };
     targets = g.members.filter(member => inside.has(presence.get(member.id)?.room));
-  } else reject(type === 'all' || type === 'roles' ? 403 : 400, type === 'all' || type === 'roles' ? 'err.alertPublish' : 'err.alertScope');
+  } else if (type === 'groups' && global) {
+    // 按身份组 = 持有任一所选组的本社区成员;界面发布者(非 OW)不能选自己看不到的私密组
+    const chosen = picked('groups');
+    if (!chosen.length || chosen.some(id => !(g.settings.groups || []).some(group => group.id === id))) reject(400, 'err.alertScope');
+    if (actor.id && actor.role !== 'owner' && chosen.some(id => isSecretGroup(id, g.rooms) && !actor.groups?.includes(id) && !g.rooms.some(room => ruleGroups(room).includes(id) && canSeeRoom(actor, room, guildView(g), g.rooms)))) reject(403, 'err.groupDenied');
+    scope = { type, groups: chosen };
+    targets = g.members.filter(member => chosen.some(id => member.groups?.includes(id)));
+  } else reject(['all', 'roles', 'groups'].includes(type) ? 403 : 400, ['all', 'roles', 'groups'].includes(type) ? 'err.alertPublish' : 'err.alertScope');
   if (input.external && !global) reject(403, 'err.alertExternal');
   // 临时访客是外部人员,不收作战通知
   const ids = targets.filter(member => !member.temp).map(member => member.id).filter(id => id !== actor.id);

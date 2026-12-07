@@ -224,6 +224,18 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 - `SFU_PUBLIC_IPS` 按请求的 `Host`(去端口、不分大小写)匹配,命中时把语音应答里的 UDP host 候选地址改成该入口的 IP;没匹配上的主机名(含 `PUBLIC_ORIGIN` 本身)照旧用 `SFU_PUBLIC_IP`。两项格式写错时服务端拒绝启动。
 - 不同域名的入口之间登录状态互不相通,换入口要重新登录;EVE SSO 回调、外部接口返回的激活链接与临时访客链接仍以 `PUBLIC_ORIGIN` 为准。
 
+**软上限(`MEMBER_MAX`、`ROOM_MAX`、`LISTEN_MAX`,可选)**
+
+不设时沿用默认值;填了超出范围的数会自动夹到范围内,改完重启生效。
+
+| 变量 | 含义 | 默认 | 范围 |
+| --- | --- | --- | --- |
+| `MEMBER_MAX` | 单个社区的永久成员数(邀请注册、凭频道号加入、外部接口同步与 EVE 登录都按它拦;临时访客另计,不占名额) | 500 | 50–5000 |
+| `ROOM_MAX` | 单个社区的频道数(含二级、三级频道) | 40 | 10–200 |
+| `LISTEN_MAX` | 每人同时旁听的频道数(只在开了音频转发时可用) | 2 | 1–8 |
+
+人数调大后请同时评估服务器配置与音频转发的槽位(`SFU_SLOTS`)。
+
 **外部接口加固(`BOT_API_LOCAL_ONLY`、`BOT_DELETE_ORPHAN`,可选)**
 
 - `BOT_API_LOCAL_ONLY=1`:外部接口(`/api/v1/*`)只答本机或内网直连的请求,经反向代理(带 `X-Forwarded-For` / `X-Real-IP`)或来自公网地址的请求在校验令牌之前就返回 403。外部成员管理系统须改走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://echo-guild:7419`)。

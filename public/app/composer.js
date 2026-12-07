@@ -159,7 +159,7 @@ export function initComposer(ctx) {
     const options = members().filter(member => member.id !== ctx.state.member.id && matchMention(member))
       .sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name)).slice(0, 8).map(member => ({ id: member.id, label: member.name, html: `${avatar(member)}<span class="truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true)}</span>` }));
     const everyone = tr('app.chat.everyone');
-    if (manages(ctx.state.member, room) && everyone.toLowerCase().includes(found.query)) options.unshift({ id: '', label: everyone, html: `<span class="mention-all">@</span><span class="truncate">${esc(everyone)}</span>` });
+    if (manages(ctx.state.member, room, rooms()) && everyone.toLowerCase().includes(found.query)) options.unshift({ id: '', label: everyone, html: `<span class="mention-all">@</span><span class="truncate">${esc(everyone)}</span>` });
     if (!options.length) {
       mentionState = undefined;
       return mentionPicker.toggleAttribute('hidden', true);

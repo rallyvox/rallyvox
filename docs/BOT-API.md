@@ -12,9 +12,9 @@
 
 | scope | 允许 |
 | --- | --- |
-| `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans`、`GET /api/v1/temp-links` |
-| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`、`POST /api/v1/groups`、`POST /api/v1/role-names`、`POST /api/v1/rooms/:id/access` |
-| `alerts:write` | `POST /api/v1/alerts` |
+| `members:read` | `GET /api/v1/meta`、`GET /api/v1/members`、`GET /api/v1/bans`、`GET /api/v1/temp-links`、`GET /api/v1/alerts` |
+| `members:write` | `POST /api/v1/members/sync`、`POST /api/v1/members/sync-batch`、`POST /api/v1/members/activate`、`DELETE /api/v1/members/:id`、`POST /api/v1/bans`、`DELETE /api/v1/bans/:id`、`POST /api/v1/temp-links`、`DELETE /api/v1/temp-links/:id`、`POST /api/v1/temp-links/purge`、`POST /api/v1/groups`、`DELETE /api/v1/groups/:id`、`POST /api/v1/role-names`、`POST /api/v1/rooms/:id/access` |
+| `alerts:write` | `POST /api/v1/alerts`、`GET /api/v1/alerts` |
 | `ops:read` | `GET /api/v1/diagnostics`(只读运维诊断;创建令牌时默认不勾选) |
 | `audit:read` | `GET /api/v1/alts`、`GET /api/v1/logs`、`GET /api/v1/voice-logs`(安全审计只读;创建令牌时默认不勾选) |
 
@@ -40,25 +40,27 @@ Content-Type: application/json
 | HTTP | code | 含义 |
 | --- | --- | --- |
 | 400 | `err.params` | 参数缺失或不合法(含授予高阶身份) |
-| 400 | `err.caScope` / `err.ca2Scope` | `ca` 须给顶级子频道,`ca2` 须给二级子频道 |
+| 400 | `err.caScope` / `err.ca2Scope` | `ca` 须给顶级子频道,`ca2` 须给二级子频道(三级频道不能当管辖频道) |
 | 401 | `err.botToken` | 令牌缺失、无效或已吊销 |
 | 403 | `err.botScope` | 令牌没有该权限范围 |
 | 400 | `err.groupName` | 权限组名称为空 |
 | 400 | `err.roleName` | 身份显示名超过 20 字或含控制字符、`` < > & " ' ` ``(见 3.15) |
 | 400 | `err.seeNeedHidden` / `err.hiddenNeedRole` | 设了可见规则的频道不能取消隐藏 / 没有进入或可见规则的频道不能隐藏(见 3.16) |
-| 400 | `err.reception` | 接待频道不能设进入或可见限制,它的上级不能隐藏(见 3.16) |
+| 400 | `err.reception` | 接待频道不能设进入或可见限制,它的任一上级不能隐藏(见 3.16) |
+| 400 | `err.alertScope` | 通知范围不合法(如按身份组发布时组为空或不是本社区的组,见 3.6) |
 | 403 | `err.botLocalOnly` | 开了 `BOT_API_LOCAL_ONLY=1`,而请求经过反向代理或来自公网 |
 | 403 | `err.botProtectedRole` | 目标是 OW / VP / MA(VP / MA 在社区允许时可移出,见 3.5) |
 | 403 | `err.botCrossGuild` | 签发激活链接时,对方还加入了其他社区(或是站长),见 3.4 |
 | 403 | `err.banned` | 同步的账号、昵称或外部身份在本社区黑名单里(防止定时同步把已拉黑的人拉回来) |
 | 404 | `err.banMissing` | 黑名单条目不存在 |
 | 404 | `err.memberMissing` | 成员不存在 |
-| 404 | `err.groupMissing` | 要改名的权限组不存在 |
+| 404 | `err.groupMissing` | 要改名或删除的权限组不存在 |
 | 404 | `err.roomMissing` | 频道不存在 |
 | 409 | `err.eveBoundOther` | 某个外部角色已绑定到其他成员(含持有者不止一个、还在其他社区或是站长的情况,见 3.3) |
 | 409 | `err.groupDuplicate` / `err.groupLimit` | 权限组重名 / 已满 100 个 |
+| 409 | `err.groupInUse` | 要删除的权限组仍被频道规则引用(见 3.17) |
 | 409 | `err.roleNameDuplicate` | 生效后两个身份显示成同一个名字(见 3.15) |
-| 409 | `err.memberLimit` | 成员已满 500 人 |
+| 409 | `err.memberLimit` | 成员已满(默认 500 人,服务器可用 `MEMBER_MAX` 调整) |
 | 413 | `err.tooLarge` | 请求体超过上限 |
 | 429 | `err.botRate` | 调用太频繁 |
 
@@ -159,7 +161,7 @@ Content-Type: application/json
   "scope": { "type": "roles", "roles": ["member", "vip"] }, "external": true }
 ```
 
-- `scope` 省略时为全员;也可 `{ "type": "roles", "roles": [...] }` 或 `{ "type": "rooms", "rooms": ["<频道 id>"] }`(发布时在这些频道及其子频道的在线成员)。
+- `scope` 省略时为全员;也可 `{ "type": "roles", "roles": [...] }`、`{ "type": "rooms", "rooms": ["<频道 id>"] }`(发布时在这些频道及其二级、三级子频道的在线成员)或 `{ "type": "groups", "groups": ["<组 id>"] }`(持有任一所选身份组的成员;须非空且都是本社区已有的组,否则 `400 err.alertScope`)。
 - `startAt` 省略为立即;可设 5 分钟前到 7 天后。`level` 为 `normal` 或 `urgent`。
 - `external: true` 同时推送到已配置的 Discord / Telegram / Slack / 企业微信 / 钉钉 / 飞书。
 - 发布者显示为令牌名称。返回 `201 { "alert": "<id>" }`。
@@ -283,7 +285,7 @@ Content-Type: application/json
 
 ### 3.13 `POST /api/v1/groups`(`members:write`)
 
-按列表批量新建或改名横向权限组,供外部系统把自己的组一次建好再用 `sync` / `sync-batch` 分配。**不开放删除**(免得误删频道的准入授权),删组请在网页「社区设置 → 准入与邀请 → 身份组与权限」里操作。
+按列表批量新建或改名横向权限组,供外部系统把自己的组一次建好再用 `sync` / `sync-batch` 分配。删组单独走 `DELETE /api/v1/groups/:id`(见 3.17,仍被频道规则引用的组不删)。
 
 ```json
 { "groups": [{ "name": "超旗组" }, { "id": "<组 id>", "name": "侦察组" }] }
@@ -348,13 +350,36 @@ Content-Type: application/json
 
 - 只改传了的字段。身份传 `owner` / `vp` / `ma` / `ca` / `ca2` / `member` / `vip`(不能是 `guest`),传 `""` 或 `null` 清除;组传本社区已有的组 id 数组(最多 100 个),`[]` 清除;`hidden` 为布尔值。不合法 `400 err.params`,频道不存在 `404 err.roomMissing`。
 - 一致性:设了可见规则的频道自动隐藏,这时传 `hidden: false` 回 `400 err.seeNeedHidden`(网页上「隐藏此频道」也置灰保持勾选,外部规则只读显示);隐藏须有进入或可见规则,都没有时传 `hidden: true` 回 `400 err.hiddenNeedRole`,规则清空后自动取消隐藏。
-- 接待频道不能设进入或可见限制,它的上级不能隐藏(`400 err.reception`);看人数规则可以设。
-- 写库后,本频道与其二级频道里已无权留下的人当场移回接待频道并收到提示,在线成员的界面实时更新。有变化时记 1 条管理日志(涉及隐藏频道的只给看得到它的人)。
+- 接待频道不能设进入或可见限制,它的任一上级不能隐藏(`400 err.reception`);看人数规则可以设。
+- 写库后,本频道与其下级(二级、三级)频道里已无权留下的人当场移回接待频道并收到提示,在线成员的界面实时更新。有变化时记 1 条管理日志(涉及隐藏频道的只给看得到它的人)。
 - 被三条规则引用的权限组不能在网页里删除(`409 err.groupInUse`)。返回 `200`:
 
 ```json
 { "room": { "id": "<频道 id>", "name": "密室", "hidden": true, "minRole": "ma", "allowedGroups": [], "seeMinRole": null, "seeGroups": ["<组 id>"], "peekMinRole": "vp", "peekGroups": ["<组 id>"] }, "changed": true }
 ```
+
+### 3.17 `DELETE /api/v1/groups/:id`(`members:write`)
+
+删除一个身份组(权限组)。
+
+- 组不存在 `404 err.groupMissing`;仍被任一频道的进入 / 可见 / 看人数规则引用 `409 err.groupInUse`(不强删在用组,先用 3.16 或网页把频道规则里的这个组去掉)。
+- 删除时成员身上的这个组一并清掉;靠这个组的「跨频道喊话」「优先发言」能力正在说话的人、以及正在对这个组组内喊话的人当场停麦。记 1 条管理日志「外部接口删除权限组」(私密组的日志只给看得到它的人)。返回 `200 { "ok": true }`。
+
+### 3.18 `GET /api/v1/alerts`(`alerts:write` 或 `members:read` 任一)
+
+拉取本社区的作战通知,供外部机器人增量外推或看板展示。
+
+- `?active=1`(或 `true`):只要进行中的(没结束、且没过开始时间后 2 小时的有效期)。
+- `?since=<毫秒时间戳>`:只要发布时间 `at > since` 的,按发布时间从旧到新(增量拉取时把最后一条的 `at` 当下次的 `since`);不带 `since` 时最新在前。
+- `?limit=1–100`,默认 50;参数不是数字 `400 err.params`。社区最多保留最近 50 条通知。
+- 只给统计数字,不含目标与响应的成员 id。返回 `200`:
+
+```json
+{ "alerts": [{ "id": "<通知 id>", "title": "周六 20:00 集合", "note": "带好装备", "room": "<集合频道 id>", "roomName": "大厅", "startAt": 1763990000000, "level": "urgent",
+  "scope": { "type": "groups", "groups": ["<组 id>"] }, "byName": "外部令牌名称", "at": 1763980000000, "closedAt": null, "counts": { "ack": 3, "omw": 1, "no": 0, "pending": 8 } }] }
+```
+
+`scope` 与发布时一致(`all` / `roles` / `rooms` / `groups`);`closedAt` 为手动结束的时间,没结束为 `null`。
 
 ## 4. 接入步骤
 
