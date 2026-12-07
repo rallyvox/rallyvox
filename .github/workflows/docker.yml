@@ -2,23 +2,9 @@
 name: docker
 
 on:
-  # 只改文档、桌面端、部署脚本或官网时不构建服务端镜像(这些路径都不进镜像);路径过滤对打标签的推送不生效,v* 标签照常构建
+  # 正式发版(推 v* 标签)或手动触发时构建多架构镜像;日常代码检查由 ci.yml 负责,避免每次提交重复编镜像
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'desktop/**'
-      - 'deploy/**'
-      - 'site/**'
-  pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'desktop/**'
-      - 'deploy/**'
-      - 'site/**'
   workflow_dispatch:
 
 permissions:
