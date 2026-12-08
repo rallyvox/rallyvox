@@ -4,7 +4,7 @@ import { createReadStream, statSync, unlink } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
-import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
+import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canPeekRoom, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
 import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, roomAncestors, roomDepth, roomDescendants, scopeFits, sortRooms, underHidden } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
@@ -714,6 +714,66 @@ export const routes = {
       persistGuild(g, withLog({ ...g, members: g.members.filter(item => item.id !== subject.id) }, actor, 'log.kickGuild', subject, '', termParams(g.settings)));
       finishKick(g, subject, actor);
     } else reject(400, 'err.modAction');
+  },
+  // 批量调动(YY 式多选拖人、右键频道「移动本频道成员至…」):按名单 { members, room },或按来源频道 { fromRoom, room }(该频道里的人全部,含本人)。
+  // 逐人与单人调动(/api/moderate 的 move)、本人进频道(/api/room)同一口径,不满足的跳过不报错;一个人也没移成且没有任何人有权调动时回 403。
+  // 另按快照的隐私口径(privacyView 用的 canPeekRoom):只调动本人看得到在哪个频道的人,看不到的(隐藏频道里的、开了 peekMinRole 时别的频道里的)
+  // 一律当作不在语音,免得借批量把人拉出密室,或从结果推出谁在看不到的频道里。频道记忆与汇总日志合并写一次库,只记 1 条日志、只推送一次
+  '/api/move-batch': ({ res, input, actor, g }) => {
+    const guild = guildView(g);
+    // 看不到的隐藏频道按不存在处理(与 /api/room 一致),免得猜 id 探出密室
+    const target = g.rooms.find(item => item.id === input.room);
+    if (!target || !canSeeRoom(actor, target, guild, g.rooms)) reject(404, 'err.roomMissing');
+    // canPeekRoom 的「自己所在的频道总看得到」按本人在本社区语音里的频道算
+    const mine = presence.get(actor.id);
+    const viewer = { ...actor, room: mine?.guildId === g.id ? mine.room : null };
+    const source = input.fromRoom === undefined ? null : g.rooms.find(item => item.id === input.fromRoom);
+    let list;
+    if (input.fromRoom !== undefined) {
+      if (!source || !canSeeRoom(actor, source, guild, g.rooms)) reject(404, 'err.roomMissing');
+      if (source.id === target.id) reject(400, 'err.sameRoom');
+      // 看不到来源频道里坐着谁:不取候选(与空频道同样结果,不泄露人数)
+      list = canPeekRoom(viewer, source, guild, g.rooms) ? [...presence].filter(([, spot]) => spot.guildId === g.id && spot.room === source.id).map(([id]) => id) : [];
+    } else {
+      list = Array.isArray(input.members) ? [...new Set(input.members)] : [];
+      if (!list.length || list.length > 500) reject(400, 'err.params');
+    }
+    const now = Date.now();
+    const moved = [];
+    let allowed = false;
+    for (const id of list) {
+      const subject = g.members.find(item => item.id === id);
+      const spot = presence.get(id);
+      const from = subject && spot?.guildId === g.id ? g.rooms.find(item => item.id === spot.room) : undefined;
+      const active = from && canPeekRoom(viewer, from, guild, g.rooms) ? spot : undefined;
+      const permitted = id === actor.id ? !actor.temp && canEnter(actor, target, guild, g.rooms)
+        : Boolean(subject) && canModerate(actor, subject, active && from, g.settings.groups, 'move', g.rooms) && canMoveTo(actor, subject, target, guild, g.rooms);
+      allowed ||= permitted;
+      // 刚被移出目标频道、还在冷却期:本人一律不能进;调别人只有目标频道的管理者能解除(同单人调动)
+      const ban = roomBans.get(id);
+      const cooling = ban?.room === target.id && ban.until > now;
+      if (!permitted || !active || active.room === target.id || (cooling && (id === actor.id || !manages(actor, target, g.rooms)))) continue;
+      if (cooling) roomBans.delete(id);
+      moved.push({ id, from: active.room });
+    }
+    const skipped = list.length - moved.length;
+    if (!moved.length) {
+      if (!allowed) reject(403, 'err.moderate');
+      return reply(res, 200, { moved: 0, skipped });
+    }
+    for (const { id } of moved) {
+      leaveRoom(id, true);
+      placeIn(id, target);
+      if (id !== actor.id) tell(id, 'notice', notice('notice.moved', { name: actor.name, room: target.name }));
+    }
+    // 频道记忆(同 rememberRoom):开着的挂机频道不记、临时访客不记
+    const { afkEnabled, afkRoomId } = afkConfig(g);
+    const remember = new Set(afkEnabled && afkRoomId === target.id ? [] : moved.map(item => item.id));
+    const members = remember.size ? g.members.map(item => (remember.has(item.id) && !item.temp ? { ...item, lastRoomId: target.id } : item)) : g.members;
+    const detail = source ? `${source.name} → ${target.name}` : target.name;
+    persistGuild(g, withLog({ ...g, members }, actor, 'log.moveBatch', null, detail, { count: moved.length }, logMeta(g, [...moved.map(item => item.from), target.id])));
+    notify();
+    return reply(res, 200, { moved: moved.length, skipped });
   },
   '/api/voice/offer': async ({ req, res, input, actor, current, g }) => {
     if (!sfuBin) reject(404, 'err.action');

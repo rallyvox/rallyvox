@@ -172,6 +172,30 @@ const roomOf = member => rooms().find(room => room.id === member?.room);
 const canMoveMember = member => member.room && canModerate(state.member, member, roomOf(member), groupDefs(), 'move', rooms());
 const moveTarget = (member, room) => member.room !== room.id && canMoveTo(state.member, member, room, state.guild, rooms());
 const moveMember = (member, room) => api('/api/moderate', { member, action: 'move', room }).catch(error => notify(error.message));
+// 拖人:本人(临时访客除外)可拖自己切频道,他人按调动权限;落点:本人须进得去,他人按调动目的地
+const canDragMember = member => Boolean(member.room && (member.id === state.member?.id ? !state.member.temp : canMoveMember(member)));
+const dropFits = (member, room) => (member.id === state.member?.id ? member.room !== room.id && canEnter(state.member, room, state.guild, rooms()) : canMoveMember(member) && moveTarget(member, room));
+// YY 式多选:Ctrl(macOS 为 ⌘)/ Shift 点选频道树、成员列表、舞台上可拖的成员;拖其中一人即整批移动,或用侧栏底部工具条选目标频道
+const selectedMembers = new Set();
+let lastSelectedMember = null;
+const clearBulk = () => {
+  selectedMembers.clear();
+  lastSelectedMember = null;
+};
+// 调人的目标频道菜单项:带上级前缀(prefix 为菜单动作前缀)
+const targetItems = (list, prefix) => list.map(room => {
+  const label = esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name);
+  return { action: `${prefix}${room.id}`, label: `<span class="truncate" title="${label}">${label}</span>` };
+});
+// 多选可去的频道:已选的人里至少一人能移进去
+const bulkTargets = () => rooms().filter(room => [...selectedMembers].some(id => dropFits(members().find(member => member.id === id), room)));
+// 多选移人的目标频道菜单:[标题, 选项](右键菜单与工具条共用)
+const bulkMenu = () => [tr('app.member.bulkMoveTitle', { count: selectedMembers.size }), targetItems(bulkTargets(), 'bulk-to-')];
+// 「移动本频道成员至…」可去的频道:本频道里可调动的成员至少一人能调过去
+const moveAllTargets = room => {
+  const movable = members().filter(member => member.room === room.id && canMoveMember(member));
+  return rooms().filter(item => item.id !== room.id && movable.some(member => moveTarget(member, item)));
+};
 const hasRoomNotice = room => room.notice && Number(localStorage.getItem(`echo-notice-${room.id}`)) < room.noticeAt;
 // CA/CA2 在悬停提示里带上管辖频道
 const roleTitle = member => `${roleLabel(member.role)}${member.scope ? ` · ${roomName(member.scope)}` : ''}`;
@@ -338,6 +362,16 @@ function patchRows(container, rows) {
   return changed;
 }
 
+// 多选工具条:先剔除已离开语音或已不能再拖的成员,再显示已选人数
+function renderBulk() {
+  for (const id of selectedMembers) {
+    const member = members().find(item => item.id === id);
+    if (!member || !canDragMember(member)) selectedMembers.delete(id);
+  }
+  $('#bulk-bar').hidden = !selectedMembers.size;
+  setText($('#bulk-count'), tr('app.member.bulkCount', { count: selectedMembers.size }));
+}
+
 function renderTree() {
   const self = state.member;
   // 防间谍:社区设了人数统计可见范围时,身份不够的人不显示频道人数
@@ -381,7 +415,7 @@ function renderTree() {
     // 收起时本频道的人与子频道一起隐藏
     if (open) {
       for (const member of occupants) {
-        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
       }
       children.push(...kids.map(kid => row(kid, depth + 1)));
     }
@@ -419,8 +453,9 @@ function renderRoster() {
     const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
     const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
     const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
-    const cls = `member-row ${member.online ? '' : 'offline'}`;
-    const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}">${contents}</div>`;
+    const cls = `member-row ${member.online ? '' : 'offline'}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}`;
+    const drag = canDragMember(member) ? ' draggable="true"' : '';
+    const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
     rows.push({ key: `member:${member.id}`, html });
   }
   patchRows($('#members'), rows);
@@ -452,7 +487,7 @@ function renderVoice() {
   const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
   const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
   const joinBar = !joined ? `<div class="stage-empty"><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary" type="button" data-action="connect">${voiceRoom ? tr('app.voice.switch') : tr('app.voice.join')}</button></div>` : '';
-  const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
+  const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
   if (queue) stageRows.unshift({ key: 'queue', html: queue });
   if (joinBar) stageRows.push({ key: 'join', html: joinBar });
@@ -668,6 +703,7 @@ function render() {
   // 先渲染公屏并同步已读,频道树就不会闪一下未读数
   renderMessages();
   syncReads();
+  renderBulk();
   renderTree();
   renderRoster();
   renderVoice();
@@ -1293,6 +1329,7 @@ function accept(next, incremental = false) {
     older.clear();
     noMore.clear();
     typers.clear();
+    clearBulk();
     selected = next.voice?.guildId === next.guild.id ? next.voice.roomId : next.guild.reception;
   }
   const previousMember = state.member?.id;
@@ -1309,6 +1346,7 @@ function accept(next, incremental = false) {
     pendingReads.clear();
     sentReads.clear();
     typers.clear();
+    clearBulk();
   }
   // 已上报但服务器尚未回推的已读位置,不让旧值把未读数闪回来
   for (const [room, at] of [...sentReads, ...pendingReads]) {
@@ -2223,7 +2261,8 @@ $('#channels').onclick = event => {
   }
 };
 
-let draggedMember;
+// 拖着的成员 id 列表:拖的是多选里的一人时为整批
+let draggedMembers;
 // 拖频道(频道行本身)与拖成员(成员行)各记各的,数据类型也分开,互不干扰
 let draggedRoom;
 document.addEventListener('dragstart', event => {
@@ -2233,13 +2272,14 @@ document.addEventListener('dragstart', event => {
     event.dataTransfer.effectAllowed = 'move';
     return;
   }
-  draggedMember = event.target.closest('[draggable="true"][data-member]')?.dataset.member;
-  if (!draggedMember) return;
-  event.dataTransfer.setData('application/x-echo-member', draggedMember);
+  const id = event.target.closest('[draggable="true"][data-member]')?.dataset.member;
+  if (!id) return;
+  draggedMembers = selectedMembers.has(id) && selectedMembers.size > 1 ? [...selectedMembers] : [id];
+  event.dataTransfer.setData('application/x-echo-member', id);
   event.dataTransfer.effectAllowed = 'move';
 });
 document.addEventListener('dragend', () => {
-  draggedMember = undefined;
+  draggedMembers = undefined;
   draggedRoom = undefined;
   showRoomDrop(null);
 });
@@ -2276,9 +2316,12 @@ const linkAt = node => {
 function dropLink(event) {
   const link = linkAt(event.target);
   if (!link || !event.dataTransfer.types.includes('application/x-echo-member')) return;
-  const member = members().find(item => item.id === draggedMember);
   const room = rooms().find(item => item.id === link.dataset.room);
-  if (member && canMoveMember(member) && moveTarget(member, room)) return link;
+  // 拖一批时至少有一人能移进去就给落点(拖动途中有人离开语音的不算)
+  if (draggedMembers?.some(id => {
+    const member = members().find(item => item.id === id);
+    return member && dropFits(member, room);
+  })) return link;
 }
 $('#channels').ondragover = event => {
   if (draggedRoom) {
@@ -2315,8 +2358,60 @@ $('#channels').ondrop = event => {
   if (!link) return;
   event.preventDefault();
   link.classList.remove('drop-target');
-  moveMember(draggedMember, link.dataset.room);
-  draggedMember = undefined;
+  moveMembers(draggedMembers, link.dataset.room);
+  draggedMembers = undefined;
+};
+// 拖人 / 多选工具条移人:只有本人 → 进频道;只有一人 → 单人调动;多人 → 批量接口。移成后把这些人移出多选
+async function moveMembers(ids, room) {
+  try {
+    if (ids.length > 1) await moveBatch({ members: ids, room }, ids.includes(state.member.id));
+    else if (ids[0] !== state.member.id) await api('/api/moderate', { member: ids[0], action: 'move', room });
+    else if (!await enterRoom(room)) return;
+  } catch (error) {
+    return notify(error.message);
+  }
+  for (const id of ids) selectedMembers.delete(id);
+  render();
+}
+// 批量调动(多选 / 右键频道全体):被移的人里有本人时先停麦(与 enterRoom 一致),按返回的人数给提示
+async function moveBatch(body, self) {
+  if (self) stopTalk();
+  const { moved, skipped } = await api('/api/move-batch', body);
+  notify(tr(skipped ? 'app.member.bulkSkipped' : 'app.member.bulkMoved', { moved, skipped, room: roomName(body.room) }));
+}
+// Ctrl(macOS 为 ⌘)/ Shift + 点击可拖的成员:多选,不打开资料卡与管理菜单(捕获阶段拦下,资料卡的点击监听收不到)。
+// Ctrl 切换这一人;Shift 按所在区域(频道树 / 成员列表 / 舞台)的显示顺序,把上次点选的人到这一人之间整段选上
+const bulkRows = '#channels .tree-member[draggable="true"], #members .member-row[draggable="true"], #stage .tile[draggable="true"]';
+document.addEventListener('click', event => {
+  const node = (event.ctrlKey || event.metaKey || event.shiftKey) && event.target.closest(bulkRows);
+  if (!node) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const id = node.dataset.member;
+  if (event.shiftKey) {
+    const list = [...node.closest('#channels, #members, #stage').querySelectorAll(bulkRows)].map(item => item.dataset.member);
+    const from = list.indexOf(lastSelectedMember);
+    const to = list.indexOf(id);
+    for (const item of from === -1 ? [id] : list.slice(Math.min(from, to), Math.max(from, to) + 1)) selectedMembers.add(item);
+    if (from === -1) lastSelectedMember = id;
+  } else {
+    if (!selectedMembers.delete(id)) selectedMembers.add(id);
+    lastSelectedMember = id;
+  }
+  render();
+}, true);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !selectedMembers.size) return;
+  clearBulk();
+  render();
+});
+$('#bulk-bar').onclick = event => {
+  const action = event.target.closest('[data-bulk]')?.dataset.bulk;
+  if (action === 'move') dropMenu(event.target.closest('[data-bulk]'), ...bulkMenu());
+  if (action === 'clear') {
+    clearBulk();
+    render();
+  }
 };
 
 // 进入频道:前端先做权限提示,服务端仍会再次校验
@@ -2386,9 +2481,11 @@ function menuItems(member) {
 function openMenu(id, x, y) {
   const member = members().find(item => item.id === id);
   const items = member ? menuItems(member) : [];
-  if (!items.length) return false;
-  // 菜单最上面一行:调节听到这位成员的音量(只影响本机)
-  showMenu(id, `<strong>${esc(member.name)}</strong> · ${esc(roleTitle(member))}`, [{ html: `<div class="menu-volume">${memberVolume(member)}</div>` }, ...items], x, y);
+  // 右键的是多选里的一人(含本人):最上面加「批量移至频道」
+  const bulk = selectedMembers.has(id) && selectedMembers.size > 1 ? [{ action: 'bulk-move', label: tr('app.member.bulkMoveTo', { count: selectedMembers.size }), icon: 'users' }] : [];
+  if (!items.length && !bulk.length) return false;
+  // 其下一行:调节听到这位成员的音量(只影响本机)
+  showMenu(id, `<strong>${esc(member.name)}</strong> · ${esc(roleTitle(member))}`, [...bulk, ...(items.length ? [{ html: `<div class="menu-volume">${memberVolume(member)}</div>` }, ...items] : [])], x, y);
   return true;
 }
 
@@ -2401,6 +2498,8 @@ function openRoomMenu(id, x, y) {
   ];
   // 个人旁听:人在别的语音频道,多听一个自己管理的频道(只在转发模式下)
   if (state.sfu && canPersonalListen(self, room, state.guild, rooms())) items.push({ action: 'room-listen', label: tr(self.listening.includes(room.id) ? 'app.room.listenStop' : 'app.room.listenStart'), icon: 'head' });
+  // 把本频道的人(含在这里的本人)一起调到别的频道:本频道里有可调动的成员、且有能调过去的频道
+  if (moveAllTargets(room).length) items.push({ action: 'room-move-all', label: tr('app.room.moveAll'), icon: 'users' });
   if (canManageRoom(self, room, groupDefs(), rooms())) {
     items.push({ action: 'room-settings', label: tr('app.room.edit'), icon: 'gear' });
     for (const [mode, { name }] of Object.entries(modes)) {
@@ -2824,6 +2923,9 @@ $('#context-menu').onclick = async event => {
       return openShare();
     }
     if (action === 'room-listen') return api('/api/listen', { room: id, enabled: !state.member.listening.includes(id) }).catch(error => notify(error.message));
+    // 移动本频道成员:原地换成目标频道清单,选定后由服务端逐人校验(本人在这个频道且进得去目标时一并移过去)
+    if (action === 'room-move-all') return showMenu(id, tr('app.room.moveAllTitle', { room: esc(room.name) }), targetItems(moveAllTargets(room), 'room-to-'), event.clientX, event.clientY);
+    if (action.startsWith('room-to-')) return moveBatch({ fromRoom: id, room: action.slice('room-to-'.length) }, state.member.room === id).catch(error => notify(error.message));
     if (action === 'room-settings') return openRoomSettings(room);
     if (action === 'room-add') return openChannelDialog(id);
     if (action === 'room-up' || action === 'room-down') {
@@ -2847,15 +2949,11 @@ $('#context-menu').onclick = async event => {
   }
   if (action === 'dm') return openDm(id);
   if (action.startsWith('dm-peer-')) return openDm(action.slice('dm-peer-'.length));
+  if (action === 'bulk-move') return showMenu('', ...bulkMenu(), event.clientX, event.clientY);
+  if (action.startsWith('bulk-to-')) return moveMembers([...selectedMembers], action.slice('bulk-to-'.length));
   const member = members().find(item => item.id === id);
   if (!member) return;
-  if (action === 'move') {
-    const items = rooms().filter(room => moveTarget(member, room)).map(room => {
-      const label = esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name);
-      return { action: `move-${room.id}`, label: `<span class="truncate" title="${label}">${label}</span>` };
-    });
-    return showMenu(id, tr('app.member.moveTitle', { name: esc(member.name) }), items, event.clientX, event.clientY);
-  }
+  if (action === 'move') return showMenu(id, tr('app.member.moveTitle', { name: esc(member.name) }), targetItems(rooms().filter(room => moveTarget(member, room)), 'move-'), event.clientX, event.clientY);
   if (action.startsWith('move-')) return moveMember(id, action.slice('move-'.length));
   if (action === 'role') return openRoleDialog(member);
   if (action === 'groups') return openMemberGroups(member);

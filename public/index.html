@@ -116,6 +116,8 @@
       <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
       <button id="sidebar-invite" class="button" type="button" hidden><svg aria-hidden="true"><use href="#i-user-plus"/></svg><span data-i18n="ui.inviteMembers"></span></button>
       <nav id="channels" class="channels" data-i18n-aria-label="ui.voiceChannels"></nav>
+      <!-- YY 式多选工具条:Ctrl / Shift 点选了成员才出现(app.js 的 renderBulk) -->
+      <div id="bulk-bar" class="bulk-bar" hidden><span id="bulk-count" class="truncate"></span><button class="button primary" type="button" data-bulk="move" data-i18n="ui.bulkMove"></button><button class="text-button" type="button" data-bulk="clear" data-i18n="ui.bulkClear"></button></div>
     </aside>
 
     <main class="main" data-i18n-aria-label="ui.currentChannel">
