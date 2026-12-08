@@ -88,7 +88,6 @@
         <span class="status" id="status"></span>
       </div>
       <div class="title-actions">
-        <button id="pip-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.pinnedOverlay" data-i18n-title="ui.pinnedOverlay"><svg><use href="#i-pip"/></svg></button>
         <button id="lang-toggle" class="tb-button lang-toggle" type="button"></button>
         <button id="theme-toggle" class="tb-button" type="button" data-i18n-aria-label="ui.toggleTheme" data-i18n-title="ui.toggleLightDark"><svg><use href="#i-moon"/></svg></button>
         <!-- 独立门户模式下社区栏隐藏,站长从这里进站长管理 -->
@@ -487,6 +486,8 @@
                 <label><input type="radio" name="mode" value="vad"><span data-i18n="ui.vad"></span></label>
               </fieldset>
               <div class="vad-row" id="vad-row"><span data-i18n="ui.sensitivity"></span><div class="meter"><i id="vad-level"></i><b id="vad-mark"></b></div><input type="range" name="threshold" min="0" max="30" step="1" data-i18n-aria-label="ui.threshold"></div>
+              <!-- 语音保持:松开发言键后再过这么久才闭麦(按键说话、喊话、广播共用),与自由说话的灵敏度互斥显示 -->
+              <label class="volume-row" id="ptt-delay-row"><span data-i18n="ui.pttDelay"></span><span class="volume"><input type="range" name="pttDelay" min="0" max="3000" step="100"><span></span></span></label>
               <div class="hub-pair">
                 <label><span data-i18n="ui.audioIn"></span><select name="audioIn"></select></label>
                 <label id="audio-out-field"><span data-i18n="ui.audioOut"></span><select name="audioOut"></select></label>
@@ -505,6 +506,7 @@
                 <label><input type="checkbox" name="autoGainControl"><span data-i18n="ui.autoGain"></span></label>
                 <label><input type="checkbox" name="ducking"><span data-i18n="ui.ducking"></span></label>
                 <label><input type="checkbox" name="channelSounds"><span data-i18n="ui.channelSounds"></span></label>
+                <label><input type="checkbox" name="autoMic"><span data-i18n="ui.autoMic"></span></label>
                 <!-- 触屏且浏览器支持 Screen Wake Lock 时才显示(app/dialogs.js) -->
                 <label id="keep-awake-field" hidden><input type="checkbox" name="keepAwake"><span data-i18n="ui.keepAwake"></span></label>
               </fieldset>
@@ -524,6 +526,8 @@
               <fieldset class="swatches"><legend data-i18n="ui.accent"></legend><div class="accent-row" id="accent-row"></div></fieldset>
             </section>
             <section class="hub-pane" data-pane="overlay" hidden>
+              <!-- 总开关:桌面端切换原生透明悬浮窗(与托盘双向同步),浏览器里开关置顶浮窗(Document PiP) -->
+              <label class="inline"><input type="checkbox" id="overlay-toggle"><span data-i18n="ui.overlayShow"></span></label>
               <fieldset class="seg"><legend data-i18n="ui.inGame"></legend>
                 <label><input type="radio" name="overlay" value="all"><span data-i18n="ui.allMembers"></span></label>
                 <label><input type="radio" name="overlay" value="speaking"><span data-i18n="ui.speakersOnly"></span></label>

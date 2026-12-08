@@ -9,7 +9,7 @@ import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, r
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { listenMax, memberMax, roomMax } from './core.mjs';
-import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
@@ -96,6 +96,12 @@ export function dropGroupShout(g, groupId) {
   for (const spot of presence.values()) if (spot.guildId === g.id && spot.talking === `group:${groupId}`) clearTalk(spot);
 }
 export const groupNames = (g, ids) =>ids.map(id => g.settings.groups.find(group => group.id === id).name).join('、');
+// 频道记忆:记下本人在本社区上次进入的语音频道(刷新、重开、断线重连时回到这里,见 server.mjs 的 /events)。
+// 临时访客不记;开着的挂机频道不记(挂机自动移入后,下次仍回挂机前的频道)
+function rememberRoom(g, member, room) {
+  const { afkEnabled, afkRoomId } = afkConfig(g);
+  if (!member.temp && !(afkEnabled && afkRoomId === room.id)) persistMembership(g.id, member.id, { lastRoomId: room.id });
+}
 
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
@@ -129,7 +135,10 @@ export const routes = {
     if (room && ban?.room === room.id && ban.until > Date.now()) reject(403, 'err.roomCooldown', { room: room.name, minutes: Math.ceil((ban.until - Date.now()) / 60_000) });
     // 进本社区的语音:人若在别的社区语音里,先离开那边(语音、麦序;转发连接保留,随后按新社区重算路由)
     leaveRoom(actor.id, Boolean(room));
-    if (room) placeIn(actor.id, room);
+    if (room) {
+      placeIn(actor.id, room);
+      rememberRoom(g, actor, room);
+    }
   },
   '/api/talk': ({ input, actor, user, current, g }) => {
     if (!current) reject(409, 'err.joinVoice');
@@ -691,6 +700,7 @@ export const routes = {
       persistGuild(g, withLog(g, actor, 'log.move', subject, `${subjectRoom.name} → ${room.name}`, {}, logMeta(g, [subjectRoom.id, room.id])));
       leaveRoom(subject.id, true);
       placeIn(subject.id, room);
+      rememberRoom(g, subject, room);
       tell(subject.id, 'notice', notice('notice.moved', { name: actor.name, room: room.name }));
     } else if (input.action === 'kick-room') {
       if (!active) reject(409, 'err.notInVoice');

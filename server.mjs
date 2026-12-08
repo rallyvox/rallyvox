@@ -241,13 +241,16 @@ async function handle(req, res) {
       connections.delete(old);
       old.end();
     }
-    // 不在任何语音里时照旧自动进入所浏览社区的接待频道;已在别的社区语音里则不动(跨社区浏览不断语音)
+    // 不在任何语音里时自动进入所浏览社区里上次进入的频道(频道记忆,见 rooms.mjs 的 rememberRoom),它被删、看不到、进不去或还在移出冷却期时回到接待频道;
+    // 已在别的社区语音里则不动(跨社区浏览不断语音)。临时访客打开即直接进入链接绑定的频道
     const g = guildData(viewId);
-    // 临时访客打开即直接进入链接绑定的频道
-    const temp = memberIn(g.id, member.id).temp;
-    const reception = temp ? g.rooms.find(room => room.id === temp.roomId) : receptionRoom(g);
+    const actor = memberIn(g.id, member.id);
+    const guild = guildView(g);
     const ban = roomBans.get(member.id);
-    if (!presence.has(member.id) && reception && canEnter(memberIn(g.id, member.id), reception, guildView(g), g.rooms) && !(ban?.room === reception.id && ban.until > Date.now())) placeIn(member.id, reception);
+    const canJoin = room => Boolean(room && canEnter(actor, room, guild, g.rooms) && !(ban?.room === room.id && ban.until > Date.now()));
+    const lastRoom = g.rooms.find(room => room.id === actor.lastRoomId);
+    const entry = actor.temp ? g.rooms.find(room => room.id === actor.temp.roomId) : canJoin(lastRoom) ? lastRoom : receptionRoom(g);
+    if (!presence.has(member.id) && canJoin(entry)) placeIn(member.id, entry);
     if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
     openView(res, member.id, viewId);
     notify();

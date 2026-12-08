@@ -93,6 +93,9 @@ export class Voice {
     // 试麦:micTesting 为是否在本机回放自己的声音;micTestOwned 为麦克风是不是试麦临时打开的(见 startMicTest)
     this.micTesting = false;
     this.micTestOwned = false;
+    // 软闭麦:语音频道里点麦克风关掉时只停发、不放设备(见 muteMic);micOpening 为正在开麦(等授权与降噪加载,界面显示「正在开启」)
+    this.micMuted = false;
+    this.micOpening = false;
     // 语音受阻:进了语音却一路都没连上(见 checkBlocked)
     this.voiceBlocked = false;
     // 语音期间保持屏幕常亮:keepAwake 为个人设置开关(首次 setKeepAwake 前为 undefined),wakeLock 为已申请的屏幕常亮锁(Promise,见 syncWakeLock)
@@ -105,6 +108,11 @@ export class Voice {
   // 这时语音只认 state.voice(服务端按 A 社区算好的语音位置、说话态、能否发言、优先发言者)
   get away() {
     return Boolean(this.state?.voice && this.state.voice.guildId !== this.state.guild?.id);
+  }
+
+  // 麦克风在用:设备开着且没有软闭麦(界面的开麦态、音量滑块、自由说话都按它)
+  get micActive() {
+    return Boolean(this.mic?.readyState === 'live' && !this.micMuted);
   }
 
   async measure() {
@@ -448,46 +456,113 @@ export class Voice {
     }).catch(error => this.report(peer, error));
   }
 
-  // noise:浏览器自带的回声消除、噪声抑制、自动增益,以及 RNNoise 强力降噪;deviceId 为空时用系统默认麦克风
-  async enableMic(noise = {}, deviceId = '') {
+  // noise:浏览器自带的回声消除、噪声抑制、自动增益,以及 RNNoise 强力降噪;deviceId 为空时用系统默认麦克风。
+  // 正在开麦时再调用(连点、按住发言键时自动开麦)复用进行中的这一次
+  enableMic(noise = {}, deviceId = '') {
+    if (!this.micOpening) this.micPending = this.openMic(noise, deviceId);
+    return this.micPending;
+  }
+
+  async openMic(noise, deviceId) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t(currentLanguage(), 'voice.secureContext'));
     if (this.mic?.readyState === 'live') return;
     const { echoCancellation = true, noiseSuppression = true, autoGainControl = true, rnnoise = true } = noise;
     // 开麦要等设备授权与降噪加载;期间若已关麦(离开、被降为游客),回来后释放刚拿到的设备
     const epoch = this.micEpoch = (this.micEpoch || 0) + 1;
-    // 强力降噪开着就关掉浏览器自带的噪声抑制(不管本机存的勾选值):两层叠加会吞人声、压低响度
-    const audio = { echoCancellation, noiseSuppression: rnnoise ? false : noiseSuppression, autoGainControl, channelCount: 1 };
-    let stream;
+    this.micOpening = true;
+    this.update();
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
-    } catch (error) {
-      // 选定的设备已拔出或失效:改用系统默认设备再试一次
-      if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error;
-      stream = await navigator.mediaDevices.getUserMedia({ audio });
+      // 降噪与门控的加载和设备授权同时进行(进语音频道时已预热过),不等拿到麦克风才开始拉
+      this.preloadChain(rnnoise);
+      // 强力降噪开着就关掉浏览器自带的噪声抑制(不管本机存的勾选值):两层叠加会吞人声、压低响度
+      const audio = { echoCancellation, noiseSuppression: rnnoise ? false : noiseSuppression, autoGainControl, channelCount: 1 };
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
+      } catch (error) {
+        // 被拒绝:忘掉「本机授权过麦克风」(进语音频道不再自动开麦)
+        if (['NotAllowedError', 'PermissionDeniedError'].includes(error.name)) localStorage.removeItem('rv-mic-granted');
+        // 选定的设备已拔出或失效:改用系统默认设备再试一次
+        if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error;
+        stream = await navigator.mediaDevices.getUserMedia({ audio });
+      }
+      localStorage.setItem('rv-mic-granted', '1');
+      if (epoch !== this.micEpoch) return stream.getTracks().forEach(track => track.stop());
+      this.raw = stream.getAudioTracks()[0];
+      // 处理链(降噪、自由说话门控)就绪后才算开麦:加载期间不能把原始轨道当作麦克风(界面会提前显示已开麦)
+      const { track: mic, chain } = await this.buildChain(this.raw, rnnoise, noiseSuppression);
+      if (epoch !== this.micEpoch) {
+        // releaseMic() 已在等待期间执行过:此时才建好的处理链与轨道一并释放
+        mic.stop();
+        stream.getTracks().forEach(track => track.stop());
+        this.dropChain(chain);
+        return;
+      }
+      this.chain = chain;
+      this.mic = mic;
+      this.mic.enabled = false;
+      // 提示音用的上下文,开麦时确保已唤醒
+      this.resumeAudio();
+      this.mic.addEventListener('ended', () => {
+        this.micMuted = false;
+        this.gateClosed();
+        this.update();
+      });
+      // 实际生效的采集参数(浏览器可能不按请求给),以及这次是否走了强力降噪、有没有门控
+      voiceDebug?.('mic', JSON.stringify({ ...Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(key => [key, this.raw.getSettings()[key]])), rnnoise: Boolean(chain?.node), gate: Boolean(chain) }));
+      this.playMicTest();
+      this.route();
+    } finally {
+      // 被 releaseMic 作废的那次不动:那边已复位,新的一次可能正在开
+      if (epoch === this.micEpoch) {
+        this.micOpening = false;
+        this.update();
+      }
     }
-    if (epoch !== this.micEpoch) return stream.getTracks().forEach(track => track.stop());
-    this.raw = stream.getAudioTracks()[0];
-    // 处理链(降噪、自由说话门控)就绪后才算开麦:加载期间不能把原始轨道当作麦克风(界面会提前显示已开麦)
-    const { track: mic, chain } = await this.buildChain(this.raw, rnnoise, noiseSuppression);
-    if (epoch !== this.micEpoch) {
-      // releaseMic() 已在等待期间执行过:此时才建好的处理链与轨道一并释放
-      mic.stop();
-      stream.getTracks().forEach(track => track.stop());
-      this.dropChain(chain);
-      return;
+  }
+
+  // 预热开麦要用的降噪与门控,不碰麦克风、不弹授权:进语音频道时调一次,开麦时再调一次(已在加载的直接复用)。
+  // 降噪模块与 WASM 只走网络,总是预拉;音频线程模块要往降噪上下文里加,等有了上下文或提示音上下文已在运行(用户交互过)才加载,
+  // 免得浏览器警告「AudioContext 未经用户手势启动」。加载失败的清掉缓存,下次重拉;报错由 buildChain 处理(降级为浏览器降噪 / 原始轨道)
+  preloadChain(rnnoise = true) {
+    if (!globalThis.AudioContext) return;
+    const load = (key, make) => {
+      if (this[key]) return;
+      const promise = this[key] = make();
+      promise.catch(() => { if (this[key] === promise) this[key] = null; });
+    };
+    if (rnnoise) {
+      load('noiseMod', () => import('./vendor/noise/index.js'));
+      load('rnnoiseBinaryPromise', () => this.noiseMod.then(({ loadRnnoise }) => loadRnnoise({ url: '/vendor/noise/rnnoise.wasm', simdUrl: '/vendor/noise/rnnoise_simd.wasm' })));
     }
-    this.chain = chain;
-    this.mic = mic;
-    this.mic.enabled = false;
-    // 提示音用的上下文,开麦时确保已唤醒
+    if (!this.noiseContext && this.audioContext?.state !== 'running') return;
+    this.noiseContext ??= new AudioContext({ sampleRate: 48000 });
+    load('gateReady', () => this.noiseContext.audioWorklet.addModule('/vad-worklet.js'));
+    if (rnnoise) load('workletReady', () => this.noiseContext.audioWorklet.addModule('/vendor/noise/rnnoise-worklet.js'));
+  }
+
+  // 频道内软闭麦:只停发,设备、降噪链与发送通路都留着(浏览器的录音标记还亮着),再开麦 0 毫秒、蓝牙耳机不用重新切换;
+  // 离开语音、换设备或降噪参数时才真正释放(releaseMic)。音量条归零,门控的回报不再当作开口(试麦照常)
+  muteMic() {
+    this.micMuted = true;
+    this.pressing = false;
+    this.suppressed = true;
+    this.sendHold = null;
+    if (this.mic) this.mic.enabled = false;
+    this.gateClosed();
+    this.route();
+    this.update();
+  }
+
+  unmuteMic() {
+    this.micMuted = false;
     this.resumeAudio();
-    this.mic.addEventListener('ended', () => {
-      this.gateClosed();
-      this.update();
-    });
-    // 实际生效的采集参数(浏览器可能不按请求给),以及这次是否走了强力降噪、有没有门控
-    voiceDebug?.('mic', JSON.stringify({ ...Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(key => [key, this.raw.getSettings()[key]])), rnnoise: Boolean(chain?.node), gate: Boolean(chain) }));
-    this.playMicTest();
+    // 闭麦期间门控的回报被忽略、界面这边当作已关;音频线程只在开关变化时才报,所以按它最后报的状态接上:
+    // 开麦时人正在说话(或阈值为 0 的常开门),自由说话照样当场开口
+    if (this.gateOpen) {
+      this.gateSpeaking = true;
+      this.onVad?.(true);
+    }
     this.route();
     this.update();
   }
@@ -567,23 +642,25 @@ export class Voice {
   async buildChain(raw, rnnoise, noiseSuppression) {
     this.noiseContext ??= new AudioContext({ sampleRate: 48000 });
     const context = this.noiseContext;
+    // 不等上下文启动:用户还没在页面上交互过时(如进语音频道自动开麦),浏览器让 resume() 一直挂着,等它会卡在「正在开启」;
+    // 挂起的上下文里照样能加载模块、建好处理链,之后按键说话或点一下页面时 resumeAudio() 会把它唤醒
+    context.resume().catch(() => {});
+    // 门控模块、降噪模块、WASM、降噪音频线程模块一起等(预热过的直接复用),不再一个加载完才开始下一个;降噪那一组失败不连累门控
+    this.preloadChain(rnnoise);
+    let noise;
     try {
-      await context.resume();
-      this.gateReady ??= context.audioWorklet.addModule('/vad-worklet.js');
-      await this.gateReady;
+      [, noise] = await Promise.all([this.gateReady,
+        rnnoise && Promise.all([this.noiseMod, this.rnnoiseBinaryPromise, this.workletReady]).catch(error => ({ error }))]);
     } catch (error) {
       console.warn('自由说话门控加载失败,改用原始轨道', error);
-      this.gateReady = null;
       return { track: raw, chain: null };
     }
     let node = null;
     if (rnnoise) {
       try {
-        const { RnnoiseWorkletNode, loadRnnoise } = await import('./vendor/noise/index.js');
-        this.rnnoiseBinary ??= await loadRnnoise({ url: '/vendor/noise/rnnoise.wasm', simdUrl: '/vendor/noise/rnnoise_simd.wasm' });
-        this.workletReady ??= context.audioWorklet.addModule('/vendor/noise/rnnoise-worklet.js');
-        await this.workletReady;
-        node = new RnnoiseWorkletNode(context, { maxChannels: 1, wasmBinary: this.rnnoiseBinary, outputChannelCount: [2] });
+        if (noise.error) throw noise.error;
+        const [{ RnnoiseWorkletNode }, wasmBinary] = noise;
+        node = new RnnoiseWorkletNode(context, { maxChannels: 1, wasmBinary, outputChannelCount: [2] });
       } catch (error) {
         console.warn('强力降噪加载失败,改用浏览器降噪', error);
         // 不走降噪节点:采集时关掉的浏览器降噪按本机设置恢复
@@ -618,9 +695,12 @@ export class Voice {
     this.chain?.gate.port.postMessage({ type: 'config', ...config });
   }
 
-  // 音频线程的回报:门开 / 关(onVad)、麦克风音量(onMeter,约 43 毫秒一次)。回调由界面层挂上
+  // 音频线程的回报:门开 / 关(onVad)、麦克风音量(onMeter,约 43 毫秒一次)。回调由界面层挂上;软闭麦时不理会(试麦除外)
   onGate(gate, data) {
     if (this.chain?.gate !== gate) return;
+    // gateOpen:音频线程最后报的开关(软闭麦时也记着,开回时据此接上,见 unmuteMic)
+    if (data.type === 'vad') this.gateOpen = data.speaking;
+    if (this.micMuted && !this.micTesting) return;
     if (data.type === 'meter') {
       this.micLevel = data.level;
       this.onMeter?.(data.level);
@@ -668,6 +748,8 @@ export class Voice {
     if (!this.micTesting) return;
     this.micTesting = false;
     this.dropMicTest();
+    // 软闭麦中试的麦:之后门控的回报不再理会,音量条归零
+    if (this.micMuted) this.gateClosed();
     const talking = this.away ? this.state.voice.talking : this.state?.member?.talking;
     // 试麦临时开的麦克风:没在真的说话就关掉(浏览器标签上的录音提示随之消失)
     if (this.micTestOwned && !this.pressing && !talking) this.releaseMic();
@@ -702,6 +784,10 @@ export class Voice {
     // 试麦状态保留:设置页重新采集(先关再开)后由 enableMic 换上新轨道接着放
     this.dropMicTest();
     this.micEpoch = (this.micEpoch || 0) + 1;
+    // 设备真的放掉了:软闭麦与「正在开启」一并复位(正在进行的那次开麦已作废)
+    this.micMuted = false;
+    this.micOpening = false;
+    this.gateOpen = false;
     this.raw?.stop();
     this.raw = null;
     this.dropChain(this.chain);

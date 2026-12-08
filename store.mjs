@@ -6,8 +6,8 @@ import { join } from 'node:path';
 
 // 集合名 → 文档类型(单服多社区:社区、全局账号、成员关系;频道 / 黑名单 / 邀请 / 日志 / 作战通知带 guildId)
 const collections = { guilds: 'guild', users: 'user', memberships: 'membership', rooms: 'room', bans: 'ban', invites: 'invite', logs: 'log', alerts: 'alert' };
-// 旧版成员记录里属于「成员关系」的字段(groups 为本社区横向权限组);其余都归全局账号
-export const membershipKeys = ['role', 'scope', 'muted', 'mutedIn', 'joinedAt', 'groups', 'temp'];
+// 旧版成员记录里属于「成员关系」的字段(groups 为本社区横向权限组,lastRoomId 为本社区上次进入的语音频道);其余都归全局账号
+export const membershipKeys = ['role', 'scope', 'muted', 'mutedIn', 'joinedAt', 'groups', 'temp', 'lastRoomId'];
 // 社区作用域的集合:迁移时补 guildId
 const scopedKinds = ['room', 'ban', 'invite', 'log', 'alert'];
 

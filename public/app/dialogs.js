@@ -908,6 +908,12 @@ export function initDialogs(ctx) {
       form.elements[name].value = settings[name];
       form.elements[name].nextElementSibling.textContent = `${settings[name]}%`;
     }
+    // 语音保持(松键延迟闭麦):滑块右侧显示毫秒数
+    form.elements.pttDelay.value = settings.pttDelay;
+    form.elements.pttDelay.nextElementSibling.textContent = `${settings.pttDelay} ms`;
+    form.elements.autoMic.checked = settings.autoMic;
+    // 悬浮窗总开关:桌面端看原生悬浮窗的显隐,浏览器里看置顶浮窗开着没有
+    $('#overlay-toggle').checked = desktop ? ctx.overlayVisible : Boolean(ctx.pip);
     form.elements.overlay.value = settings.overlay;
     // 悬浮窗外观:滑块右侧显示当前值
     for (const [name, [key, unit]] of Object.entries(overlayInputs)) {
@@ -925,6 +931,7 @@ export function initDialogs(ctx) {
     form.elements.noiseSuppression.disabled = settings.noise.rnnoise;
     renderDevices();
     $('#vad-row').hidden = settings.mode !== 'vad';
+    $('#ptt-delay-row').hidden = settings.mode === 'vad';
     $('#vad-mark').style.left = `${settings.threshold / 30 * 100}%`;
     $('#key-list').innerHTML = Object.entries(keyLabels).map(([id, label]) => {
       const action = esc(tr(label));
@@ -934,6 +941,8 @@ export function initDialogs(ctx) {
   }
   $('#settings-form').oninput = event => {
     const { name, value } = event.target;
+    // 悬浮窗总开关没有 name,由主文件自己处理(在这里重画会把还没打开浮窗的勾选复位)
+    if (!name) return;
     // 界面语言:与顶栏、登录页的一键切换共用一套
     if (name === 'language') return ctx.setLanguage(value);
     // 明暗主题:与顶栏的切换按钮共用一份设置
@@ -941,8 +950,14 @@ export function initDialogs(ctx) {
       localStorage.setItem('echo-theme', value);
       return ctx.applyTheme(value);
     }
-    if (name === 'mode') settings.mode = value;
+    if (name === 'mode') {
+      // 换说话方式:正在说的(含语音保持中的)立即停
+      stopTalk();
+      settings.mode = value;
+    }
     if (name === 'threshold') settings.threshold = Number(value);
+    if (name === 'pttDelay') settings.pttDelay = Number(value);
+    if (name === 'autoMic') settings.autoMic = event.target.checked;
     // 拖动即生效:麦克风音量热更新给门控节点,输出音量重算各路收听音量
     if (name === 'micGain') voice.setMicGain((settings.micGain = Number(value)) / 100);
     if (name === 'outputVolume') voice.setMasterVolume((settings.outputVolume = Number(value)) / 100);
@@ -956,11 +971,12 @@ export function initDialogs(ctx) {
     if (name === 'audioIn') settings.audioIn = value;
     if (Object.hasOwn(settings.noise, name) || name === 'audioIn') {
       if (name !== 'audioIn') settings.noise[name] = event.target.checked;
-      // 麦克风开着时按新设置重新采集
+      // 麦克风开着时按新设置重新采集(真正释放设备再开);软闭麦中重新采集,开好后仍是闭麦
       if (voice.mic?.readyState === 'live') {
+        const muted = voice.micMuted;
         stopTalk();
         voice.releaseMic();
-        voice.enableMic(settings.noise, settings.audioIn).catch(error => notify(error.message));
+        voice.enableMic(settings.noise, settings.audioIn).then(() => { if (muted) voice.muteMic(); }).catch(error => notify(error.message));
       }
     }
     if (name === 'overlay') {

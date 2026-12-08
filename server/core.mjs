@@ -274,6 +274,12 @@ export function persistGuild(view, next, write) {
 export function persistUser(id, change, write) {
   persist({ ...data, users: data.users.map(user => (user.id === id ? { ...user, ...change } : user)) }, write);
 }
+// 只改某社区的成员关系字段(如上次进入的频道):不是成员或值都没变时不写库
+export function persistMembership(guildId, userId, change) {
+  const membership = data.memberships.find(item => item.guildId === guildId && item.userId === userId);
+  if (!membership || Object.entries(change).every(([key, value]) => membership[key] === value)) return;
+  persist({ ...data, memberships: data.memberships.map(item => (item === membership ? { ...item, ...change } : item)) });
+}
 export const userById = id => data.users.find(user => user.id === id);
 // 本人加入的社区 id(按加入先后)
 export const guildIdsOf = userId => data.memberships.filter(item => item.userId === userId).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)).map(item => item.guildId);

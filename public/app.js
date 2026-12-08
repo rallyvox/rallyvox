@@ -1,5 +1,5 @@
 import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, hasPerm } from './model.js';
-import { canPlaceRoom, holdsReception, maxRoomDepth, roomDepth, sortRooms } from './model.js';
+import { canPlaceRoom, holdsReception, maxRoomDepth, roomDepth, roomDescendants, sortRooms } from './model.js';
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
@@ -35,7 +35,15 @@ const demoMembers = () => [
 ];
 const demoAt = Date.now();
 const demoMessages = () => [{ id: 'welcome', author: 'frost', room: 'lobby', text: tr('app.demo.welcome'), at: demoAt }];
-const collapsed = new Set();
+// 频道树里收起的频道:存在本机,刷新、重开后保持;存的值被改坏(不是数组)时按全部展开
+const collapsed = new Set((() => {
+  try {
+    const ids = JSON.parse(localStorage.getItem('echo-collapsed'));
+    return Array.isArray(ids) ? ids : [];
+  } catch {
+    return [];
+  }
+})());
 const older = new Map();
 const olderLimit = 500;
 const noMore = new Set();
@@ -59,7 +67,9 @@ const defaultKeys = { current: 'F7', direct: 'F8', all: 'F9' };
 // 触屏设备(主输入为粗指针)没有键盘:按键说话在状态栏显示为按住说话的「点击说话」按钮;默认优先用手机自带降噪(只是默认值,本机保存过的设置照旧)
 const coarse = matchMedia('(pointer: coarse)').matches;
 if (coarse) $('#settings-form [name=mode][value=ptt] + span').dataset.i18n = 'app.voice.tapTalk';
-const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, keepAwake: coarse, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
+// pttDelay:语音保持(松开发言键后再过这么久才闭麦,0–3000 毫秒);autoMic:进语音频道时自动开麦(仅本机授权过麦克风时)
+const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, keepAwake: coarse, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, pttDelay: 300, autoMic: true, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
+settings.pttDelay = Math.min(3000, Math.max(0, Number(settings.pttDelay) || 0));
 settings.keys = { ...defaultKeys, ...settings.keys };
 settings.noise = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, rnnoise: !coarse, ...settings.noise };
 // 悬浮窗外观(缩放、字号、深浅、背景不透明度):旧设置没有这一项时用默认值
@@ -334,17 +344,25 @@ function renderTree() {
   const showCounts = canSeeCounts(self, state.guild);
   // 持「管理频道」能力的在桌面端可拖动频道行(移动与同级排序;触屏用右键菜单的上移 / 下移与频道设置的所属上级)
   const dragRooms = Boolean(self && !coarse && hasPerm(self, 'manageRooms', groupDefs()));
+  // 收起后人数标显示整支(本频道 + 各级子频道)的合计;频道与成员都是服务端按本人视角裁剪过的,看不到的不计入
+  const countTree = room => {
+    const ids = new Set([room.id, ...roomDescendants(room.id, rooms()).map(kid => kid.id)]);
+    return members().filter(member => ids.has(member.room)).length;
+  };
   const row = (room, depth) => {
     const occupants = members().filter(member => member.room === room.id);
     const kids = sortRooms(rooms().filter(item => item.parent === room.id));
     const open = !collapsed.has(room.id);
+    const count = open ? occupants.length : countTree(room);
     // 未读:本频道显示条数;折叠后子频道有未读时只加粗
     const unread = readableRoom(room) ? unreadLabel(room.id) : '';
     // 未读里有 @我 或 @全体:徽标变红并带 @
     const mention = unread && unreadIn(channelMessages(room.id), room.id).some(mentionsMe);
     const bold = unread || (!open && kids.some(hasUnread));
     const cls = `${selected === room.id ? 'selected' : ''} ${self?.room === room.id ? 'joined' : ''} ${bold ? 'unread' : ''}`;
-    const toggle = kids.length ? `<span class="chevron ${open ? 'open' : ''}" data-toggle="${room.id}" title="${open ? tr('app.ui.collapse') : tr('app.ui.expand')}"></span>` : '<span class="chevron-space"></span>';
+    // 有子频道或有人的频道都能收起(收起时连同本频道的人一起);空频道只占位
+    const collapsible = kids.length > 0 || occupants.length > 0;
+    const toggle = collapsible ? `<span class="chevron ${open ? 'open' : ''}" data-toggle="${room.id}" title="${open ? tr('app.ui.collapse') : tr('app.ui.expand')}"></span>` : '<span class="chevron-space"></span>';
     const reception = room.id === state.guild?.reception ? `<span class="mode-tag">${tr('app.room.reception')}</span>` : '';
     const tag = room.mode && room.mode !== 'free' ? `<span class="mode-tag ${room.mode}" title="${tr(modes[room.mode].name)}">${room.mode === 'chair' ? tr('app.room.chair') : tr('app.queue.name')}</span>` : '';
     // 隐藏频道(只有看得到它的人才收得到):锁旁加一个小标
@@ -356,14 +374,17 @@ function renderTree() {
     const listenMark = self?.listening?.includes(room.id) ? `<svg class="lock listen-mark" role="img" aria-label="${tr('app.listen.mark')}"><title>${tr('app.listen.mark')}</title><use href="#i-head"/></svg>` : '';
     const queue = room.queue?.list || [];
     const link = `<button class="room-link ${cls}" type="button" data-room="${room.id}"${dragRooms ? ' draggable="true"' : ''} title="${tr('app.room.doubleClick', { description: esc(room.description || room.name) })}" ${selected === room.id ? 'aria-current="true"' : ''}>
-      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${tr(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${occupants.length && showCounts ? `<span class="room-count">${occupants.length}</span>` : ''}</button>`;
+      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${tr(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${count && showCounts ? `<span class="room-count">${count}</span>` : ''}</button>`;
     const children = [{ key: `room:${room.id}`, html: link }];
     // 手机上触屏不好双击:频道行右侧给一个「进语音」按钮(桌面端不显示,仍是双击进入)
     if (self && self.room !== room.id && canEnter(self, room, state.guild, rooms())) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${tr('app.room.join', { room: esc(room.name) })}">${icon('head')}</button>` });
-    for (const member of occupants) {
-      children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+    // 收起时本频道的人与子频道一起隐藏
+    if (open) {
+      for (const member of occupants) {
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}" data-member="${member.id}"${canMoveMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+      }
+      children.push(...kids.map(kid => row(kid, depth + 1)));
     }
-    if (open) children.push(...kids.map(kid => row(kid, depth + 1)));
     return { key: `branch:${room.id}`, html: `<div class="branch" style="--depth:${depth}"></div>`, children };
   };
   patchRows($('#channels'), sortRooms(rooms().filter(room => !room.parent)).map(room => row(room, 0)));
@@ -416,7 +437,8 @@ function renderVoice() {
   const joined = self?.room === selectedRoom.id;
   const targets = self ? shoutTargets(self) : [];
   const canSpeak = !self || canSpeakIn(self, selectedRoom, rooms());
-  const micReady = voice.mic?.readyState === 'live';
+  // 软闭麦(设备还开着)也算关麦
+  const micReady = voice.micActive;
   // 跨社区浏览:语音在别的社区,状态栏按 state.voice 显示(那边的发言权由服务端算好的 canTalk 给出;开着的麦克风总能关掉)
   const awayVoice = away() ? state.voice : null;
   const voiceRoom = awayVoice ? awayVoice.roomId : self?.room;
@@ -447,9 +469,11 @@ function renderVoice() {
   const myTalking = awayVoice ? awayVoice.talking : self?.talking;
   const speaking = Boolean(myTalking && !voice.suppressed);
   const blocked = Boolean(myRoom && !canSpeakIn(self, myRoom, rooms()));
+  // 正在开麦(等授权与降噪加载)时状态栏先说「正在开启」,不说「已关闭」
+  const micOffLine = tr(voice.micOpening ? 'app.voice.micOpening' : 'app.voice.micOff');
   const [kind, line] = !self ? ['', ''] : !voiceRoom ? ['', tr('app.voice.joinHint')]
     : speaking ? ['talking', tr('app.voice.speakingTo', { target: myTalking === 'all' ? tr('app.voice.everyone') : awayVoice ? awayVoice.roomName : targetName(myTalking === 'current' ? self.room : myTalking) })]
-      : awayVoice ? (!awayVoice.canTalk ? ['blocked', tr('app.voice.cannotSpeak')] : !micReady ? ['', tr('app.voice.micOff')]
+      : awayVoice ? (!awayVoice.canTalk ? ['blocked', tr('app.voice.cannotSpeak')] : !micReady ? ['', micOffLine]
         : tapTalk ? ['', tr('app.voice.holdTap')] : ptt ? ['', tr('app.voice.holdKey', { key: keyName(settings.keys.current) })] : ['talking', tr('app.voice.vadActive')])
       : incoming.length ? ['', tr('app.voice.incoming', { names: incoming.map(speaker => speaker.name).join(tr('app.list.separator')) })]
         : isMutedIn(self, myRoom, rooms()) ? ['blocked', tr('app.voice.muted')]
@@ -457,7 +481,7 @@ function renderVoice() {
           : blocked && myRoom.mode === 'chair' ? ['blocked', tr('app.voice.moderated')]
             : blocked && myRoom.mode === 'queue' ? ['blocked', tr('app.voice.waitTurn')]
               : blocked ? ['blocked', tr('app.voice.cannotSpeak')]
-                : !micReady ? ['', tr('app.voice.micOff')]
+                : !micReady ? ['', micOffLine]
                   : tapTalk ? ['', tr('app.voice.holdTap')] : ptt ? ['', tr('app.voice.holdKey', { key: keyName(settings.keys.current) })] : ['talking', tr('app.voice.vadActive')];
   const micTip = !micReady ? tr('app.voice.enableMic') : ptt ? tr('app.voice.micTip', { key: keyName(settings.keys.current) }) : tr('app.voice.disableMic');
   // 逐项按键值更新,不整块重画:耳机、麦克风右侧的音量滑块在拖动途中不会被重建
@@ -468,7 +492,7 @@ function renderVoice() {
     part('deafen', `<button class="panel-btn ${voice.deafened ? 'off' : ''}" type="button" data-action="deafen" ${voiceRoom ? '' : 'disabled'} title="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}" aria-label="${voice.deafened ? tr('app.voice.undeafen') : tr('app.voice.deafen')}">${icon(voice.deafened ? 'head-off' : 'head')}</button>`),
     volume('outputVolume'),
     // 麦克风按钮里的实时音量条只在手机的语音条上显示(桌面端改成右侧的音量滑块)
-    part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${voiceRoom && micAllowed ? '' : 'disabled'} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
+    part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${voice.micOpening ? 'opening' : ''} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${voiceRoom && micAllowed ? '' : 'disabled'}${voice.micOpening ? ' aria-busy="true"' : ''} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
     volume('micGain'),
     part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${voiceRoom && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
       : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
@@ -704,6 +728,8 @@ $('#room-notice').onclick = event => {
 
 // 置顶浮窗(Document Picture-in-Picture,Chrome/Edge 116+):可压在无边框窗口模式的游戏上
 let pip;
+// 桌面端原生悬浮窗此刻是否显示:由 Rust 回报(desktop-overlay-state),个人设置「悬浮窗」的总开关跟着它
+let overlayVisible = false;
 function overlayData() {
   const self = state.member;
   return { lang, room: roomName(self?.room) || null, members: members().filter(member => self?.room && member.room === self.room), mode: settings.overlay, style: settings.overlayStyle };
@@ -720,12 +746,23 @@ function renderPip() {
   setHtml(content, overlayHtml(overlayData()));
   setText(pip.document.querySelector('#ov-mode'), settings.overlay === 'all' ? tr('app.overlay.all') : tr('app.overlay.speakers'));
 }
-$('#pip-toggle').onclick = async () => {
-  // 桌面端只切换原生透明悬浮窗(显隐由 Rust 回报 desktop-overlay-state),不再另开带浏览器边框的网页小窗
+// 个人设置「悬浮窗」的总开关
+$('#overlay-toggle').onchange = async event => {
+  const toggle = event.target;
+  // 桌面端只切换原生透明悬浮窗(显隐由 Rust 回报 desktop-overlay-state,开关随之同步),不再另开带浏览器边框的网页小窗
   if (desktop) return desktop.emit('desktop-overlay-toggle');
-  if (pip) return pip.close();
-  if (!window.documentPictureInPicture) return notify(tr('app.overlay.unsupported'));
-  pip = await documentPictureInPicture.requestWindow({ width: 240, height: 300 });
+  if (!toggle.checked) return pip?.close();
+  if (!window.documentPictureInPicture) {
+    toggle.checked = false;
+    return notify(tr('app.overlay.unsupported'));
+  }
+  // 浮窗只能在这次勾选的手势里打开;被浏览器拒绝或用户取消时开关复位
+  try {
+    pip = await documentPictureInPicture.requestWindow({ width: 240, height: 300 });
+  } catch (error) {
+    toggle.checked = false;
+    return notify(error.message);
+  }
   pip.document.head.innerHTML = `<link rel="stylesheet" href="${location.origin}/overlay.css">`;
   pip.document.body.className = 'pip';
   pip.document.body.innerHTML = '<div class="ov-wrap"><div class="ov-bar"><button id="ov-mode" type="button"></button></div><div id="ov"></div></div>';
@@ -734,7 +771,10 @@ $('#pip-toggle').onclick = async () => {
     saveSettings();
     renderPip();
   };
-  pip.addEventListener('pagehide', () => { pip = null; });
+  pip.addEventListener('pagehide', () => {
+    pip = null;
+    $('#overlay-toggle').checked = false;
+  });
   renderPip();
 };
 
@@ -1227,7 +1267,8 @@ function accept(next, incremental = false) {
     if ([...after].some(id => !before.has(id))) voice.playChannelSound(true);
     if ([...before].some(id => !after.has(id))) voice.playChannelSound(false);
   }
-  if (next.guild && !state.member && !pendingRoom) selected = next.guild.reception;
+  // 首次加载:选中服务端已放进的频道(频道记忆)或语音所在的频道,都没有时选接待频道;#c= 直达链接优先
+  if (next.guild && !state.member && !pendingRoom) selected = (next.voice?.guildId === next.guild.id ? next.voice.roomId : next.member?.room) || next.guild.reception;
   if (next.guild && next.guild.accent !== state.guild?.accent) localStorage.setItem('echo-guild-accent', next.guild.accent);
   const previousMessages = state.messages;
   // 新到的 @我 消息:不在看这个频道或窗口不在前台时,弹系统通知
@@ -1329,8 +1370,26 @@ function accept(next, incremental = false) {
     voice.releaseMic();
   }
   voice.sync(next);
+  // 进了语音频道:静默预热降噪与门控(之后开麦不用再等加载),并按设置自动开麦
+  if (enteredRoom) {
+    voice.preloadChain(settings.noise.rnnoise);
+    autoMic();
+  }
   saveHub();
   render();
+}
+
+// 进语音频道时自动开麦(个人设置可关):只在不会弹授权框时开——浏览器报告已授权,或 Windows 桌面端(客户端直接放行麦克风),
+// 或查不到授权状态的桌面端此前开麦成功过;没授权过的网页与首次使用的 macOS 客户端一律不开。
+// 仅收听的临时访客、被禁言、不在接待频道的游客、已开麦(含软闭麦)不开;自动开麦失败不弹引导框
+async function autoMic() {
+  const self = state.member;
+  const room = roomOf(self);
+  if (!settings.autoMic || voice.mic?.readyState === 'live' || voice.micOpening || !guestCanTalk(self, room) || isMutedIn(self, room, rooms())) return;
+  const status = await navigator.permissions?.query({ name: 'microphone' }).catch(() => null);
+  const granted = status?.state === 'granted' || (desktop && (!/Mac/i.test(navigator.platform) || (!status && localStorage.getItem('rv-mic-granted') === '1')));
+  // 查授权状态的工夫里已离开语音:不开
+  if (granted && state.member?.room) voice.enableMic(settings.noise, settings.audioIn).catch(error => console.warn('自动开麦失败', error));
 }
 // 跨社区浏览:人在 A 社区的语音里,界面在看 B 社区
 const awayFrom = view => Boolean(view.voice && view.voice.guildId !== view.guild?.id);
@@ -1461,9 +1520,24 @@ function needMember() {
   return true;
 }
 
-let micOpening = false;
 let vadPausedUntil = 0;
+// 语音保持:松开发言键后延迟闭麦的定时器(同一时间只有一个,见 stopTalk)
+let pttReleaseTimer = null;
+// 还没开麦时按下发言键:记着这一下,麦克风开好时键还按着就直接开口
+let pendingTalk = null;
 function speak(mode, trigger, auto = false) {
+  const destination = mode === 'direct' ? target : mode;
+  // 语音保持期间又按下:同一种说话(定向喊话的目标也没变)无缝续上,不断麦、不重发;换了一种先立即停掉上一段再开始
+  if (held?.releasing) {
+    if (held.mode === mode && held.destination === destination) {
+      clearTimeout(pttReleaseTimer);
+      pttReleaseTimer = null;
+      held.releasing = false;
+      held.trigger = trigger;
+      return;
+    }
+    stopTalk();
+  }
   // 按键说话优先于自由说话
   if (held?.trigger === 'vad' && trigger !== 'vad') stopTalk('vad');
   if (held || !needMember() || !(away() ? state.voice.roomId : state.member.room)) return;
@@ -1475,20 +1549,27 @@ function speak(mode, trigger, auto = false) {
   if (!away() && (!guestCanTalk(state.member, mode === 'current' ? roomOf(state.member) : null) || (mode !== 'current' && !canShoutTo(state.member, mode === 'direct' ? target : mode, rooms(), groupDefs())))) return;
   const room = roomOf(state.member);
   const allowed = away() ? state.voice.canTalk : mode !== 'current' ? !state.member.muted : room && canSpeakIn(state.member, room, rooms()) && !isMutedIn(state.member, room, rooms());
+  // 软闭麦中按发言键:当场开回(0 毫秒,不重新采集),这一下照常开口
+  if (voice.mic?.readyState === 'live' && voice.micMuted) voice.unmuteMic();
   if (voice.mic?.readyState !== 'live') {
-    // 主动按键且有权发言时自动开麦(页面打开时不会未经按键就请求权限);开好后再按住说话
+    // 主动按键且有权发言时自动开麦(页面打开时不会未经按键就请求权限);开好时键还按着就直接开口,已松开只提示一句
     if (trigger === 'vad' || !allowed) return notify(tr('app.voice.micRequired'));
-    if (micOpening) return;
-    micOpening = true;
-    voice.enableMic(settings.noise, settings.audioIn)
-      .then(() => notify(tr('app.voice.micAutoOn')))
-      .catch(error => micError(error))
-      .finally(() => { micOpening = false; });
+    const pending = pendingTalk = { mode, trigger };
+    voice.enableMic(settings.noise, settings.audioIn).then(() => {
+      const mine = pendingTalk === pending;
+      if (mine) pendingTalk = null;
+      // 开麦途中挂断、离开语音或失去发言权(releaseMic 作废了这次开麦):既不开口,也不提示已开麦
+      if (!voice.micActive) return;
+      if (mine) speak(mode, trigger, auto);
+      else if (!pendingTalk) notify(tr('app.voice.micAutoOn'));
+    }).catch(error => {
+      if (pendingTalk === pending) pendingTalk = null;
+      micError(error);
+    });
     return;
   }
-  const destination = mode === 'direct' ? target : mode;
   if (!destination) return;
-  const press = { mode, trigger };
+  const press = { mode, trigger, destination };
   held = press;
   syncGate();
   // 本地校验能说话(按键与自由说话都一样):立即开麦防吞字;转发服务在 /api/talk 生效前不会转发给任何人
@@ -1500,6 +1581,8 @@ function speak(mode, trigger, auto = false) {
   // 真的开口说话时收起试麦(防啸叫);已标记按住,试麦临时开的麦克风留着继续用
   voice.stopMicTest();
   voice.resumeAudio();
+  // 与 stopTalk 一样当场重画:刚停麦(含语音保持到期)紧接着又按下时,服务端 10 毫秒内的「停 → 开」合并成没变化、不会推送,界面靠这里亮起
+  renderVoice();
   talkRequests = talkRequests.then(async () => {
     if (held !== press) return;
     voice.suppressed = false;
@@ -1515,10 +1598,26 @@ function speak(mode, trigger, auto = false) {
   });
 }
 
-// hold:自由说话因安静自动停麦。说话态照常熄灭,但收发通路再留一会儿(转发槽位 / 直连轨道),再开口时首字不用等;
-// 其他停麦(松开按键、切模式、换频道、关麦、掉线)都不留
+// 松开发言键(trigger 为按键、鼠标侧键、触屏指针或桌面全局热键 'desktop'):先保持 pttDelay 毫秒再停,尾字与音频缓冲的尾巴不被切掉,
+// 期间照常发声、说话态照常亮着;不带 trigger 的(关麦、换频道、挂断、失焦、被拒、掉线)与自由说话('vad',音频线程里自带尾音保持)一律立即停。
+// hold:说话态照常熄灭,但收发通路再留一会儿(转发槽位 / 直连轨道),再开口时首字不用等——自由说话因安静自动停麦、语音保持到期的本频道说话才留
 function stopTalk(trigger, hold = false) {
+  // 还在等开麦时松开:开好后不再自动开口
+  if (pendingTalk && (trigger === undefined || pendingTalk.trigger === trigger)) pendingTalk = null;
   if (!held || (trigger !== undefined && held.trigger !== trigger)) return;
+  if (trigger !== undefined && trigger !== 'vad' && settings.pttDelay > 0) {
+    if (held.releasing) return;
+    const press = held;
+    press.releasing = true;
+    pttReleaseTimer = setTimeout(() => {
+      pttReleaseTimer = null;
+      // 本频道说话正常结束(麦克风还开着、服务端仍算我在说话,没被收回发言权):留通路,连着说下一句时首字更快
+      if (held === press) stopTalk(undefined, press.mode === 'current' && voice.micActive && Boolean(away() ? state.voice.talking : state.member?.talking));
+    }, settings.pttDelay);
+    return;
+  }
+  clearTimeout(pttReleaseTimer);
+  pttReleaseTimer = null;
   held = undefined;
   syncGate();
   voice.pressing = false;
@@ -2108,6 +2207,7 @@ $('#channels').onclick = event => {
   if (toggle) {
     if (collapsed.has(toggle)) collapsed.delete(toggle);
     else collapsed.add(toggle);
+    localStorage.setItem('echo-collapsed', JSON.stringify([...collapsed]));
     renderTree();
     return;
   }
@@ -2696,6 +2796,8 @@ $('#context-menu').onclick = async event => {
   if (action.startsWith('hub-')) return hubAction(action, event.target.closest('[data-menu]').dataset.host);
   if (action.startsWith('guild-')) return guildAction(action, id);
   if (action.startsWith('pick-mode-')) {
+    // 换说话方式:正在说的(含语音保持中的)立即停
+    stopTalk();
     settings.mode = action.slice('pick-mode-'.length);
     saveSettings();
     return renderVoice();
@@ -2816,11 +2918,13 @@ const onAction = async event => {
     }
     if (action === 'mic') {
       // 长按是在讲话,松开时不切换麦克风
-      if (voice.mic?.readyState === 'live' && settings.mode !== 'vad' && Date.now() - micPressAt > 250) return;
-      if (voice.mic?.readyState === 'live') {
+      if (voice.micActive && settings.mode !== 'vad' && Date.now() - micPressAt > 250) return;
+      // 语音频道里关麦是软闭麦(先立即停掉说话与语音保持,设备留着);软闭麦中再点 0 毫秒开回;设备没开时才真正开麦
+      if (voice.micActive) {
         stopTalk();
-        voice.releaseMic();
-      } else await voice.enableMic(settings.noise, settings.audioIn);
+        voice.muteMic();
+      } else if (voice.mic?.readyState === 'live') voice.unmuteMic();
+      else await voice.enableMic(settings.noise, settings.audioIn);
     }
     if (action === 'priority') await api('/api/priority', { enabled: !state.member.priority });
     if (action === 'voice-home' && state.voice) await switchGuild(state.voice.guildId);
@@ -2843,7 +2947,8 @@ if (window.RallyVoxMobile) window.__rallyvoxMobileAction = action => {
   if (action === 'leave') {
     voice.releaseMic();
     api('/api/room', { room: null }).catch(error => notify(error.message));
-  } else if (voice.mic?.readyState === 'live') voice.releaseMic();
+  } else if (voice.micActive) voice.muteMic();
+  else if (voice.mic?.readyState === 'live') voice.unmuteMic();
   else voice.enableMic(settings.noise, settings.audioIn).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
 };
 
@@ -2855,7 +2960,7 @@ function syncVolumeSliders() {
     const value = settings[name];
     if (Number(input.value) !== value) input.value = value;
     // 耳机关着(关闭声音)时输出音量滑块禁用,麦克风没开时麦克风音量滑块禁用;设置弹窗里那两项不受影响
-    input.disabled = name === 'outputVolume' ? Boolean(voice.deafened) : voice.mic?.readyState !== 'live';
+    input.disabled = name === 'outputVolume' ? Boolean(voice.deafened) : !voice.micActive;
     input.style.setProperty('--fill', `${value / volumeMax[name] * 100}%`);
     input.parentElement.dataset.value = `${tr(volumeLabel[name])} ${value}%`;
   }
@@ -2961,7 +3066,7 @@ $('#identity').onpointerdown = event => {
   const button = event.target.closest('[data-action="mic"]:enabled');
   if (!button || event.button !== 0) return;
   micPressAt = Date.now();
-  if (voice.mic?.readyState === 'live' && settings.mode !== 'vad') speak('current', event.pointerId);
+  if (voice.micActive && settings.mode !== 'vad') speak('current', event.pointerId);
 };
 $('#voice-card').onpointerdown = event => {
   const button = event.target.closest('[data-talk]:enabled');
@@ -2969,14 +3074,17 @@ $('#voice-card').onpointerdown = event => {
 };
 window.addEventListener('pointerup', event => stopTalk(event.pointerId));
 window.addEventListener('pointercancel', event => stopTalk(event.pointerId));
-// 切到游戏等其他窗口时松开按键说话,自由说话不受影响
-window.addEventListener('blur', () => { if (held?.trigger !== 'vad') stopTalk(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden && held?.trigger !== 'vad') stopTalk(); });
+// 切到游戏等其他窗口时立即松开按键说话(不走语音保持);自由说话、桌面端全局热键(本来就在游戏里按)不受影响
+const keepOnBlur = () => held?.trigger === 'vad' || held?.trigger === 'desktop';
+window.addEventListener('blur', () => { if (!keepOnBlur()) stopTalk(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && !keepOnBlur()) stopTalk(); });
 window.addEventListener('keydown', event => {
   const focused = event.target.closest?.('[data-talk]:enabled');
   const mode = actionFor(event.code) || (['Space', 'Enter'].includes(event.code) ? focused?.dataset.talk : undefined);
-  // 在输入框里打字时不触发;音量滑块不算输入框,否则拖完滑块(焦点还留在上面)按键说话会失灵
-  if (!mode || $('dialog[open]:not(.dm-window)') || event.target.matches?.('input:not([type=range]), select, textarea')) return;
+  // 在输入框里打字时不触发;F1–F24 打不出字,照常触发(默认的 F7 / F8 / F9 点过聊天框后也能按住说话);
+  // 音量滑块不算输入框,否则拖完滑块(焦点还留在上面)按键说话会失灵
+  const typing = event.target.matches?.('input:not([type=range]), select, textarea') && !/^F\d+$/.test(event.code);
+  if (!mode || $('dialog[open]:not(.dm-window)') || typing) return;
   event.preventDefault();
   if (!event.repeat) speak(mode, event.code);
 });
@@ -3009,10 +3117,10 @@ function vadTick() {
   // 阈值为 0(常开)时门不会关,只能靠这里收场
   const mine = held?.trigger === 'vad' ? held : null;
   if (mine && (!mine.acked || (away() ? state.voice.talking : self?.talking) || !mine.okAt)) mine.okAt = now;
-  const dropped = mine && (now - mine.okAt > 2000 || voice.mic?.readyState !== 'live');
+  const dropped = mine && (now - mine.okAt > 2000 || !voice.micActive);
   // 被拒绝后的 2 秒内(vadPausedUntil)不再申请
   // 试麦期间不自动开口:试麦临时开的麦克风不会因为自由说话被发进频道
-  if (settings.mode === 'vad' && loud && !held && !voice.micTesting && now >= vadPausedUntil && connected && (away() ? state.voice.canTalk : room && canSpeakIn(self, room, rooms())) && voice.mic?.readyState === 'live') speak('current', 'vad', true);
+  if (settings.mode === 'vad' && loud && !held && !voice.micTesting && now >= vadPausedUntil && connected && (away() ? state.voice.canTalk : room && canSpeakIn(self, room, rooms())) && voice.micActive) speak('current', 'vad', true);
   // 只有「还在自由说话模式、麦克风还在、没被服务端收回」的安静停麦才保留通路(hold)
   else if (mine && (!loud || settings.mode !== 'vad' || dropped)) stopTalk('vad', settings.mode === 'vad' && !dropped);
 }
@@ -3111,12 +3219,14 @@ if (desktop) {
   desktop.emit('desktop-lang', lang);
   desktop.listen('desktop-ptt', ({ payload: { action, down } }) => {
     if (down) speak(action, 'desktop', true);
-    else if (held?.mode === action) stopTalk('desktop');
+    // 松开:正在说的这一种走语音保持;还在等开麦的那一下作废
+    else if (held?.mode === action || pendingTalk?.mode === action) stopTalk('desktop');
   });
   desktop.listen('desktop-overlay-ready', () => { desktopOverlay = undefined; renderPip(); });
-  // 原生悬浮窗显隐与解锁状态(托盘、顶栏按钮、关闭按钮都会改):同步顶栏按钮按下态与设置里「调整 / 锁定」按钮文案
+  // 原生悬浮窗显隐与解锁状态(托盘、设置里的总开关、关闭按钮都会改):同步设置里的总开关与「调整 / 锁定」按钮文案
   desktop.listen('desktop-overlay-state', ({ payload: { visible, unlocked } }) => {
-    $('#pip-toggle').setAttribute('aria-pressed', visible);
+    overlayVisible = visible;
+    $('#overlay-toggle').checked = visible;
     const move = $('#overlay-move');
     move.dataset.i18n = unlocked ? 'ui.lockOverlay' : 'ui.moveOverlay';
     move.textContent = tr(move.dataset.i18n);
@@ -3140,6 +3250,8 @@ const ctx = {
   get typingSent() { return typingSent; }, set typingSent(value) { typingSent = value; },
   get dmLast() { return dmLast; },
   get clockOffset() { return clockOffset; },
+  get overlayVisible() { return overlayVisible; },
+  get pip() { return pip; },
   $, esc, tr, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,

@@ -39,7 +39,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .brand strong { overflow: hidden; text-overflow: ellipsis; }
 /* 连接状态只留一个小圆点 */
 .status { gap: 0; font-size: 0; }
-#guild-number, #pip-toggle, #roster-toggle, #roster-open, #roster-close, #invites-open, .room-head .desc, .room-head .crumb { display: none; }
+#guild-number, #roster-toggle, #roster-open, #roster-close, #invites-open, .room-head .desc, .room-head .crumb { display: none; }
 .title-actions { gap: 0; }
 .title-actions .tb-button, #alerts-open { width: 36px; height: 38px; }
 .title-actions .tb-button.lang-toggle { width: auto; }
@@ -320,7 +320,7 @@ dialog[open] { animation: sheet-up .2s ease-out; }
 /* 手机上也没有游戏内展示(悬浮窗、OBS 叠加页)的场景 */
 #settings-form fieldset:has([name=overlay]), #settings-form .obs-row { display: none; }
 /* 两座设置中心:贴底抽屉铺满高度;左侧导航变成标题栏下的单行横滑分段条,下面是内容区。
-   个人设置里「快捷键」「游戏内叠加」两个分区的内容手机上都不显示(见上面两条),导航里也不出现 */
+   个人设置里「快捷键」「悬浮窗」两个分区的内容手机上都不显示(见上面两条),导航里也不出现 */
 #settings-dialog, #guild-dialog, #admin-dialog { height: calc(100dvh - 24px - var(--safe-t)); }
 #guild-dialog:has(.guild-edit.readonly) { height: fit-content; }
 dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }

@@ -635,7 +635,7 @@ audio { display: none; }
 .checks label { display: flex !important; align-items: center; gap: 8px; font-weight: 500 !important; }
 /* 上一条的 !important 会压过全局 [hidden](如只在触屏显示的「语音期间保持屏幕常亮」) */
 .checks label[hidden] { display: none !important; }
-.checks input, #group-edit-form input[type=checkbox], .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
+.checks input, #group-edit-form input[type=checkbox], #overlay-toggle, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */
 .auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
@@ -650,7 +650,7 @@ audio { display: none; }
 .auth-tabs button[aria-selected='true'] { color: var(--green-strong); border-bottom-color: var(--green); }
 .auth-form { display: grid; gap: 12px; padding: 18px 22px 22px; }
 .auth-form label { display: grid; gap: 5px; font-size: var(--fs-sm); font-weight: 600; }
-.auth-form label.inline, #group-edit-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.auth-form label.inline, #group-edit-form label.inline, #settings-form label.inline, .guild-edit label.inline, .admin-hub label.inline, .alert-form label.inline, .eve-modal label.inline, #room-form label.inline, #channel-form label.inline, #admin-domain-form label.inline { display: flex; align-items: center; gap: 6px; font-weight: 500; }
 /* 外部系统接管:没权限改的那一项整行变灰(只有复选框灰、文字不灰会被当成能点) */
 #external-policy-form label.inline:has(input:disabled) { opacity: .45; cursor: not-allowed; }
 .auth-form input:not([type=checkbox]) { width: 100%; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -978,6 +978,8 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 }
 /* 窄窗口(约 1000px):喊话舱不显示按键提示,音量滑块收窄,挂断始终完整可见 */
 @media (min-width: 681px) and (max-width: 1120px) { .sb-shout kbd { display: none; } .sb-vol { width: 52px; } .statusbar { gap: 6px; padding: 0 10px; } .sb-shout .talk-button, .sb-shout .target { padding: 0 8px; } }
+/* 正在开麦(等授权与降噪加载):麦克风按钮换成主色浅底 + 内描边,盖过红色的关闭态(写在桌面与手机两套关闭态之后) */
+.statusbar .mic-btn.opening { background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green-line); color: var(--green); }
 
 /* ===== 任务 41b:层级质感与说话动效 ===== */
 /* 频道树选中项:左侧一段主色圆角指示条(与社区栏的指示条同源) */
