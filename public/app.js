@@ -495,7 +495,8 @@ function renderVoice() {
   const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
   const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
   const joinBar = !joined ? `<div class="stage-empty"><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary" type="button" data-action="connect">${voiceRoom ? tr('app.voice.switch') : tr('app.voice.join')}</button></div>` : '';
-  const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
+  // 频道里的人只在左侧频道树列出(参考 YY,人多时不挤占公屏):桌面端舞台只放麦序面板与进入频道条;手机端没有常驻频道树,仍是单行横滑的成员条
+  const stageRows = !isMobile() ? [] : occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
   if (queue) stageRows.unshift({ key: 'queue', html: queue });
   if (joinBar) stageRows.push({ key: 'join', html: joinBar });

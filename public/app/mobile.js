@@ -139,7 +139,11 @@ export function initMobile(ctx) {
     else bannerHome.after(banner);
     if (!isMobile()) setConsole(false);
   }
-  narrow.addEventListener('change', place);
+  // 舞台的成员条只在手机上画(见 renderVoice):跨过断点时重画一次
+  narrow.addEventListener('change', () => {
+    place();
+    ctx.renderVoice();
+  });
   place();
   setTab(tab);
 
