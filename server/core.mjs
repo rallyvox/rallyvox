@@ -123,8 +123,8 @@ const envLimit = (name, fallback, min, max) => {
 export const memberMax = envLimit('MEMBER_MAX', 500, 50, 5000);
 export const roomMax = envLimit('ROOM_MAX', 40, 10, 200);
 export const listenMax = envLimit('LISTEN_MAX', 2, 1, 8);
-// 全新空库:建默认社区与初始频道
-if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null }];
+// 全新空库:建默认社区与初始频道(新社区公屏默认保留 7 天)
+if (!data.guilds.length) data.guilds = [{ id: 'default', createdAt: Date.now(), ownerId: null, messageRetentionHours: 168 }];
 if (!data.rooms.some(room => room.guildId === data.guilds[0].id) && data.guilds.length === 1) data.rooms = initialRooms.map(room => ({ ...room, guildId: data.guilds[0].id }));
 data.rooms = data.rooms.map(({ group, ...room }) => ({ mode: 'free', ...room, minRole: Object.hasOwn(roles, room.minRole) ? room.minRole : legacyRoles[room.minRole] }));
 // 频道数字号按社区各自编号
@@ -148,7 +148,7 @@ store.save(loaded, data, store.dropUnusedFiles);
 export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
 // 社区资料:未登录也可见(登录窗口用)
 export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', countMinRole: g.settings.countMinRole || '', peekMinRole: g.settings.peekMinRole || '', hideMemberRoom: Boolean(g.settings.hideMemberRoom), lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId),
-  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g) });
+  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g), messageRetentionHours: g.settings.messageRetentionHours ?? 0 });
 // 挂机自动移动:独立开关 afkEnabled(默认关),关掉时保留已选的挂机频道与超时(默认 30 分钟);挂机频道被删或改成隐藏(含上级隐藏)时按关闭处理
 export function afkConfig(g) {
   const room = g.rooms.find(item => item.id === g.settings.afkRoomId && !underHidden(item, g.rooms));
@@ -1165,6 +1165,25 @@ function cleanTemps() {
 }
 // TEMP_CLEAN_MS 仅测试用
 setInterval(guarded('清理临时访客', cleanTemps), Number(process.env.TEMP_CLEAN_MS) || 60_000).unref();
+
+// ===== 公屏保留时长(社区设置 messageRetentionHours,0 为永久;新建社区写 168 即 7 天,升级前就有、没存过该字段的老社区按永久,升级绝不静默删数据) =====
+// 只按各社区自己的频道 id 删到期的公屏消息,私聊从不在列;删了就同步内存窗口、回收没人引用的聊天图并推送。
+// 启动时与每 15 分钟一轮(MESSAGE_PRUNE_MS 仅测试用);/api/guild 改短保留时长时当场对该社区跑一次
+export function pruneExpiredMessages(guildIds = data.guilds.map(guild => guild.id)) {
+  const cutoffs = new Map();
+  for (const id of guildIds) {
+    const g = guildData(id);
+    const hours = guildView(g).messageRetentionHours;
+    const cutoff = Date.now() - hours * 3_600_000;
+    if (hours && g.rooms.length && store.pruneRoomMessages(g.rooms.map(room => room.id), cutoff)) for (const room of g.rooms) cutoffs.set(room.id, cutoff);
+  }
+  if (!cutoffs.size) return;
+  persist({ ...data, messages: data.messages.filter(item => !(item.at < cutoffs.get(item.room))) });
+  store.dropOrphanChatFiles();
+  notify();
+}
+pruneExpiredMessages();
+setInterval(guarded('清理过期公屏消息', () => pruneExpiredMessages()), Number(process.env.MESSAGE_PRUNE_MS) || 15 * 60_000).unref();
 
 export function text(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';

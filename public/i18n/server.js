@@ -351,6 +351,9 @@ export const zh = {
   'err.backupBusy': '已有备份正在进行,请稍后再试。',
   'err.resetPasswordUseEmail': '该成员已绑定邮箱,请让对方在登录页用邮箱验证码自助找回密码。',
   'notice.passwordReset': '{name} 重置了你的密码,请用新密码重新登录。',
+  // 公屏清理(任务 44h)
+  'log.chatRetention': '公屏保留时长:{value}',
+  'log.clearRoom': '清空频道公屏',
 };
 
 export const en = {
@@ -703,4 +706,6 @@ export const en = {
   'err.backupBusy': 'A backup is already running. Try again later.',
   'err.resetPasswordUseEmail': 'This member has a linked email. Ask them to reset their password with an email code on the sign-in page.',
   'notice.passwordReset': '{name} reset your password. Sign in again with the new password.',
+  'log.chatRetention': 'chat retention: {value}',
+  'log.clearRoom': 'cleared channel chat',
 };

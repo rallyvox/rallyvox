@@ -64,6 +64,8 @@ export function openStore(dir) {
     ) WHERE row_num = 1 ORDER BY at DESC, id DESC
   `);
   const dropRoom = db.prepare('DELETE FROM messages WHERE room = ?');
+  // 公屏保留时长到期:只删给定频道 id(某个社区自己的频道)里早于截止时间的,私聊键(dm: 开头)不会出现在列表里
+  const pruneRooms = db.prepare('DELETE FROM messages WHERE room IN (SELECT value FROM json_each(?)) AND at < ?');
 
   const writeMessage = (statement, item) => statement.run(item.id, item.room, item.at, JSON.stringify(item));
   const recentMessages = perRoom => list.all('room').flatMap(row => recent.all(JSON.parse(row.body).id, perRoom))
@@ -250,6 +252,8 @@ export function openStore(dir) {
         dropRoom.run(id);
       }
     },
+    // 返回删除条数;其中的聊天图由调用方随后用 dropOrphanChatFiles 回收
+    pruneRoomMessages: (roomIds, cutoffAt) => pruneRooms.run(JSON.stringify(roomIds), cutoffAt).changes,
     imageRoom: id => imageRoom.get(id)?.room,
     addVoiceLog: item => insertVoiceLog.run(item.id, item.guildId, item.userId, item.userName, item.action, item.roomId, item.roomName, item.fromRoomId ?? null, item.fromRoomName ?? null, item.at),
     listVoiceLogs: ({ guildId, userId, roomId, beforeAt, beforeId, limit }) => voiceLogPage.all(guildId, userId ?? null, roomId ?? null, beforeAt ?? null, beforeId ?? null, limit),

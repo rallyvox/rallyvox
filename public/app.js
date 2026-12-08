@@ -47,6 +47,11 @@ const collapsed = new Set((() => {
 const older = new Map();
 const olderLimit = 500;
 const noMore = new Set();
+// 公屏默认只显示最近 24 小时;个人清屏时间只存本机 echo-chat-cleared({ "<社区 id>:<频道 id>": 清屏时间 },只留最近 200 个频道)
+const chatWindow = 24 * 3_600_000;
+let chatCleared = JSON.parse(localStorage.getItem('echo-chat-cleared') || '{}');
+// 本次停留点过「查看更早消息」的频道(<社区 id>:<频道 id>):不再折叠;换频道或刷新后恢复
+const historyExpanded = new Set();
 let time;
 let joinedDate;
 let selected = 'lobby';
@@ -398,7 +403,7 @@ function renderTree() {
     // 未读:本频道显示条数;折叠后子频道有未读时只加粗
     const unread = readableRoom(room) ? unreadLabel(room.id) : '';
     // 未读里有 @我 或 @全体:徽标变红并带 @
-    const mention = unread && unreadIn(channelMessages(room.id), room.id).some(mentionsMe);
+    const mention = unread && unreadIn(visibleChannelMessages(room.id), room.id).some(mentionsMe);
     const bold = unread || (!open && kids.some(hasUnread));
     const cls = `${selected === room.id ? 'selected' : ''} ${self?.room === room.id ? 'joined' : ''} ${bold ? 'unread' : ''}`;
     // 有子频道或有人的频道都能收起(收起时连同本频道的人一起);空频道只占位
@@ -708,8 +713,10 @@ function render() {
   const heading = $('#room-heading');
   const inRoom = members().filter(member => member.room === current.id).length;
   const back = `<button class="ghost-icon m-only" type="button" data-tab-go="channels" aria-label="${tr('app.mobile.back')}">${icon('back')}</button>`;
+  // 个人清屏:只影响本机视图,能读这个频道的公屏时才有
+  const clearLocal = readableRoom(current) ? `<button id="chat-clear-local" class="ghost-icon" type="button" title="${tr('app.chat.clearLocal')}" aria-label="${tr('app.chat.clearLocal')}">${icon('eraser')}</button>` : '';
   const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? tr('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
-  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${esc(subtitle)}">${esc(subtitle)}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
+  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${esc(subtitle)}">${esc(subtitle)}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
   renderListenBar(current);
   renderRoomNotice(current);
   renderGuild();
@@ -863,6 +870,13 @@ function channelMessages(room) {
   const messages = new Map([...(older.get(room) || []), ...recent].map(item => [item.id, item]));
   return [...messages.values()].sort(messageOrder);
 }
+// 公屏的可见截止时间(按服务器时钟):24 小时以前与本地清屏以前的消息不显示、不计未读;未登录的演示与展开了历史的频道不裁剪
+const roomKey = room => `${state.guild.id}:${room}`;
+const roomFloor = room => (!state.member || historyExpanded.has(roomKey(room)) ? 0 : Math.max(Date.now() + clockOffset - chatWindow, chatCleared[roomKey(room)] || 0));
+function visibleChannelMessages(room) {
+  const floor = roomFloor(room);
+  return channelMessages(room).filter(item => item.at > floor);
+}
 
 // ===== 未读与已读位置(服务器同步) =====
 const convKey = peer => `dm:${[state.member.id, peer].sort().join(':')}`;
@@ -871,7 +885,7 @@ const unreadIn = (messages, room) => messages.filter(item => item.author !== sta
 const atBottom = list => list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
 function unreadLabel(room) {
   if (!state.member) return '';
-  const list = channelMessages(room);
+  const list = visibleChannelMessages(room);
   const count = unreadIn(list, room).length;
   if (!count) return '';
   if (count > 99) return '99+';
@@ -884,7 +898,7 @@ function unreadSummary() {
   let count = 0, mention = false;
   for (const room of rooms()) {
     if (!readableRoom(room)) continue;
-    const list = unreadIn(channelMessages(room.id), room.id);
+    const list = unreadIn(visibleChannelMessages(room.id), room.id);
     count += list.length;
     mention ||= list.some(mentionsMe);
   }
@@ -936,7 +950,7 @@ function renderJump(list, button, count) {
 }
 function renderJumps() {
   if (!state.member) return;
-  renderJump(messageList, $('#chat-form .jump-latest'), unreadIn(channelMessages(selected), selected).length);
+  renderJump(messageList, $('#chat-form .jump-latest'), unreadIn(visibleChannelMessages(selected), selected).length);
   if (dm) renderJump(dmList, $('#dm-form .jump-latest'), unreadIn(dm.messages, convKey(dm.peer)).length);
 }
 for (const [form, list] of [['#chat-form', '#messages'], ['#dm-form', '#dm-messages']]) {
@@ -1093,17 +1107,25 @@ function renderMessages(keepPosition = false) {
   $('#chat-form').toggleAttribute('hidden', !readable);
   // 已展示的频道接续被实时窗口淘汰的消息，保留正在阅读的行。
   if (state.member && readable && !older.has(selected)) older.set(selected, []);
-  const messages = readable ? channelMessages(selected) : [];
-  // 进入频道(或换账号)时记下已读位置,本次停留期间分隔线不动
+  // 进入频道(或换账号)时记下已读位置,本次停留期间分隔线不动;上一个频道展开的历史随之收起
   const entering = selected !== renderedMessageRoom || state.member?.id !== divider.member;
+  if (entering) historyExpanded.clear();
+  const loaded = readable ? channelMessages(selected) : [];
+  const messages = readable ? visibleChannelMessages(selected) : [];
+  // 有被 24 小时或本地清屏折叠的记录:顶部给「查看更早消息」,一条都不显示时放在空状态里
+  const earlier = messages.length < loaded.length;
+  const more = `<button class="text-button" type="button" data-earlier>${tr('app.chat.showEarlier')}</button>`;
   // 从没读过的频道(如新成员)不显示分隔线,直接贴底
   if (entering && composers.chat.draft.reply && composers.chat.draft.reply.room !== selected) clearDraft(composers.chat, 'reply');
   if (entering) divider = { member: state.member?.id, at: (state.member && readAt(selected)) || Infinity };
   let empty = `<p class="empty">${tr(readable ? 'app.chat.empty' : 'err.channelMessages')}</p>`;
-  if (readable && !messages.length && state.invites && members().length < 5) {
+  if (earlier) empty = `<p class="empty">${tr('app.chat.emptyEarlier')}<br>${more}</p>`;
+  else if (readable && !messages.length && state.invites && members().length < 5) {
     empty = `<div class="empty invite-card"><h3>${tr('app.invites.teammates')}</h3><p>${tr('app.invites.teammatesHint')}</p><button id="create-invite" class="button primary" type="button">${tr('app.invites.createCopy')}</button></div>`;
   }
-  replaceMessages(messageList, messageRows(messages, noMore.has(selected), empty, divider.at), keepPosition, entering);
+  const rows = messageRows(messages, noMore.has(selected) && !earlier, empty, divider.at);
+  if (earlier && messages.length) rows.unshift({ key: 'earlier', html: `<p class="empty">${more}</p>` });
+  replaceMessages(messageList, rows, keepPosition, entering);
   renderedMessageRoom = selected;
   renderJumps();
 }
@@ -1118,17 +1140,19 @@ new ResizeObserver(() => {
   messageHeight = clientHeight;
 }).observe(messageList);
 
-messageList.addEventListener('scroll', async event => {
+messageList.addEventListener('scroll', event => {
   syncReads();
   renderJumps();
-  const room = selected;
+  if (event.currentTarget.scrollTop < 40 && channelMessages(selected).length) loadOlder(selected);
+});
+// 往前翻一页历史(还没有已加载的消息时取最近一页);已翻到 24 小时(或本地清屏)界线就停,由「查看更早消息」展开
+async function loadOlder(room) {
   const member = state.member;
-  if (!member || event.currentTarget.scrollTop >= 40 || noMore.has(room) || loadingHistory) return;
   const [first] = channelMessages(room);
-  if (!first) return;
+  if (!member || noMore.has(room) || loadingHistory || first?.at <= roomFloor(room)) return;
   loadingHistory = true;
   try {
-    const { messages, more } = await api(`/api/history?${new URLSearchParams({ room, before: first.id })}`);
+    const { messages, more } = await api(`/api/history?${new URLSearchParams({ room, ...(first && { before: first.id }) })}`);
     if (state.member?.id !== member.id || !older.has(room)) return;
     older.set(room, [...messages, ...older.get(room)]);
     if (!more) noMore.add(room);
@@ -1138,7 +1162,36 @@ messageList.addEventListener('scroll', async event => {
   } finally {
     loadingHistory = false;
   }
-});
+}
+// 只留最近 200 个频道的清屏时间(对象键按写入先后排列)
+function saveCleared(next) {
+  chatCleared = Object.fromEntries(Object.entries(next).slice(-200));
+  localStorage.setItem('echo-chat-cleared', JSON.stringify(chatCleared));
+}
+// 个人清屏(只在本机,不影响他人与私聊):此刻以前的消息不再显示、不计未读,已翻出的历史一并丢掉
+function clearChatLocal() {
+  const key = roomKey(selected);
+  const { [key]: _, ...rest } = chatCleared;
+  saveCleared({ ...rest, [key]: Date.now() + clockOffset });
+  historyExpanded.delete(key);
+  older.delete(selected);
+  noMore.delete(selected);
+  renderMessages();
+  renderTree();
+  renderDmDot();
+  notify(tr('app.chat.clearedLocal'));
+}
+// 「查看更早消息」:撤销本频道的本地清屏,本次停留不再折叠;已加载的不满一屏时再向服务端要一页
+async function showEarlier() {
+  const room = selected;
+  const { [roomKey(room)]: _, ...rest } = chatCleared;
+  saveCleared(rest);
+  historyExpanded.add(roomKey(room));
+  renderMessages(true);
+  renderTree();
+  renderDmDot();
+  if (messageList.scrollHeight <= messageList.clientHeight) await loadOlder(room);
+}
 
 // ===== 私聊 =====
 const dmDialog = $('#dm-dialog');
@@ -1402,19 +1455,26 @@ function accept(next, incremental = false) {
   }
   if (older.size) {
     const recentIds = previousMessages !== next.messages && new Set(next.messages?.map(item => item.id));
+    // 服务端按保留时长清理掉的:早于截止时间的不当作被实时窗口淘汰的消息接续,已翻出的历史里的一并丢掉
+    const hours = next.guild?.messageRetentionHours;
+    const cutoff = hours ? Date.now() + clockOffset - hours * 3_600_000 : 0;
     for (const [room, messages] of older) {
       const channel = next.rooms?.find(item => item.id === room);
-      if (accountChanged || !channel || !canEnter(next.member, channel, next.guild, next.rooms)) {
+      const before = recentIds ? previousMessages.filter(item => item.room === room) : [];
+      // 全员清屏:该频道一条消息都不剩,或窗口里原有的消息全没了(清屏后紧接着有人发言),已翻出的历史一并清掉,不留幽灵消息
+      if (accountChanged || !channel || !canEnter(next.member, channel, next.guild, next.rooms)
+        || (recentIds && (!next.messages.some(item => item.room === room) || (before.length && before.every(item => !recentIds.has(item.id)))))) {
         older.delete(room);
         noMore.delete(room);
       } else if (recentIds) {
         // 已展开的历史保留实时窗口淘汰的消息，避免新旧记录断开
-        messages.push(...previousMessages.filter(item => item.room === room && !recentIds.has(item.id)));
+        const kept = [...messages, ...before.filter(item => !recentIds.has(item.id))].filter(item => item.at >= cutoff);
         // 长时间挂机时只保留最近的一段,丢弃后允许向上翻页重新加载
-        if (messages.length > olderLimit) {
-          messages.splice(0, messages.length - olderLimit);
+        if (kept.length > olderLimit) {
+          kept.splice(0, kept.length - olderLimit);
           noMore.delete(room);
         }
+        older.set(room, kept);
       }
     }
   }
@@ -1968,6 +2028,7 @@ async function logout() {
 $('#logout').onclick = logout;
 
 messageList.addEventListener('click', async event => {
+  if (event.target.closest('[data-earlier]')) return showEarlier();
   const button = event.target.closest('#create-invite');
   if (!button) return;
   button.disabled = true;
@@ -2253,6 +2314,7 @@ $('#setup-admin').onclick = () => {
   openAdmin();
 };
 $('#room-heading').onclick = event => {
+  if (event.target.closest('#chat-clear-local')) return clearChatLocal();
   if (event.target.closest('[data-share]')) return openShare();
   if (event.target.closest('[data-room-settings]')) openRoomSettings(rooms().find(item => item.id === selected));
 };
@@ -2549,6 +2611,8 @@ function openRoomMenu(id, x, y) {
   }
   const reception = rooms().find(item => item.id === state.guild.reception);
   if (isGlobal(self?.role) && room.id !== reception.id) items.push({ action: 'room-reception', label: tr('app.room.setReception') });
+  // 清空全员公屏(删服务器上本频道的全部消息,不连带子频道):频道管理者
+  if (canManageRoom(self, room, groupDefs(), rooms())) items.push({ action: 'room-clear', label: tr('app.room.clearChat'), icon: 'trash', danger: true });
   if (self && canDeleteRoom(self, room, rooms().find(item => item.id === room.parent), holdsReception(room, reception, rooms()), groupDefs(), rooms())) {
     items.push({ action: 'room-delete', label: tr('app.room.delete'), icon: 'out', danger: true });
   }
@@ -2974,6 +3038,9 @@ $('#context-menu').onclick = async event => {
     if (action === 'room-reception') {
       const { name, intro, accent, guestsReceptionOnly } = state.guild;
       return api('/api/guild', { name, intro, accent, guestsReceptionOnly, reception: id }).catch(error => notify(error.message));
+    }
+    if (action === 'room-clear' && await confirmBox(tr('app.room.clearChatConfirm', { room: room.name }), { danger: true })) {
+      return api('/api/room-clear', { room: id }).then(() => notify(tr('app.room.chatCleared', { room: room.name })), error => notify(error.message));
     }
     if (action === 'room-delete' && await confirmBox(tr('app.room.deleteConfirm', { room: room.name, reception: roomName(state.guild.reception) }), { danger: true })) {
       return api('/api/channels', { delete: id }).catch(error => notify(error.message));

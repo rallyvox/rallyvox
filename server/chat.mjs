@@ -111,10 +111,16 @@ export const early = {
     const self = memberIn(owner.id, member.id);
     if (!self) reject(403, 'err.notGuildMember');
     if (!canEnter(self, room, guildView(owner), owner.rooms)) reject(403, 'err.channelMessages');
+    // 不带 before 取最近一页(公屏已清屏或被折叠时「查看更早消息」用;latestDm 按会话键取,频道同样适用)
     const before = searchParams.get('before');
-    const cursor = store.messageCursor(before);
-    if (cursor?.room !== room.id) reject(400, 'err.params');
-    const messages = store.messagesBefore(room.id, cursor.at, before, roomMessageLimit + 1);
+    const limit = roomMessageLimit + 1;
+    let messages;
+    if (before === null) messages = store.latestDm(room.id, limit);
+    else {
+      const cursor = store.messageCursor(before);
+      if (cursor?.room !== room.id) reject(400, 'err.params');
+      messages = store.messagesBefore(room.id, cursor.at, before, limit);
+    }
     const more = messages.length > roomMessageLimit;
     return reply(res, 200, { messages: more ? messages.slice(1) : messages, more });
   },
@@ -296,6 +302,15 @@ export const routes = {
         if (member && canEnter(member, channel, guild, g.rooms)) tellIn(streamId, g.id, 'message-delete', { id, room: found.room });
       } else if ([found.author, found.to].includes(streamId)) tell(streamId, 'message-delete', { id, room: found.room });
     }
+  },
+  // 清空频道公屏(全员生效):频道管理者可清,只清这一个频道(不连带子频道),库里的消息连同其中的聊天图一并删除;
+  // 看不到的隐藏频道与不存在同为 404;日志带频道 meta,隐藏频道的只给看得到的人
+  '/api/room-clear': ({ input, actor, g }) => {
+    const room = g.rooms.find(item => item.id === input.room);
+    if (!room || !canSeeRoom(actor, room, guildView(g), g.rooms)) reject(404, 'err.roomMissing');
+    if (!canManageRoom(actor, room, g.settings.groups, g.rooms)) reject(403, 'err.manageRoom');
+    const next = { ...g, messages: g.messages.filter(item => item.room !== room.id) };
+    persistGuild(g, withLog(next, actor, 'log.clearRoom', { name: room.name }, '', {}, logMeta(g, [room.id])), () => store.dropRoomMessages([room.id]));
   },
   '/api/upload': ({ res, input, actor, g }) => {
     // 头像、频道图片、公会标志、公会头图;图片由前端裁剪压缩,服务端限制 512KB

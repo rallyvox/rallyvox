@@ -375,6 +375,8 @@ a.button.block { display: flex; }
 .message-actions { position: absolute; top: 0; right: 4px; z-index: 1; display: flex; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); box-shadow: var(--shadow); opacity: 0; pointer-events: none; }
 .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; pointer-events: auto; }
 .empty { margin: 32px auto; color: var(--muted); text-align: center; font-size: var(--fs-sm); }
+/* 公屏「查看更早消息」:与同位置的静态提示(「没有更早的消息了」等)区分开 */
+#messages .text-button { color: var(--green-strong); }
 .invite-card { display: grid; justify-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .invite-card h3 { color: var(--text); font-size: var(--fs-md); }
 .composer { flex: none; display: flex; gap: 8px; padding: 8px 16px 12px; }

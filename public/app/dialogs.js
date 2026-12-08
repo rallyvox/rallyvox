@@ -274,6 +274,7 @@ export function initDialogs(ctx) {
     form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${tr('app.afk.minutes', { count: value })}</option>`).join('');
     form.elements.afkMinutes.value = guild.afkMinutes;
     form.elements.afkEnabled.checked = guild.afkEnabled;
+    form.elements.messageRetentionHours.value = guild.messageRetentionHours;
     // 外部系统接管:「允许外部接口移出 VP / MA」只有频道所有者或站长能改,其余只读置灰(禁用的复选框保存时不提交)
     const policy = $('#external-policy-form');
     for (const name of ['lockExternalIdentities', 'lockSyncedNames', 'botCanRemoveProtected']) policy.elements[name].checked = Boolean(ctx.state.externalPolicy?.[name]);
@@ -294,7 +295,7 @@ export function initDialogs(ctx) {
     // 带了前缀(有权限)才提交 slug / standalone;清空前缀时独立门户一并关掉
     const { slug, standalone, ...rest } = values;
     const domain = slug === undefined ? {} : { slug, standalone: standalone === 'on' && Boolean(slug.trim()) };
-    const { guild } = await api('/api/guild', { ...rest, ...domain, afkEnabled: values.afkEnabled === 'on', afkMinutes: Number(values.afkMinutes), ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
+    const { guild } = await api('/api/guild', { ...rest, ...domain, afkEnabled: values.afkEnabled === 'on', afkMinutes: Number(values.afkMinutes), messageRetentionHours: Number(values.messageRetentionHours), ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 准入:/api/guild 不带名称和称呼时按改资料处理、要校验名称,所以附上已保存的名称、简介、主色(不带「概览与资料」里没保存的草稿);

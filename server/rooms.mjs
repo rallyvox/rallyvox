@@ -9,7 +9,7 @@ import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, r
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { listenMax, memberMax, roomMax } from './core.mjs';
-import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
@@ -494,6 +494,14 @@ export const routes = {
       settings.afkRoomId = input.afkRoomId;
     }
     if (settings.afkEnabled && !afkConfig({ ...g, settings }).afkEnabled) reject(400, 'err.afkRoom');
+    // 公屏保留时长(小时,0 为永久):只收固定档位;改短(含由永久改为有限)时保存后当场清理一次本社区到期的公屏
+    const retention = guildView(g).messageRetentionHours;
+    if (input.messageRetentionHours !== undefined) {
+      if (![0, 1, 24, 168, 720].includes(input.messageRetentionHours)) reject(400, 'err.params');
+      if (input.messageRetentionHours !== retention) changes.push({ code: 'log.chatRetention', params: { value: { code: `ui.retention${input.messageRetentionHours}` } } });
+      settings.messageRetentionHours = input.messageRetentionHours;
+    }
+    const shorter = settings.messageRetentionHours > 0 && (!retention || settings.messageRetentionHours < retention);
     // 外部系统接管(默认全关,规则见 integrations.mjs 与 /api/profile):锁定外部身份、锁定同步昵称 MA+ 可改;
     // 允许外部接口移出 VP / MA 只有频道所有者或站长能开(免得 MA 借自己建的接口令牌移出 VP 与其他 MA)
     for (const key of ['lockExternalIdentities', 'lockSyncedNames', 'botCanRemoveProtected']) {
@@ -533,6 +541,7 @@ export const routes = {
     const guestsClosed = settings.guestsReceptionOnly && !g.settings.guestsReceptionOnly;
     const oldReception = receptionRoom(g).id;
     persistGuild(g, withLog({ ...g, settings }, actor, 'log.guild', null, changes, termParams(settings)), droppedBanner && (next => store.dropUnusedFiles(next, [droppedBanner])));
+    if (shorter) pruneExpiredMessages([g.id]);
     if (receptionRoom(guildData(g.id)).id !== oldReception) {
       // 游客只在接待频道能发言:换了接待频道,原接待频道里正在说话或排在麦序里的游客当场收回(随后的 notify() 重算转发路由),不靠客户端自觉
       const isGuest = id => g.members.find(item => item.id === id)?.role === 'guest';
@@ -830,7 +839,7 @@ export const routes = {
     const name = text(input.name, 28);
     if (!name) reject(400, 'err.guildName', termParams());
     const lang = input.lang === 'en' ? 'en' : 'zh-CN';
-    const guild = { id: randomUUID(), number: uniqueGuildNumber(), name, intro: text(input.intro, 500), accent: /^#[0-9a-f]{6}$/i.test(input.accent || '') ? input.accent.toLowerCase() : '', lang, createdAt: Date.now(), ownerId: user.id };
+    const guild = { id: randomUUID(), number: uniqueGuildNumber(), name, intro: text(input.intro, 500), accent: /^#[0-9a-f]{6}$/i.test(input.accent || '') ? input.accent.toLowerCase() : '', lang, createdAt: Date.now(), ownerId: user.id, messageRetentionHours: 168 };
     if (input.term !== undefined) {
       if (typeof input.term !== 'string' || !/^[\p{Script=Han}A-Za-z0-9]{1,4}$/u.test(input.term.trim())) reject(400, 'err.term');
       guild.term = input.term.trim();
