@@ -238,6 +238,8 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .vc-grid .tile .avatar { --size: 44px; }
 .vc-grid .tile .avatar.speaking { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ring); }
 .vc-grid .tile .who { max-width: 100%; font-size: var(--fs-xs); font-weight: 500; }
+/* 闭麦 / 闭听小标与昵称同一行:小标在前,昵称过长截断 */
+.vc-grid .vc-name { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; }
 #voice-console .queue-panel { width: auto; }
 #voice-console .chip { min-height: 34px; padding: 0 12px; }
 /* 当前说话状态一行字 */

@@ -213,6 +213,12 @@ const roleIcon = member => `<span class="role-icon" style="--badge:${roles[membe
 // 临时访客:频道树与成员列表里的短标签,悬停给到期时间
 const tempTag = member => (member.temp ? `<span class="mode-tag" title="${esc(tr('app.temp.tagTip', { time: new Intl.DateTimeFormat(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(member.temp.expiresAt) }))}">${tr('app.temp.tag')}</span>` : '');
 const mutedMark = (member, room) => ((room ? isMutedIn(member, room, rooms()) : member.muted || member.mutedIn?.length) ? `<span class="muted-mark" title="${tr('app.member.muted')}" aria-label="${tr('app.member.muted')}">${icon('chat-off')}</span>` : '');
+// 闭麦 / 闭听小标(频道树与舞台的语音成员,头像后、昵称前):闭听优先只显示一个;本人按本机状态即时显示,不等推送回来
+function voiceStateMark(member) {
+  const own = member.id === state.member?.id;
+  const key = (own ? voice.deafened : member.deafened) ? 'deafened' : (own ? !voice.micActive : member.selfMuted) ? 'selfMuted' : '';
+  return key ? `<span class="voice-mark" title="${tr(`app.member.${key}`)}" aria-label="${tr(`app.member.${key}`)}">${icon(key === 'deafened' ? 'head-off' : 'mic-off')}</span>` : '';
+}
 // 说话状态类名:本频道说话为 speaking;优先发言(开着优先发言的频道管理者、喊话、分层喊话、全员广播)再加 shouting(橙色)
 const talkClass = member => (!member.talking ? '' : isPrioritySpeaker(member, roomOf(member), groupDefs(), rooms()) ? 'speaking shouting' : 'speaking');
 function avatar(member, extra = '') {
@@ -415,7 +421,7 @@ function renderTree() {
     // 收起时本频道的人与子频道一起隐藏
     if (open) {
       for (const member of occupants) {
-        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
       }
       children.push(...kids.map(kid => row(kid, depth + 1)));
     }
@@ -465,6 +471,8 @@ function renderRoster() {
 let blockedNoticeRoom = null;
 // 上次报给 Android 原生的语音状态(见 renderVoice 末尾)
 let mobileVoice = '';
+// 上次报给服务端的闭麦 / 闭听(语音频道|闭麦|闭听,见 renderVoice 末尾);离开语音或断线时清空
+let reportedVoiceState = '';
 // 语音相关:左下个人面板 + 频道舞台 + 底部按住说话栏
 function renderVoice() {
   const selectedRoom = rooms().find(room => room.id === selected) || rooms()[0];
@@ -487,7 +495,7 @@ function renderVoice() {
   const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
   const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
   const joinBar = !joined ? `<div class="stage-empty"><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary" type="button" data-action="connect">${voiceRoom ? tr('app.voice.switch') : tr('app.voice.join')}</button></div>` : '';
-  const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
+  const stageRows = occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
   if (queue) stageRows.unshift({ key: 'queue', html: queue });
   if (joinBar) stageRows.push({ key: 'join', html: joinBar });
@@ -592,6 +600,14 @@ function renderVoice() {
   if (JSON.stringify(mobileReport) !== mobileVoice) {
     mobileVoice = JSON.stringify(mobileReport);
     window.RallyVoxMobile?.onVoiceState(...mobileReport);
+  }
+  // 闭麦 / 闭听报给服务端(队友的频道树与舞台显示小标),没变化不重复报;频道树里本人的小标按本机状态当场重画。
+  // 跨社区浏览时照样报(服务端记在本人语音所在的在线位置上);刚离开语音时报晚了会回 409,不打扰用户
+  const voiceState = voiceRoom && connected ? `${voiceRoom}|${!micReady}|${voice.deafened}` : '';
+  if (voiceState !== reportedVoiceState) {
+    reportedVoiceState = voiceState;
+    if (voiceState) api('/api/voice-state', { selfMuted: !micReady, deafened: voice.deafened }).catch(error => console.warn('闭麦状态上报失败', error));
+    renderTree();
   }
   renderMobile();
   fillMicTime();
@@ -766,9 +782,12 @@ $('#room-notice').onclick = event => {
 let pip;
 // 桌面端原生悬浮窗此刻是否显示:由 Rust 回报(desktop-overlay-state),个人设置「悬浮窗」的总开关跟着它
 let overlayVisible = false;
+// 列本人所在频道的人,另加此刻向本人说话的别的频道的人(全员广播、喊话、组内喊话、旁听;说话态已由服务端按收听权限裁剪),标 away;组内喊话另给组名
 function overlayData() {
   const self = state.member;
-  return { lang, room: roomName(self?.room) || null, members: members().filter(member => self?.room && member.room === self.room), mode: settings.overlay, style: settings.overlayStyle };
+  const away = member => ({ ...member, away: true, ...(member.talking.startsWith('group:') && { groupName: groupName(member.talking.slice(6)) }) });
+  const list = self?.room ? [...members().filter(member => member.room === self.room), ...members().filter(member => member.room && member.room !== self.room && member.talking).map(away)] : [];
+  return { lang, room: roomName(self?.room) || null, members: list, mode: settings.overlay, style: settings.overlayStyle };
 }
 let desktopOverlay;
 function renderPip() {
@@ -3353,7 +3372,7 @@ const ctx = {
   $, esc, tr, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
-    renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, openRoomMenu, unreadSummary, memberVolume, coarse,
+    renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, voiceStateMark, openRoomMenu, unreadSummary, memberVolume, coarse,
     guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
 };
 const {

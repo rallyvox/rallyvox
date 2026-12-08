@@ -198,6 +198,15 @@ export const routes = {
     if (listening.length >= listenMax) reject(409, 'err.listenLimit', { max: listenMax });
     current.listening = [...listening, room.id];
   },
+  // 闭麦 / 闭听:前端开关麦克风、切换闭听、进语音后上报,只改内存里的在线位置(不写库);跨社区浏览时同样记在语音所在的在线位置上。没变化不推送
+  '/api/voice-state': ({ res, input, current }) => {
+    if (!current) reject(409, 'err.joinVoice');
+    if ([input.selfMuted, input.deafened].some(value => value !== undefined && typeof value !== 'boolean')) reject(400, 'err.params');
+    const selfMuted = input.selfMuted ?? current.selfMuted;
+    const deafened = input.deafened ?? current.deafened;
+    if (selfMuted === current.selfMuted && deafened === current.deafened) return reply(res, 200, { ok: true });
+    Object.assign(current, { selfMuted, deafened });
+  },
   '/api/role': ({ input, actor, g }) => {
     const subject = g.members.find(item => item.id === input.member);
     // 只算对方在本社区里的语音位置
@@ -667,9 +676,14 @@ export const routes = {
   },
   '/api/moderate': ({ input, actor, g }) => {
     const subject = g.members.find(item => item.id === input.member);
-    // 只算对方在本社区里的语音位置
-    const active = subject && presence.get(subject.id)?.guildId === g.id ? presence.get(subject.id) : undefined;
-    const subjectRoom = active && g.rooms.find(item => item.id === active.room);
+    // 只算对方在本社区里的语音位置;另按快照的隐私口径(与 /api/move-batch 同一套 canPeekRoom):本人看不到对方在哪个频道时一律当作不在语音,
+    // 调动 / 移出语音与对方不在语音时同样回 409,免得借构造请求把人拉出密室,或从结果推出谁在看不到的频道里
+    const here = subject && presence.get(subject.id)?.guildId === g.id ? presence.get(subject.id) : undefined;
+    const mine = presence.get(actor.id);
+    const viewer = { ...actor, room: mine?.guildId === g.id ? mine.room : null };
+    const from = here && g.rooms.find(item => item.id === here.room);
+    const active = from && canPeekRoom(viewer, from, guildView(g), g.rooms) ? here : undefined;
+    const subjectRoom = active && from;
     const allowed = input.action === 'kick-guild' ? canKickGuild(actor, subject, g.settings.groups) : canModerate(actor, subject, subjectRoom, g.settings.groups, input.action, g.rooms);
     if (!subject || !allowed) reject(403, 'err.moderate');
     if (input.action === 'mute' || input.action === 'unmute') {
@@ -682,7 +696,8 @@ export const routes = {
         mutedIn: muted ? [...new Set([...(subject.mutedIn || []), actor.scope])] : (subject.mutedIn || []).filter(id => id !== actor.scope),
       };
       persistGuild(g, withLog({ ...g, members: g.members.map(item => item.id === subject.id ? next : item) }, actor, muted ? 'log.mute' : 'log.unmute', subject, channel, {}, logMeta(g, [global ? '' : actor.scope])));
-      if (active) active.talking = null;
+      // 当场停麦按真实语音位置(含本人看不到的频道里的,禁言照样生效,回复与对方不在语音时相同)
+      if (here) here.talking = null;
       const code = muted ? (global ? 'notice.muted' : 'notice.mutedRoom') : 'notice.unmuted';
       tell(subject.id, 'notice', notice(code, { name: actor.name, ...(muted && !global && { room: channel }) }));
     } else if (input.action === 'move') {

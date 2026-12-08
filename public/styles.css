@@ -290,6 +290,9 @@ a.button.block { display: flex; }
 .role-icon .diamond { width: 6px; height: 6px; }
 .muted-mark { flex: none; color: var(--danger); }
 .muted-mark svg { width: 13px; height: 13px; }
+/* 闭麦 / 闭听(本人操作):灰色,与红色的禁言标区分 */
+.voice-mark { flex: none; display: inline-flex; color: var(--muted); }
+.voice-mark svg { width: 13px; height: 13px; }
 .room-link .lock { width: 13px; height: 13px; color: var(--muted); }
 .room-link .listen-mark { color: var(--green); }
 .avatar { --size: 32px; position: relative; width: var(--size); height: var(--size); flex: none; display: grid; place-items: center; border-radius: 50%; font-size: calc(var(--size) * .42); font-weight: 700;

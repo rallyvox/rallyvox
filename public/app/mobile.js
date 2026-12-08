@@ -182,7 +182,7 @@ export function initMobile(ctx) {
     // 控制台内容只在展开时画(收起时不占开销)
     const open = bar.classList.contains('expanded');
     setHtml($('#voice-console'), !inVoice || !open ? '' : !room ? modeSwitch() : `<div class="vc-grid">${members().filter(member => member.room === room.id).map(member =>
-      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}${nameHtml(member, 'who truncate', true, true)}${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}`);
+      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}<span class="vc-name">${ctx.voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}</span>${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}`);
   }
 
   return { isMobile, setTab, renderMobile, get mobileTab() { return tab; } };

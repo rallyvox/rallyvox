@@ -386,7 +386,8 @@ function logVoice(guildId, userId, action, spot, from) {
 export function placeIn(id, room) {
   const prev = presence.get(id);
   // lastActiveAt:进 / 换频道、开麦、停麦、开优先发言时刷新(挂机自动移动按它算)
-  const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now() };
+  // selfMuted / deafened:本人闭麦 / 闭听(前端经 /api/voice-state 上报,只在内存);同一次语音会话换频道保留,新进语音先按闭麦,开麦后由前端报
+  const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now(), selfMuted: prev ? prev.selfMuted : true, deafened: Boolean(prev?.deafened) };
   if (prev?.guildId === next.guildId) {
     if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
   } else {
@@ -531,6 +532,8 @@ export function publicMember(member) {
     id: member.id, name: member.name, role: member.role, scope: member.scope ?? null, muted: Boolean(member.muted), online: streams.has(member.id),
     mutedIn: member.mutedIn || [],
     room: here?.room ?? null, talking: here?.talking ?? null, priority: Boolean(here?.priority),
+    // 闭麦 / 闭听:不在本社区语音里时为 false
+    selfMuted: Boolean(here?.selfMuted), deafened: Boolean(here?.deafened),
     // 正在旁听的频道:公开给所有人(被旁听的频道里看得到是谁在听)
     listening: here?.listening || [],
     avatar: member.avatar ?? null, bio: member.bio || '', tags: member.tags || [], nameColor: member.nameColor || '',
@@ -556,8 +559,14 @@ export function sharedLookup(g) {
 // 遮蔽副本按原对象缓存,各桶共用同一个引用(推送按引用缓存序列化)
 const maskedMembers = new WeakMap();
 const masked = member => {
-  if (!maskedMembers.has(member)) maskedMembers.set(member, { ...member, room: null, talking: null, priority: false, listening: [] });
+  if (!maskedMembers.has(member)) maskedMembers.set(member, { ...member, room: null, talking: null, priority: false, listening: [], selfMuted: false, deafened: false });
   return maskedMembers.get(member);
+};
+// 本人听不到的说话者:只抹掉说话态,副本同样按原对象缓存
+const quietMembers = new WeakMap();
+const quiet = member => {
+  if (!quietMembers.has(member)) quietMembers.set(member, { ...member, talking: null });
+  return quietMembers.get(member);
 };
 // 剔除成员身上看不到的密室组:副本按原对象 + 剔除集合缓存,同一次推送里同一桶共用引用
 const strippedMembers = new WeakMap();
@@ -573,34 +582,46 @@ function stripGroups(member, hide) {
 const talkRoom = talking => (talking && talking !== 'current' && talking !== 'all' && !talking.startsWith('group:') ? talking.replace(/^branch:/, '') : null);
 // 组内喊话的目标组:看不到的私密组不能经说话态漏出去
 const talkGroup = talking => (talking?.startsWith('group:') ? talking.slice(6) : null);
-// 社区里有隐藏频道或设了 peekMinRole 时,按本人能看到的频道与能窥视的语音位置过滤 rooms / members;返回 null 表示与共享视图相同(零开销快速路径)。
-// 同一次推送内按桶缓存:看得到全部频道与全部语音位置的人共用共享视图;其余按身份 | 管辖频道 | 所在频道 | 旁听分桶
+// 按本人视角裁剪 rooms / members;返回 null 表示与共享视图相同(零开销快速路径:看得到全部频道与语音位置,且此刻没人说话)。
+// 说话态只给听得到的人(本人与 canHear 为真者):没进语音的人谁的说话态都看不到,在 A 频道看不到别的频道里的本地说话。
+// 社区里有隐藏频道或设了 peekMinRole 时,另按本人能看到的频道与能窥视的语音位置过滤。
+// 同一次推送内按桶缓存:身份 | 管辖频道 | 持有的规则组(看得到全部的人合为 *)| 所在频道 | 旁听 | 持有的被喊组 | 本人在跨频道喊话时的 id
 export function privacyView(self, lookup) {
   const { shared } = lookup;
   const { guild, rooms } = shared;
+  const hears = member => !member.talking || member.id === self.id || canHear(member, self, rooms);
   // 临时访客:只下发绑定的 1 个频道(去掉上级关系)与此刻在该频道语音里的成员(另含本人),不下发权限组、旁听与管辖频道
   if (self.temp) {
     const roomId = lookup.ownById.get(self.id).temp.roomId;
     const key = `temp|${roomId}|${self.room === roomId ? '' : self.id}`;
     if (!lookup.views.has(key)) {
       const members = shared.members.filter(member => member.room === roomId || member.id === self.id)
-        .map(member => ({ ...member, groups: [], listening: [], scope: null, ...(((talkRoom(member.talking) && talkRoom(member.talking) !== roomId) || talkGroup(member.talking)) && { talking: null }) }));
+        .map(member => ({ ...member, groups: [], listening: [], scope: null, ...(((talkRoom(member.talking) && talkRoom(member.talking) !== roomId) || talkGroup(member.talking) || !hears(member)) && { talking: null }) }));
       lookup.views.set(key, { key, rooms: rooms.filter(room => room.id === roomId).map(room => ({ ...room, parent: undefined, listenFrom: undefined })), members, groups: [] });
     }
     return lookup.views.get(key);
   }
-  if (!guild.peekMinRole && !rooms.some(room => room.hidden || hasPeekRule(room))) return null;
-  // 看得到哪些频道、窥视得到哪些语音位置,取决于本人持有的这些组:分桶键必须带上它们,否则持组不同的人会共用同一份视图。
-  // 包括隐藏频道的全部规则组(进入 / 可见 / 看人数)、任一频道的看人数组,以及设了看人数规则的频道的进入组
-  lookup.secret ??= new Set(rooms.flatMap(room => (room.hidden ? ruleGroups(room) : hasPeekRule(room) ? [...(room.allowedGroups || []), ...(room.peekGroups || [])] : [])));
-  const roleKey = `${self.role}|${self.scope ?? ''}|${self.groups.filter(id => lookup.secret.has(id)).sort().join()}`;
-  if (!lookup.full.has(roleKey)) lookup.full.set(roleKey, rooms.every(room => canPeekRoom({ ...self, room: null }, room, guild, rooms)));
-  if (lookup.full.get(roleKey)) return null;
-  // 此刻有人在组内喊话时,本人是否持有被喊的组决定听不听得到(见下方 canHear),也要进分桶键
+  let roleKey = '*';
+  if (guild.peekMinRole || rooms.some(room => room.hidden || hasPeekRule(room))) {
+    // 看得到哪些频道、窥视得到哪些语音位置,取决于本人持有的这些组:分桶键必须带上它们,否则持组不同的人会共用同一份视图。
+    // 包括隐藏频道的全部规则组(进入 / 可见 / 看人数)、任一频道的看人数组,以及设了看人数规则的频道的进入组
+    lookup.secret ??= new Set(rooms.flatMap(room => (room.hidden ? ruleGroups(room) : hasPeekRule(room) ? [...(room.allowedGroups || []), ...(room.peekGroups || [])] : [])));
+    const groupKey = `${self.role}|${self.scope ?? ''}|${self.groups.filter(id => lookup.secret.has(id)).sort().join()}`;
+    if (!lookup.full.has(groupKey)) lookup.full.set(groupKey, rooms.every(room => canPeekRoom({ ...self, room: null }, room, guild, rooms)));
+    if (!lookup.full.get(groupKey)) roleKey = groupKey;
+  }
+  lookup.talking ??= shared.members.some(member => member.talking);
+  if (roleKey === '*' && !lookup.talking) return null;
+  // 此刻有人在组内喊话时,本人是否持有被喊的组决定听不听得到(见 canHear),也要进分桶键;
+  // 本人在本频道说话时同频道的人都看得到,共用一桶;跨频道喊话时只有本人看得到自己的说话态,单独一桶
   lookup.shouted ??= new Set(shared.members.map(member => talkGroup(member.talking)).filter(Boolean));
-  const key = `${roleKey}|${self.room ?? ''}|${self.listening.join()}|${self.groups.filter(id => lookup.shouted.has(id)).sort().join()}`;
+  const key = `${roleKey}|${self.room ?? ''}|${self.listening.join()}|${self.groups.filter(id => lookup.shouted.has(id)).sort().join()}|${self.talking && self.talking !== 'current' ? self.id : ''}`;
   let view = lookup.views.get(key);
   if (view) return view;
+  if (roleKey === '*') {
+    lookup.views.set(key, view = { key, rooms, members: shared.members.map(member => (hears(member) ? member : quiet(member))), groups: shared.groups });
+    return view;
+  }
   const seen = new Set(rooms.filter(room => canSeeRoom(self, room, guild, rooms)).map(room => room.id));
   const peek = new Set(rooms.filter(room => seen.has(room.id) && canPeekRoom(self, room, guild, rooms)).map(room => room.id));
   const visibleRooms = rooms.filter(room => seen.has(room.id))
@@ -612,9 +633,9 @@ export function privacyView(self, lookup) {
     // 不在语音里的、在看得到且窥视得到的频道里的照常;正在向本人听得到的频道说话(喊话、单向监听、旁听)且所在频道看得到的,保留说话态
     if (member.room && !peek.has(member.room) && !(seen.has(member.room) && canHear(member, self, rooms))) return stripGroups(masked(member), hide);
     const target = talkRoom(member.talking);
-    // 喊向看不到的频道,或在对看不到的私密组喊话:抹掉说话态
-    const blind = Boolean((target && !seen.has(target)) || hide.has(talkGroup(member.talking)));
-    if (!member.listening.some(id => !seen.has(id)) && !blind) return stripGroups(member, hide);
+    // 喊向看不到的频道,在对看不到的私密组喊话,或本人听不到:抹掉说话态
+    const blind = Boolean((target && !seen.has(target)) || hide.has(talkGroup(member.talking))) || !hears(member);
+    if (!member.listening.some(id => !seen.has(id))) return stripGroups(blind ? quiet(member) : member, hide);
     return stripGroups({ ...member, listening: member.listening.filter(id => seen.has(id)), ...(blind && { talking: null }) }, hide);
   });
   const groups = hide.size ? shared.groups.filter(group => !hide.has(group.id)) : shared.groups;
@@ -817,16 +838,22 @@ function enforceTalking() {
   }
 }
 
-// OBS 叠加页:只读,按叠加密钥推送该成员当前语音所在频道(按其语音所在社区)的人员
+// OBS 叠加页:只读,按叠加密钥推送该成员当前语音所在频道(按其语音所在社区)的人员。lookup:推送时同一社区共用(见 notifyNow)
 export const overlays = new Map();
-export function overlayState(id) {
+export function overlayState(id, lookup) {
   const spot = presence.get(id);
   const g = spot && guildData(spot.guildId);
   const room = g?.rooms.find(item => item.id === spot.room);
   if (!room) return { room: null, members: [] };
-  const members = g.members.filter(item => presence.get(item.id)?.room === room.id)
-    .map(item => ({ name: item.name, role: item.role, muted: Boolean(item.muted), talking: presence.get(item.id).talking, priority: Boolean(presence.get(item.id).priority), gameIdentity: publicMember(item).gameIdentity }));
-  return { room: room.name, members };
+  // 成员与说话态取本人视角的快照口径(privacyView):看不到的频道、听不到的说话态都不给。
+  // 列本频道的人,另加此刻向本人说话的别的频道的人(全员广播、喊话、组内喊话、旁听 / 频道监听),标 away;组内喊话另给组名(本人持有该组才听得到,组一定看得到)
+  lookup ??= sharedLookup(g);
+  const view = privacyView(lookup.publicById.get(id), lookup);
+  const members = view?.members ?? lookup.shared.members;
+  const groups = view?.groups ?? lookup.shared.groups;
+  return { room: room.name, members: members.filter(member => member.room === room.id || (member.room && member.talking))
+    .map(member => ({ name: member.name, role: member.role, muted: member.muted, talking: member.talking, priority: member.priority, gameIdentity: member.gameIdentity,
+      ...(member.room !== room.id && { away: true, ...(member.talking.startsWith('group:') && { groupName: groups.find(group => group.id === member.talking.slice(6)).name }) }) })) };
 }
 
 const dayKey = (offset = 0) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
@@ -935,10 +962,6 @@ function rehome(stream, id, connections) {
 }
 
 function notifyNow() {
-  for (const [id, connections] of overlays) {
-    const state = overlayState(id);
-    for (const stream of connections) event(stream, 'overlay', state);
-  }
   // 按社区分组:浏览同一社区的连接共用共享视图与「上次的指纹 → 差异」缓存;只推本连接正在看的社区,别的社区的变化只体现在 guilds 摘要里
   const groups = new Map();
   const groupOf = guildId => {
@@ -949,6 +972,12 @@ function notifyNow() {
     }
     return groups.get(guildId);
   };
+  // OBS 叠加页按叠加密钥主人的语音所在社区,与浏览该社区的连接共用同一份共享视图
+  for (const [id, connections] of overlays) {
+    const spot = presence.get(id);
+    const state = overlayState(id, spot && groupOf(spot.guildId).lookup);
+    for (const stream of connections) event(stream, 'overlay', state);
+  }
   for (const [id, connections] of streams) {
     for (const stream of [...connections]) {
       const group = groupOf(stream.guildId);

@@ -11,16 +11,20 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
 .ov-room { display: inline-block; max-width: 100%; box-sizing: border-box; margin-bottom: 4px; padding: 1px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; border-radius: 4px; background: #16a34acc; color: #fff; font-size: .9em; font-weight: 600; }
 .ov-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
 .ov-row { box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: max-content; min-width: 0; max-width: 100%; padding: 2px 10px 2px 2px; border-radius: 99px; background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); }
-.ov-row.talking { box-shadow: inset 0 0 0 2px #22c55e; }
+.ov-row.talking { --ov-talk: #22c55e; box-shadow: inset 0 0 0 2px var(--ov-talk); }
 .ov-avatar { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--avatar-bg); color: var(--avatar-ink); font-size: 11px; font-weight: 700; }
-.ov-row.talking .ov-avatar { box-shadow: 0 0 0 2px #22c55e; }
+.ov-row.talking .ov-avatar { box-shadow: 0 0 0 2px var(--ov-talk); }
 .ov-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-shadow: var(--ov-outline); }
 /* 没在说话的人只把字色调淡,描边保持不透明 */
 .ov-row:not(.talking) .ov-name { color: color-mix(in srgb, var(--ov-ink) 80%, transparent); }
 .ov-nick { opacity: .72; font-weight: 400; }
-/* 跨频道喊话 / 全员广播:橙色,与主界面一致 */
-.ov-row.shouting { box-shadow: inset 0 0 0 2px #fb923c; }
-.ov-row.shouting .ov-avatar { box-shadow: 0 0 0 2px #fb923c; }
+/* 说话方式:本频道优先发言与全员广播橙(与主界面一致),喊向本频道(含分层喊话)蓝,组内喊话粉,经旁听 / 频道监听听到的紫;别的频道的人另带同色小字标签 */
+.ov-row.shouting, .ov-row.broadcast { --ov-talk: #fb923c; }
+.ov-row.directed { --ov-talk: #38bdf8; }
+.ov-row.group { --ov-talk: #f472b6; }
+.ov-row.listen { --ov-talk: #a78bfa; }
+/* 组内喊话的标签是组名(最长 20 字):超过 8 个字截断 */
+.ov-tag { flex: none; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; border-radius: 3px; background: var(--ov-talk); color: #111827; font-size: 10px; }
 .ov-muted { flex: none; padding: 0 4px; border-radius: 3px; background: #e5484d; color: #fff; font-size: 10px; }
 .ov-empty { display: inline-block; margin: 0; padding: 2px 8px; border-radius: 6px; background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); font-size: .9em; text-shadow: var(--ov-outline); }
 /* 桌面悬浮窗解锁「调整位置」时才出现:1px 虚线框 + 顶部拖动抓手(模式切换与锁定);锁定后只剩成员胶囊,点击穿透回游戏 */

@@ -48,16 +48,23 @@ export function applyOverlayStyle(root, style) {
   root.dataset.ovTheme = style.theme;
 }
 
-// mode: 'all' 显示频道内全部成员,'speaking' 只显示正在说话的人
+// 说话方式(行的类名):本频道说话为空(绿),开着优先发言(服务端只在仍管理该频道时保留 priority)为 shouting(橙);
+// 全员广播 broadcast(橙)、喊向本频道(含分层喊话)directed(蓝)、组内喊话 group(粉)、别的频道经旁听 / 频道监听听到的 listen(紫)。
+// away:不在本人所在频道、此刻向本人说话的人(说话态已按收听权限裁剪,见服务端 privacyView),只有他们另带同色小字标签(组内喊话显示组名 groupName)
+const talkKind = member => (member.talking === 'current' ? (member.away ? 'listen' : member.priority ? 'shouting' : '')
+  : member.talking === 'all' ? 'broadcast' : member.talking.startsWith('group:') ? 'group' : 'directed');
+
+// mode: 'all' 显示频道内全部成员,'speaking' 只显示正在说话的人;别的频道向本人说话的人两种模式都在说话时列在后面
 export function overlayHtml({ room, members, mode }, lang = currentLanguage()) {
   if (!room) return `<p class="ov-empty">${t(lang, 'overlay.noChannel')}</p>`;
   const list = mode === 'speaking' ? members.filter(member => member.talking) : members;
   const rows = list.map(member => {
     const game = gameName(member);
-    // 头像底色仍按昵称取,保持稳定;优先发言(服务端只在仍管理该频道时保留 priority)、跨频道喊话 / 广播加 shouting(橙色)
+    // 头像底色仍按昵称取,保持稳定
     const name = game ? `${esc(game.tag)}${game.nick ? `<span class="ov-nick"> / ${esc(game.nick)}</span>` : ''}` : esc(member.name);
-    return `<li class="ov-row ${!member.talking ? '' : member.talking === 'current' && !member.priority ? 'talking' : 'talking shouting'}">
-    <span class="ov-avatar" style="${avatarStyle(member.name)}">${esc(avatarInitial(member))}</span><span class="ov-name">${name}</span>${member.muted ? `<span class="ov-muted">${t(lang, 'overlay.muted')}</span>` : ''}</li>`;
+    const kind = member.talking && talkKind(member);
+    return `<li class="ov-row ${member.talking ? `talking ${kind}` : ''}">
+    <span class="ov-avatar" style="${avatarStyle(member.name)}">${esc(avatarInitial(member))}</span><span class="ov-name">${name}</span>${member.away ? `<span class="ov-tag">${kind === 'group' ? esc(member.groupName) : t(lang, `overlay.${kind}`)}</span>` : ''}${member.muted ? `<span class="ov-muted">${t(lang, 'overlay.muted')}</span>` : ''}</li>`;
   }).join('');
   return `<div class="ov-room">${esc(room)}</div><ul class="ov-list">${rows}</ul>`;
 }
