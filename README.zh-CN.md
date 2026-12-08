@@ -86,6 +86,16 @@ npm start
 
 欢迎游戏公会、开黑车队与自部署玩家试用。问题、建议与实战反馈请提交到 [Issues](https://github.com/rallyvox/rallyvox/issues) 或 [Discussions](https://github.com/rallyvox/rallyvox/discussions)。
 
+## 代码签名策略（Code signing policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)（由 SignPath.io 提供免费开源代码签名，证书由 SignPath Foundation 签发）。
+
+- **构建与发布**：Windows 正式发行包均由本公开仓库经 GitHub Actions（`.github/workflows/desktop.yml`）自动构建，每次发布均需维护者人工审批后签名。
+- **团队角色**：
+  - **提交者与审查者（Committers & Reviewers）**：[RallyVox 组织](https://github.com/rallyvox)中对 `rallyvox/rallyvox` 具备写权限的维护者。
+  - **签发审批者（Approvers）**：对每次正式发布签名请求进行复核与人工审批的项目维护者。
+- **隐私声明**：This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.（本程序不会在未经用户或安装/运维人员明确要求的情况下，向任何其他网络系统传输信息。）
+
 ## 许可证
 
 [GNU AGPL-3.0](LICENSE)（`AGPL-3.0-only`）。修改后对外提供服务，需要按协议公开修改后的源码。

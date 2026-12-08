@@ -85,6 +85,16 @@ Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server A
 
 Guilds, squads and self-hosters are welcome to try it. Please report bugs, ideas and how it holds up in real sessions in [Issues](https://github.com/rallyvox/rallyvox/issues) or [Discussions](https://github.com/rallyvox/rallyvox/discussions).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Build & release process**: official Windows release binaries are built directly from this public repository via GitHub Actions (`.github/workflows/desktop.yml`) and require manual maintainer approval before signing.
+- **Team roles**:
+  - **Committers & Reviewers**: maintainers of the [RallyVox organization](https://github.com/rallyvox) with write access to `rallyvox/rallyvox`.
+  - **Approvers**: project maintainers who review and approve each release signing request.
+- **Privacy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
 ## License
 
 [GNU AGPL-3.0](LICENSE) (`AGPL-3.0-only`). If you run a modified version as a service for others, the license requires you to publish your modified source.
