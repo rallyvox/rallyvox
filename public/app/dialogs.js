@@ -922,6 +922,7 @@ export function initDialogs(ctx) {
     }
     form.elements.overlayTheme.value = settings.overlayStyle.theme;
     form.elements.channelSounds.checked = settings.channelSounds;
+    form.elements.voiceSounds.checked = settings.voiceSounds;
     form.elements.ducking.checked = settings.ducking;
     form.elements.keepAwake.checked = settings.keepAwake;
     $('#keep-awake-field').hidden = !(ctx.coarse && 'wakeLock' in navigator);
@@ -962,6 +963,7 @@ export function initDialogs(ctx) {
     if (name === 'micGain') voice.setMicGain((settings.micGain = Number(value)) / 100);
     if (name === 'outputVolume') voice.setMasterVolume((settings.outputVolume = Number(value)) / 100);
     if (name === 'channelSounds') settings.channelSounds = event.target.checked;
+    if (name === 'voiceSounds') settings.voiceSounds = event.target.checked;
     if (name === 'ducking') voice.setDucking(settings.ducking = event.target.checked);
     if (name === 'keepAwake') voice.setKeepAwake(settings.keepAwake = event.target.checked);
     if (name === 'audioOut') {
@@ -1025,12 +1027,16 @@ export function initDialogs(ctx) {
     }
     assignKey(capturing, event.code);
   }, true);
+  // 鼠标中键(1)与后退 / 前进键(3 / 4):这一下的松开与 auxclick 一并拦下,中键不开链接、侧键不后退 / 前进
+  let captured = -1;
   window.addEventListener('mousedown', event => {
-    if (!capturing || event.button < 3) return;
+    captured = capturing && (event.button === 1 || event.button >= 3) ? event.button : -1;
+    if (captured < 0) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     assignKey(capturing, `Mouse${event.button}`);
   }, true);
+  for (const type of ['mouseup', 'auxclick']) window.addEventListener(type, event => { if (event.button === captured) event.preventDefault(); }, true);
   $('#settings-dialog').addEventListener('close', () => {
     capturing = null;
     voice.stopMicTest();

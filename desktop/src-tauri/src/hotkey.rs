@@ -1,4 +1,4 @@
-// 全局按键说话:轮询物理按键状态,不拦截按键(游戏照常收到),支持鼠标侧键。
+// 全局按键说话:轮询物理按键状态,不拦截按键(游戏照常收到),支持鼠标中键与侧键。
 // 按键表与「是否按住」分平台:Windows 用虚拟键码 + GetAsyncKeyState,macOS 用 Carbon 键码 + CoreGraphics
 use std::{
     sync::{Arc, Mutex},
@@ -89,6 +89,7 @@ fn vk(code: &str) -> Option<i32> {
         return Some(0x6F + n);
     }
     Some(match code {
+        "Mouse1" => 0x04, // 鼠标中键(滚轮按下)MBUTTON
         "Mouse3" => 0x05, // 鼠标后退键 XBUTTON1
         "Mouse4" => 0x06, // 鼠标前进键 XBUTTON2
         "Space" => 0x20,
@@ -134,7 +135,7 @@ fn vk(code: &str) -> Option<i32> {
 }
 
 /// 把网页的 KeyboardEvent.code 换成 macOS 的 Carbon 虚拟键码(kVK_*,按物理位置,与键盘布局无关);
-/// 鼠标后退 / 前进键为 CoreGraphics 的按键 3 / 4。Mac 键盘没有 Pause、ScrollLock 与 F21–F24
+/// 鼠标中键、后退 / 前进键为 CoreGraphics 的按键 2 / 3 / 4。Mac 键盘没有 Pause、ScrollLock 与 F21–F24
 #[cfg(target_os = "macos")]
 fn vk(code: &str) -> Option<i32> {
     const LETTERS: [i32; 26] = [
@@ -163,6 +164,7 @@ fn vk(code: &str) -> Option<i32> {
         return Some(FUNCTION[n - 1]);
     }
     Some(match code {
+        "Mouse1" => MOUSE + 2, // 鼠标中键(CGMouseButton Center)
         "Mouse3" => MOUSE + 3, // 鼠标后退键
         "Mouse4" => MOUSE + 4, // 鼠标前进键
         "Space" => 0x31,
@@ -223,6 +225,33 @@ fn pressed(key: i32) -> bool {
     }
 }
 
+/// 是否为鼠标键(中键、后退 / 前进键)
+#[cfg(target_os = "windows")]
+fn is_mouse_key(key: i32) -> bool {
+    matches!(key, 0x04 | 0x05 | 0x06)
+}
+
+#[cfg(target_os = "macos")]
+fn is_mouse_key(key: i32) -> bool {
+    key >= MOUSE
+}
+
+/// 按下的键是否交给网页自己处理(主窗口在前台时,避免在输入框打字时误触发)。
+/// 键盘事件送往有焦点的窗口,看焦点即可;鼠标事件送往光标下的窗口,还要光标落在主窗口客户区内
+/// (cursor 为光标位置,rect 为客户区左上角与宽高,都是物理像素)。光标在窗口外(如双屏时在另一块屏的游戏里)或取不到坐标时照常由这里发出
+fn defer_to_web(focused: bool, mouse: bool, cursor: Option<(f64, f64)>, rect: Option<(f64, f64, f64, f64)>) -> bool {
+    if !focused {
+        return false;
+    }
+    if !mouse {
+        return true;
+    }
+    match (cursor, rect) {
+        (Some((cx, cy)), Some((x, y, w, h))) => cx >= x && cy >= y && cx < x + w && cy < y + h,
+        _ => false,
+    }
+}
+
 /// 后台线程每 10ms 检查一次绑定的键,状态变化时通知主窗口网页
 pub fn spawn(app: AppHandle, keys: Keys) {
     thread::spawn(move || {
@@ -236,12 +265,22 @@ pub fn spawn(app: AppHandle, keys: Keys) {
                     continue;
                 }
                 down[index] = now;
-                // 主窗口在前台时由网页自己处理按键(避免在输入框打字时误触发)
-                let focused = app
-                    .get_webview_window("main")
-                    .and_then(|window| window.is_focused().ok())
-                    .unwrap_or(false);
-                if focused && now {
+                // 主窗口在前台时由网页自己处理按下(见 defer_to_web);鼠标键按下且主窗口在前台时才查光标与窗口位置
+                let window = app.get_webview_window("main");
+                let focused = window.as_ref().and_then(|window| window.is_focused().ok()).unwrap_or(false);
+                let mouse = is_mouse_key(key);
+                let (cursor, rect) = match window.filter(|_| now && focused && mouse) {
+                    Some(window) => (
+                        window.cursor_position().ok().map(|position| (position.x, position.y)),
+                        window
+                            .inner_position()
+                            .ok()
+                            .zip(window.inner_size().ok())
+                            .map(|(position, size)| (f64::from(position.x), f64::from(position.y), f64::from(size.width), f64::from(size.height))),
+                    ),
+                    None => (None, None),
+                };
+                if now && defer_to_web(focused, mouse, cursor, rect) {
                     continue;
                 }
                 let _ = app.emit_to("main", "desktop-ptt", Ptt { action: ACTIONS[index], down: now });
@@ -274,7 +313,7 @@ mod tests {
     fn maps_macos_keycodes() {
         for (code, key) in [
             ("KeyZ", 0x06), ("KeyQ", 0x0C), ("Digit0", 0x1D), ("Digit9", 0x19), ("Numpad0", 0x52), ("Numpad9", 0x5C), ("F1", 0x7A), ("F12", 0x6F),
-            ("F13", 0x69), ("ArrowUp", 0x7E), ("Space", 0x31), ("Backquote", 0x32), ("Mouse3", MOUSE + 3), ("Mouse4", MOUSE + 4),
+            ("F13", 0x69), ("ArrowUp", 0x7E), ("Space", 0x31), ("Backquote", 0x32), ("Mouse1", MOUSE + 2), ("Mouse3", MOUSE + 3), ("Mouse4", MOUSE + 4),
         ] {
             assert_eq!(vk(code), Some(key), "{code}");
         }
@@ -283,7 +322,7 @@ mod tests {
         }
     }
 
-    /// 网页可绑定的键在两个平台上都要有映射,且互不重复(查表写错时会撞号)
+    /// 网页可绑定的键在两个平台上都要有映射,且互不重复(查表写错时会撞号);只有 Mouse* 算鼠标键
     #[test]
     fn every_supported_code_maps_to_a_distinct_key() {
         let mut codes: Vec<String> = (b'A'..=b'Z').map(|c| format!("Key{}", c as char)).collect();
@@ -291,7 +330,7 @@ mod tests {
         codes.extend((1..=20).map(|n| format!("F{n}")));
         codes.extend(
             [
-                "Mouse3", "Mouse4", "Space", "Tab", "Enter", "CapsLock", "Backquote", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+                "Mouse1", "Mouse3", "Mouse4", "Space", "Tab", "Enter", "CapsLock", "Backquote", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight",
                 "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash", "Insert", "Delete", "Home", "End",
                 "PageUp", "PageDown", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown", "NumpadMultiply", "NumpadAdd", "NumpadSubtract", "NumpadDecimal", "NumpadDivide",
             ]
@@ -300,6 +339,66 @@ mod tests {
         let keys: Vec<i32> = codes.iter().map(|code| vk(code).unwrap_or_else(|| panic!("{code} 没有映射"))).collect();
         let unique: std::collections::HashSet<_> = keys.iter().collect();
         assert_eq!(unique.len(), keys.len());
+        for (code, key) in codes.iter().zip(&keys) {
+            assert_eq!(is_mouse_key(*key), code.starts_with("Mouse"), "{code}");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn maps_middle_button_to_mbutton() {
+        let input = json!({"current": "Mouse1", "direct": "Mouse3", "all": "Mouse4"});
+        assert_eq!(parse_keys(&input.to_string()), Some([0x04, 0x05, 0x06]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn maps_middle_button_to_center_on_macos() {
+        let input = json!({"current": "Mouse1", "direct": "Mouse3", "all": "Mouse4"});
+        assert_eq!(parse_keys(&input.to_string()), Some([MOUSE + 2, MOUSE + 3, MOUSE + 4]));
+    }
+
+    /// 左右键不可绑定
+    #[test]
+    fn rejects_left_and_right_buttons() {
+        for code in ["Mouse0", "Mouse2", "Mouse5"] {
+            assert_eq!(vk(code), None, "{code}");
+        }
+    }
+
+    /// 客户区:左上角 (100, 50),宽 800、高 600
+    const RECT: Option<(f64, f64, f64, f64)> = Some((100.0, 50.0, 800.0, 600.0));
+
+    #[test]
+    fn unfocused_window_never_defers_to_web() {
+        assert!(!defer_to_web(false, false, None, None));
+        assert!(!defer_to_web(false, true, Some((400.0, 300.0)), RECT));
+    }
+
+    #[test]
+    fn focused_keyboard_keys_defer_to_web() {
+        assert!(defer_to_web(true, false, None, None));
+        assert!(defer_to_web(true, false, Some((-500.0, 0.0)), RECT));
+    }
+
+    #[test]
+    fn focused_mouse_keys_defer_only_with_cursor_inside() {
+        assert!(defer_to_web(true, true, Some((400.0, 300.0)), RECT));
+        // 左上边界算窗口内,右下边界(x + w、y + h)已在窗口外
+        assert!(defer_to_web(true, true, Some((100.0, 50.0)), RECT));
+        assert!(defer_to_web(true, true, Some((899.5, 649.5)), RECT));
+        for cursor in [(99.9, 300.0), (900.0, 300.0), (400.0, 49.9), (400.0, 650.0), (-1200.0, 300.0), (2400.0, 300.0)] {
+            assert!(!defer_to_web(true, true, Some(cursor), RECT), "{cursor:?}");
+        }
+        // 窗口在主屏左边的副屏上:坐标为负
+        assert!(defer_to_web(true, true, Some((-1500.0, 200.0)), Some((-1920.0, 0.0, 1920.0, 1080.0))));
+    }
+
+    #[test]
+    fn focused_mouse_keys_without_coordinates_are_sent_by_rust() {
+        assert!(!defer_to_web(true, true, None, RECT));
+        assert!(!defer_to_web(true, true, Some((400.0, 300.0)), None));
+        assert!(!defer_to_web(true, true, None, None));
     }
 
     #[test]

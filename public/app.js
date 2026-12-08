@@ -67,8 +67,9 @@ const defaultKeys = { current: 'F7', direct: 'F8', all: 'F9' };
 // 触屏设备(主输入为粗指针)没有键盘:按键说话在状态栏显示为按住说话的「点击说话」按钮;默认优先用手机自带降噪(只是默认值,本机保存过的设置照旧)
 const coarse = matchMedia('(pointer: coarse)').matches;
 if (coarse) $('#settings-form [name=mode][value=ptt] + span').dataset.i18n = 'app.voice.tapTalk';
-// pttDelay:语音保持(松开发言键后再过这么久才闭麦,0–3000 毫秒);autoMic:进语音频道时自动开麦(仅本机授权过麦克风时)
-const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, ducking: true, keepAwake: coarse, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, pttDelay: 300, autoMic: true, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
+// pttDelay:语音保持(松开发言键后再过这么久才闭麦,0–3000 毫秒);autoMic:进语音频道时自动开麦(仅本机授权过麦克风时);
+// voiceSounds:按键说话与开关麦、闭听的提示音
+const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: true, voiceSounds: true, ducking: true, keepAwake: coarse, audioIn: '', audioOut: '', micGain: 100, outputVolume: 100, pttDelay: 300, autoMic: true, ...JSON.parse(localStorage.getItem('echo-settings') || '{}') };
 settings.pttDelay = Math.min(3000, Math.max(0, Number(settings.pttDelay) || 0));
 settings.keys = { ...defaultKeys, ...settings.keys };
 settings.noise = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, rnnoise: !coarse, ...settings.noise };
@@ -84,7 +85,7 @@ const saveSettings = () => {
 // 状态栏的两个音量滑块(耳机右侧:听到的音量;麦克风右侧:麦克风音量),与设置弹窗里的两项是同一份设置
 const volumeMax = { outputVolume: 300, micGain: 200 };
 const volumeLabel = { outputVolume: 'ui.outputVolume', micGain: 'ui.micGain' };
-const keyNames = { Space: 'app.key.space', Backquote: 'app.key.backquote', ControlLeft: 'app.key.ctrlLeft', ControlRight: 'app.key.ctrlRight', ShiftLeft: 'app.key.shiftLeft', ShiftRight: 'app.key.shiftRight', AltLeft: 'app.key.altLeft', AltRight: 'app.key.altRight', CapsLock: 'app.key.caps', Mouse3: 'app.key.back', Mouse4: 'app.key.forward' };
+const keyNames = { Space: 'app.key.space', Backquote: 'app.key.backquote', ControlLeft: 'app.key.ctrlLeft', ControlRight: 'app.key.ctrlRight', ShiftLeft: 'app.key.shiftLeft', ShiftRight: 'app.key.shiftRight', AltLeft: 'app.key.altLeft', AltRight: 'app.key.altRight', CapsLock: 'app.key.caps', Mouse1: 'app.key.middle', Mouse3: 'app.key.back', Mouse4: 'app.key.forward' };
 const keyName = code => keyNames[code] ? tr(keyNames[code]) : String(code || tr('app.key.unbound')).replace(/^Key|^Digit/, '').replace(/^Numpad/, tr('app.key.numpad'));
 const actionFor = code => Object.keys(settings.keys).find(key => settings.keys[key] === code);
 
@@ -831,6 +832,8 @@ $('#overlay-toggle').onchange = async event => {
     pip = null;
     $('#overlay-toggle').checked = false;
   });
+  // 光标停在 / 焦点落在浮窗上时,按键说话与鼠标中键、侧键照常生效
+  bindTalkWindow(pip);
   renderPip();
 };
 
@@ -1583,6 +1586,9 @@ let vadPausedUntil = 0;
 let pttReleaseTimer = null;
 // 还没开麦时按下发言键:记着这一下,麦克风开好时键还按着就直接开口
 let pendingTalk = null;
+// 语音操作提示音(个人设置 voiceSounds,闭听时不响):按键说话开口 / 真正停麦各一声;开关麦在开关成功(麦克风设备在)时才响
+const pttSound = on => { if (settings.voiceSounds && !voice.deafened) voice.playPttSound(on); };
+const micSound = () => { if (settings.voiceSounds && !voice.deafened && voice.mic?.readyState === 'live') voice.playMicSound(voice.micActive); };
 function speak(mode, trigger, auto = false) {
   const destination = mode === 'direct' ? target : mode;
   // 语音保持期间又按下:同一种说话(定向喊话的目标也没变)无缝续上,不断麦、不重发;换了一种先立即停掉上一段再开始
@@ -1627,7 +1633,8 @@ function speak(mode, trigger, auto = false) {
     return;
   }
   if (!destination) return;
-  const press = { mode, trigger, destination };
+  // cue:这一下开口与真正停麦时响提示音。自由说话不响;按着状态栏麦克风按钮(按下 250 毫秒内分不出是长按说话还是点击开关麦)不响,免得与开关麦的提示音叠响
+  const press = { mode, trigger, destination, cue: allowed && trigger !== 'vad' && Date.now() - micPressAt > 250 };
   held = press;
   syncGate();
   // 本地校验能说话(按键与自由说话都一样):立即开麦防吞字;转发服务在 /api/talk 生效前不会转发给任何人
@@ -1639,6 +1646,7 @@ function speak(mode, trigger, auto = false) {
   // 真的开口说话时收起试麦(防啸叫);已标记按住,试麦临时开的麦克风留着继续用
   voice.stopMicTest();
   voice.resumeAudio();
+  if (press.cue) pttSound(true);
   // 与 stopTalk 一样当场重画:刚停麦(含语音保持到期)紧接着又按下时,服务端 10 毫秒内的「停 → 开」合并成没变化、不会推送,界面靠这里亮起
   renderVoice();
   talkRequests = talkRequests.then(async () => {
@@ -1669,13 +1677,18 @@ function stopTalk(trigger, hold = false) {
     press.releasing = true;
     pttReleaseTimer = setTimeout(() => {
       pttReleaseTimer = null;
+      if (held !== press) return;
       // 本频道说话正常结束(麦克风还开着、服务端仍算我在说话,没被收回发言权):留通路,连着说下一句时首字更快
-      if (held === press) stopTalk(undefined, press.mode === 'current' && voice.micActive && Boolean(away() ? state.voice.talking : state.member?.talking));
+      stopTalk(undefined, press.mode === 'current' && voice.micActive && Boolean(away() ? state.voice.talking : state.member?.talking));
+      // 保持到期、真正停麦的这一刻才响(松键进入保持期时不响)
+      if (press.cue) pttSound(false);
     }, settings.pttDelay);
     return;
   }
   clearTimeout(pttReleaseTimer);
   pttReleaseTimer = null;
+  // 语音保持为 0 时松键即真正停麦,当场响;不带 trigger 的强制停麦(关麦、换频道、挂断、失焦、被拒、掉线)不响,关麦等由各自的提示音交代
+  if (trigger !== undefined && held.cue) pttSound(false);
   held = undefined;
   syncGate();
   voice.pressing = false;
@@ -3043,6 +3056,7 @@ const onAction = async event => {
         voice.muteMic();
       } else if (voice.mic?.readyState === 'live') voice.unmuteMic();
       else await voice.enableMic(settings.noise, settings.audioIn);
+      micSound();
     }
     if (action === 'priority') await api('/api/priority', { enabled: !state.member.priority });
     if (action === 'voice-home' && state.voice) await switchGuild(state.voice.guildId);
@@ -3050,7 +3064,9 @@ const onAction = async event => {
     if (action === 'deafen') {
       voice.deafened = !voice.deafened;
       voice.route();
-      if (!voice.deafened) voice.resumeAudio();
+      // 取消闭听时唤醒播放;开着语音操作提示音时开 / 关闭听都响一声确认(提示音要上下文在运行)
+      if (!voice.deafened || settings.voiceSounds) voice.resumeAudio();
+      if (settings.voiceSounds) voice.playDeafenSound(voice.deafened);
       renderVoice();
     }
   } catch (error) {
@@ -3067,7 +3083,9 @@ if (window.RallyVoxMobile) window.__rallyvoxMobileAction = action => {
     api('/api/room', { room: null }).catch(error => notify(error.message));
   } else if (voice.micActive) voice.muteMic();
   else if (voice.mic?.readyState === 'live') voice.unmuteMic();
-  else voice.enableMic(settings.noise, settings.audioIn).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
+  else voice.enableMic(settings.noise, settings.audioIn).then(micSound).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
+  // 开关麦的提示音;离开语音(设备已释放)与开麦中(设备还没好)此处不响
+  micSound();
 };
 
 // ===== 状态栏音量滑块:拖动即生效;滚轮每格 5%,双击回到 100% =====
@@ -3194,31 +3212,40 @@ window.addEventListener('pointerup', event => stopTalk(event.pointerId));
 window.addEventListener('pointercancel', event => stopTalk(event.pointerId));
 // 切到游戏等其他窗口时立即松开按键说话(不走语音保持);自由说话、桌面端全局热键(本来就在游戏里按)不受影响
 const keepOnBlur = () => held?.trigger === 'vad' || held?.trigger === 'desktop';
-window.addEventListener('blur', () => { if (!keepOnBlur()) stopTalk(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && !keepOnBlur()) stopTalk(); });
-window.addEventListener('keydown', event => {
-  const focused = event.target.closest?.('[data-talk]:enabled');
-  const mode = actionFor(event.code) || (['Space', 'Enter'].includes(event.code) ? focused?.dataset.talk : undefined);
-  // 在输入框里打字时不触发;F1–F24 打不出字,照常触发(默认的 F7 / F8 / F9 点过聊天框后也能按住说话);
-  // 音量滑块不算输入框,否则拖完滑块(焦点还留在上面)按键说话会失灵
-  const typing = event.target.matches?.('input:not([type=range]), select, textarea') && !/^F\d+$/.test(event.code);
-  if (!mode || $('dialog[open]:not(.dm-window)') || typing) return;
-  event.preventDefault();
-  if (!event.repeat) speak(mode, event.code);
-});
-window.addEventListener('keyup', event => stopTalk(event.code));
-// 鼠标侧键(后退 3 / 前进 4)也可绑定为按键说话
-window.addEventListener('mousedown', event => {
-  const mode = event.button >= 3 && actionFor(`Mouse${event.button}`);
-  if (!mode || $('dialog[open]:not(.dm-window)')) return;
-  event.preventDefault();
-  speak(mode, `Mouse${event.button}`);
-});
-window.addEventListener('mouseup', event => {
-  if (event.button < 3) return;
-  if (actionFor(`Mouse${event.button}`)) event.preventDefault();
-  stopTalk(`Mouse${event.button}`);
-});
+// 鼠标中键(滚轮按下 1)与侧键(后退 3 / 前进 4)也可绑定为按键说话;绑定了的中键拦下自动滚动与中键开链接(没绑定时不拦,保留浏览器习惯)
+const talkButton = button => button === 1 || button >= 3;
+// 按键说话的键盘与鼠标键监听:主窗口与浏览器置顶浮窗(光标停在 / 焦点落在浮窗上时)共用一套
+function bindTalkWindow(win) {
+  win.addEventListener('blur', () => { if (!keepOnBlur()) stopTalk(); });
+  win.addEventListener('keydown', event => {
+    const focused = event.target.closest?.('[data-talk]:enabled');
+    const mode = actionFor(event.code) || (['Space', 'Enter'].includes(event.code) ? focused?.dataset.talk : undefined);
+    // 在输入框里打字时不触发;F1–F24 打不出字,照常触发(默认的 F7 / F8 / F9 点过聊天框后也能按住说话);
+    // 音量滑块不算输入框,否则拖完滑块(焦点还留在上面)按键说话会失灵
+    const typing = event.target.matches?.('input:not([type=range]), select, textarea') && !/^F\d+$/.test(event.code);
+    if (!mode || $('dialog[open]:not(.dm-window)') || typing) return;
+    event.preventDefault();
+    if (!event.repeat) speak(mode, event.code);
+  });
+  win.addEventListener('keyup', event => stopTalk(event.code));
+  win.addEventListener('mousedown', event => {
+    const mode = talkButton(event.button) && actionFor(`Mouse${event.button}`);
+    if (!mode || $('dialog[open]:not(.dm-window)')) return;
+    event.preventDefault();
+    speak(mode, `Mouse${event.button}`);
+  });
+  win.addEventListener('auxclick', event => {
+    if (event.button === 1 && actionFor('Mouse1') && !$('dialog[open]:not(.dm-window)')) event.preventDefault();
+  });
+  win.addEventListener('mouseup', event => {
+    if (!talkButton(event.button)) return;
+    // 侧键的后退 / 前进:桌面端一律拦(用不到,「切换服务器」后误按会绕过确认退回旧服务器);浏览器里绑定了或人在语音频道里时拦,免得误触后退掉线
+    if (event.button >= 3 && (desktop || actionFor(`Mouse${event.button}`) || (away() ? state.voice?.roomId : state.member?.room))) event.preventDefault();
+    stopTalk(`Mouse${event.button}`);
+  });
+}
+bindTalkWindow(window);
 
 // 自由说话:开口与收声由音频线程里的门控判定(voice.gateSpeaking,见 vad-core.js),这里只负责申请和交还发言。
 // 门控的工作方式:自由说话模式且没按着键时由它判定,其余(按键说话 / 喊话 / 广播)直通

@@ -294,6 +294,42 @@ export class Voice {
     tone.stop(end + 0.05);
   }
 
+  // 语音操作提示音(按键说话、开关麦、闭听):比进出频道的更短更轻,不盖过游戏声与队友说话。
+  // 从 from 到 to 两个音高:glide 为一路滑过去(按键说话的短促单音),否则前后各占一半(双音);peak 为峰值增益
+  playCue(from, to, length, peak, glide) {
+    const context = this.audioContext;
+    if (!context || context.state !== 'running') return;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    const start = context.currentTime;
+    const end = start + length;
+    tone.frequency.setValueAtTime(from, start);
+    if (glide) tone.frequency.exponentialRampToValueAtTime(to, end);
+    else tone.frequency.setValueAtTime(to, start + length / 2);
+    volume.gain.setValueAtTime(0, start);
+    volume.gain.linearRampToValueAtTime(peak, start + 0.005);
+    volume.gain.setValueAtTime(peak, end - 0.015);
+    volume.gain.linearRampToValueAtTime(0, end);
+    tone.connect(volume).connect(context.destination);
+    tone.start(start);
+    tone.stop(end);
+  }
+
+  // 按键说话:开始为清脆上扬的一下,真正停麦(语音保持到期)为略低的下行一下
+  playPttSound(on) {
+    this.playCue(on ? 720 : 600, on ? 840 : 500, 0.04, on ? 0.06 : 0.05, true);
+  }
+
+  // 开麦 / 软闭麦:上扬 / 下行双音
+  playMicSound(on) {
+    this.playCue(on ? 520 : 780, on ? 780 : 520, 0.11, 0.07);
+  }
+
+  // 闭听 / 取消闭听:更低沉的下行 / 上扬双音
+  playDeafenSound(deafened) {
+    this.playCue(deafened ? 580 : 380, deafened ? 380 : 580, 0.13, 0.08);
+  }
+
   // 供界面读取:成员的连接质量(转发模式下为本机到服务器)、已连通的语音连接数
   qualityOf(id) {
     return this.state?.sfu ? this.sfu?.quality : this.peers.get(id)?.quality;
