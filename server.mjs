@@ -30,8 +30,8 @@ const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/
 const tempRoutes = new Set(['/api/logout', '/api/room', '/api/talk', '/api/voice/offer', '/api/signal', '/api/message', '/api/read', '/api/typing', '/api/react', '/api/message-delete', '/api/queue']);
 const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/setup/status', 'GET /api/auth/activate', 'POST /api/auth/activate']);
 
-// 网状直连约 12 人到顶;配置转发服务后默认 300,可用 MAX_ONLINE 调整
-const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 300 : 12);
+// 全服同时在线上限(所有社区合计,临时访客也占名额):网状直连约 12 人到顶;配置转发服务后默认 500,可用 MAX_ONLINE 调整
+const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
 // script-src 的哈希对应 index.html 中的首屏主题脚本。
 const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
   + "script-src 'self' 'sha256-3k6lV9Xd7p4lQBAnTMZ9luDLnjYnBSN9Kfc8pF2H+Vc=' 'wasm-unsafe-eval'; script-src-attr 'none'; "

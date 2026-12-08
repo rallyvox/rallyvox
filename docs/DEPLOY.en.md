@@ -227,7 +227,7 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 - `SFU_PUBLIC_IPS` matches the request `Host` (port removed, case-insensitive). On a match, the UDP host candidates in the voice answer are rewritten to that entry's IP; other host names (including `PUBLIC_ORIGIN` itself) keep using `SFU_PUBLIC_IP`. The server refuses to start if either setting is malformed.
 - Sign-ins are not shared between entries on different domains, so switching entries means signing in again. EVE SSO callbacks and the activation and temporary guest links returned by the API still use `PUBLIC_ORIGIN`.
 
-### Soft Limits (`MEMBER_MAX`, `ROOM_MAX`, `LISTEN_MAX`, Optional)
+### Soft Limits (`MEMBER_MAX`, `ROOM_MAX`, `LISTEN_MAX`, `MAX_ONLINE`, Optional)
 
 Unset values keep the defaults; out-of-range values are clamped. Restart to apply.
 
@@ -236,8 +236,9 @@ Unset values keep the defaults; out-of-range values are clamped. Restart to appl
 | `MEMBER_MAX` | Permanent members per community (enforced for invite sign-ups, joining by channel number, API sync and EVE sign-in; temporary guests do not count) | 500 | 50–5000 |
 | `ROOM_MAX` | Channels per community (including second- and third-level channels) | 40 | 10–200 |
 | `LISTEN_MAX` | Channels each person can monitor at once (only with the SFU enabled) | 2 | 1–8 |
+| `MAX_ONLINE` | Accounts online at the same time across the whole server: all communities combined, temporary guests included; new real-time connections beyond it are rejected | 500 with the SFU, 12 in mesh mode | Not clamped; size it to your server |
 
-If you raise the limits, also review the server size and the SFU slot count (`SFU_SLOTS`).
+If you raise the limits, also review the server size and the SFU slot count (`SFU_SLOTS`). The SFU worker count (`SFU_WORKERS`) equals the number of consecutive UDP ports: if you set it to 16, change both the `compose.yaml` mapping and your firewall rules to `3479-3494/udp`.
 
 ### Hardening the External API (`BOT_API_LOCAL_ONLY`, `BOT_DELETE_ORPHAN`, Optional)
 

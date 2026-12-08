@@ -178,7 +178,7 @@ Content-Type: application/json
   "memoryMb": { "rss": 64, "heapUsed": 28 },
   "counts": { "members": 120, "online": 45, "inVoice": 38, "streams": 45, "overlays": 4, "rooms": 12 },
   "sfu": { "enabled": true, "running": true, "workers": 4, "port": 3479, "restarts": 0, "lastExitCode": null, "lastExitAt": null,
-    "stats": { "updatedAt": 1763990000000, "peers": 38, "inPps": 150, "outPps": 900, "udpIn": 160 } },
+    "stats": { "updatedAt": 1763990000000, "peers": 38, "inPps": 150, "outPps": 900, "udpIn": 160, "droppedMedia": 0 } },
   "backup": { "enabled": true, "intervalHours": 24, "keep": 7, "lastAt": 1763980000000, "lastSize": 5242880, "lastError": null },
   "checks": [{ "id": "trust_proxy", "level": "warn", "detail": "PUBLIC_ORIGIN is https but TRUST_PROXY is not 1; rate limits see the proxy address" }],
   "recentErrors": [{ "at": 1763985000000, "source": "sfu", "message": "转发服务退出(SIGABRT)" }]
@@ -186,7 +186,7 @@ Content-Type: application/json
 ```
 
 - `counts`:只统计令牌所属社区。`members` 注册成员数;`online` 在线成员数;`inVoice` 在本社区语音频道里的人数;`streams` 实时连接数;`overlays` OBS 叠加页连接数;`rooms` 频道数。
-- `sfu`:`enabled` 是否配置了 `SFU_BIN`;`running` 转发服务是否就绪;`workers` / `port` 工作线程数与起始 UDP 端口;`restarts` 本次启动以来异常退出的次数;`lastExitCode` 最近一次的退出码(被信号结束时为 `null`);`stats` 是各工作线程最近一次统计(每 5 秒一帧)的合计——连接数、每秒收 / 发的音频包数、每秒收到的 UDP 包数,还没收到统计或转发服务刚退出时为 `null`。
+- `sfu`:`enabled` 是否配置了 `SFU_BIN`;`running` 转发服务是否就绪;`workers` / `port` 工作线程数与起始 UDP 端口;`restarts` 本次启动以来异常退出的次数;`lastExitCode` 最近一次的退出码(被信号结束时为 `null`);`stats` 是各工作线程最近一次统计(每 5 秒一帧)的合计——连接数、每秒收 / 发的音频包数、每秒收到的 UDP 包数,以及 `droppedMedia`(这 5 秒里因积压丢弃的跨线程语音批次数,正常为 0,持续大于 0 说明转发服务过载,要加 CPU 或减少同时说话的人),还没收到统计或转发服务刚退出时为 `null`。
 - `backup`:定时在线备份的开关、间隔、保留份数,最近一次成功的时间与文件字节数;`lastError` 是最近一次失败的原因(成功后清空)。服务端重启后 `lastAt` 回到 `null`,直到下一次备份。
 - `checks`:只列当前命中的告警,没有问题时为空数组。`id` 是稳定标识,`level` 为 `warn` 或 `error`,`detail` 是一句英文说明。
 

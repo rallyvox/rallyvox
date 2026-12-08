@@ -198,7 +198,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
   "sfu": {
     "enabled": true, "running": true, "workers": 4, "port": 3479,
     "restarts": 0, "lastExitCode": null, "lastExitAt": null,
-    "stats": { "updatedAt": 1763990000000, "peers": 38, "inPps": 150, "outPps": 900, "udpIn": 160 }
+    "stats": { "updatedAt": 1763990000000, "peers": 38, "inPps": 150, "outPps": 900, "udpIn": 160, "droppedMedia": 0 }
   },
   "backup": { "enabled": true, "intervalHours": 24, "keep": 7, "lastAt": 1763980000000, "lastSize": 5242880, "lastError": null },
   "checks": [{ "id": "trust_proxy", "level": "warn", "detail": "PUBLIC_ORIGIN is https but TRUST_PROXY is not 1; rate limits see the proxy address" }],
@@ -207,7 +207,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
 ```
 
 - `counts`: this token's community only. Registered `members`, `online` members, `inVoice` users in this community's voice channels, active SSE `streams`, OBS `overlays`, and `rooms`.
-- `sfu`: whether `SFU_BIN` is configured (`enabled`), currently `running`, `workers` count, base UDP `port`, abnormal `restarts` since boot, `lastExitCode` (`null` if terminated by signal), and aggregated 5-second packet `stats` (`null` until first frame or right after exit).
+- `sfu`: whether `SFU_BIN` is configured (`enabled`), currently `running`, `workers` count, base UDP `port`, abnormal `restarts` since boot, `lastExitCode` (`null` if terminated by signal), and aggregated 5-second packet `stats` (`null` until first frame or right after exit). `stats.droppedMedia` counts cross-worker voice batches dropped in that 5-second window because the SFU fell behind; it is normally 0, and a sustained non-zero value means the SFU is overloaded (add CPU or reduce simultaneous speakers).
 - `backup`: schedule settings, last backup timestamp/size (`null` after restart until next run), and `lastError` (cleared on next success).
 - `checks`: active warnings/errors only (empty array when healthy):
 

@@ -224,7 +224,7 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 - `SFU_PUBLIC_IPS` 按请求的 `Host`(去端口、不分大小写)匹配,命中时把语音应答里的 UDP host 候选地址改成该入口的 IP;没匹配上的主机名(含 `PUBLIC_ORIGIN` 本身)照旧用 `SFU_PUBLIC_IP`。两项格式写错时服务端拒绝启动。
 - 不同域名的入口之间登录状态互不相通,换入口要重新登录;EVE SSO 回调、外部接口返回的激活链接与临时访客链接仍以 `PUBLIC_ORIGIN` 为准。
 
-**软上限(`MEMBER_MAX`、`ROOM_MAX`、`LISTEN_MAX`,可选)**
+**软上限(`MEMBER_MAX`、`ROOM_MAX`、`LISTEN_MAX`、`MAX_ONLINE`,可选)**
 
 不设时沿用默认值;填了超出范围的数会自动夹到范围内,改完重启生效。
 
@@ -233,8 +233,9 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 | `MEMBER_MAX` | 单个社区的永久成员数(邀请注册、凭频道号加入、外部接口同步与 EVE 登录都按它拦;临时访客另计,不占名额) | 500 | 50–5000 |
 | `ROOM_MAX` | 单个社区的频道数(含二级、三级频道) | 40 | 10–200 |
 | `LISTEN_MAX` | 每人同时旁听的频道数(只在开了音频转发时可用) | 2 | 1–8 |
+| `MAX_ONLINE` | 全服同时在线的账号数:所有社区合计,临时访客也占名额,超出时新的实时连接被拒 | 开了音频转发 500,网状直连 12 | 不夹取,按服务器配置自定 |
 
-人数调大后请同时评估服务器配置与音频转发的槽位(`SFU_SLOTS`)。
+人数调大后请同时评估服务器配置与音频转发的槽位(`SFU_SLOTS`)。音频转发的工作线程数(`SFU_WORKERS`)等于连续 UDP 端口数:显式设成 16 时要把 `compose.yaml` 的映射与防火墙放行一起改成 `3479-3494/udp`。
 
 **外部接口加固(`BOT_API_LOCAL_ONLY`、`BOT_DELETE_ORPHAN`,可选)**
 

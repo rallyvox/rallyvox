@@ -41,7 +41,7 @@ let statsAt = null;
 export function sfuStatus() {
   const sum = key => [...workerStats.values()].reduce((total, item) => total + item[key], 0);
   return { enabled: Boolean(sfuBin), running: Boolean(sfuProcess && sfuReadyAt), ...status,
-    stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn') } };
+    stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn'), droppedMedia: sum('droppedMedia') } };
 }
 export function startSfu() {
   sfuProcess = spawn(sfuBin, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
