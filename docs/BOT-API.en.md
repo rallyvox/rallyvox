@@ -86,7 +86,7 @@ Alert endpoints return the same validation codes as the web UI (`err.alertTitle`
 
 `groups` lists every access group of the community (created under Community settings → Access & invites → Groups & permissions, up to 100), so SeAT `seat-connector:sync:sets` / AA can map their own groups or roles one to one; `rooms[].allowedGroups` holds the group ids allowed to join (empty = no limit) and `hidden` marks channels hidden from members who cannot join; `seeMinRole` / `seeGroups` and `peekMinRole` / `peekGroups` are the channel's visibility and occupancy rules (see 3.16). `roleNames` holds this community's custom role display names (see 3.15), `{}` when none are set.
 
-In the web UI a group can also be turned into a **custom group**; its `groups[]` item then carries up to 4 optional fields (omitted when not set, so plain access groups stay `{ "id", "name" }`): `color` (badge color, lowercase `#rrggbb`), `showBadge: true` (shown as a badge in the member list), `priority` (management weight 1–99; within the same base role a higher weight can manage a lower one) and `permissions` (an array of permission keys: `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups`). These fields are edited in the web UI only and are read-only for the API; groups held by guests and temporary guests grant no permissions, and OW / VP / MA always outrank members who only gain powers through groups.
+In the web UI a group can also be turned into a **custom group**; its `groups[]` item then carries up to 4 optional fields (omitted when not set, so plain access groups stay `{ "id", "name" }`): `color` (badge color, lowercase `#rrggbb`), `showBadge: true` (shown as a badge in the member list), `priority` (management weight 1–99; within the same base role a higher weight can manage a lower one) and `permissions` (an array of permission keys: `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups` / `record`). These fields are edited in the web UI only and are read-only for the API; groups held by guests and temporary guests grant no permissions, and OW / VP / MA always outrank members who only gain powers through groups.
 
 `roles` lists only the 5 bot-assignable roles. Use `rooms[].id` for `ca` / `ca2` `scope` (`parent: null` indicates a top-level channel).
 
@@ -337,7 +337,7 @@ Incrementally pulls this community's voice join / move / leave records for atten
 { "logs": [{ "seq": 1024, "id": "<uuid>", "userId": "<member id>", "userName": "[ALPHA] Xerxes", "action": "move", "roomId": "<channel id>", "roomName": "Squad A", "fromRoomId": "<channel id>", "fromRoomName": "Lobby", "at": 1763900000000 }] }
 ```
 
-- `action`: `join` joined voice, `move` switched channels in the same community (`fromRoomId` / `fromRoomName` are the previous channel, `null` for other actions), `leave` left voice.
+- `action`: `join` joined voice, `move` switched channels in the same community (`fromRoomId` / `fromRoomName` are the previous channel, `null` for other actions), `leave` left voice, `record_start` / `record_stop` started / stopped recording that channel (recordings stay on the recorder's device; the server only logs these two events).
 - `userName` / `roomName` are the names at the time of the record. As in 3.1, records from hidden channels are included; do not forward them to regular members as is.
 
 ### 3.15 `POST /api/v1/role-names` (`members:write`)

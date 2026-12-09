@@ -24,7 +24,8 @@ function messageExtras(actor, input, room, g) {
   }
   if (input.replyTo) {
     const target = g?.messages.find(item => item.id === input.replyTo) || store.getMessage(text(input.replyTo, 64));
-    if (!target || target.room !== room) reject(400, 'err.replyMissing');
+    // 系统事件(录音开始 / 停止等)不能被引用
+    if (!target || target.room !== room || target.system) reject(400, 'err.replyMissing');
     const authorName = data.users.find(item => item.id === target.author)?.name || target.authorName;
     extras.reply = { id: target.id, author: target.author, ...(authorName && { authorName }), text: [...target.text].slice(0, 80).join(''), ...(target.image && { image: true }) };
   }
@@ -249,7 +250,8 @@ export const routes = {
     const found = g.messages.find(item => item.id === input.message) || store.getMessage(text(input.message, 64));
     if (!found) reject(404, 'err.messageMissing');
     conversation(actor, found.room, g);
-    if (!reactions.includes(input.emoji)) reject(400, 'err.params');
+    // 系统事件不能表情回应
+    if (!reactions.includes(input.emoji) || found.system) reject(400, 'err.params');
     limitMember(reactAttempts, actor.id, 10_000, 20, 'err.reactRate');
     const who = found.reactions?.[input.emoji] || [];
     const nextWho = who.includes(actor.id) ? who.filter(id => id !== actor.id) : [...who, actor.id];

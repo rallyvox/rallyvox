@@ -86,7 +86,7 @@ Content-Type: application/json
 
 `groups` 是社区的全部横向频道权限组(在「社区设置 → 准入与邀请 → 身份组与权限」里建,最多 100 个),供 SeAT `seat-connector:sync:sets` / AA 把自己的组或角色一对一映射过来;`rooms[].allowedGroups` 为限定准入的组 id(空数组为不限),`hidden` 表示对无权进入者隐藏;`seeMinRole` / `seeGroups`、`peekMinRole` / `peekGroups` 是频道的可见与看人数规则(见 3.16)。`roleNames` 是本社区的自定义身份显示名(见 3.15),没设时为 `{}`。
 
-组在网页里还可以设成**自定义身份组**,这时 `groups[]` 的元素按需多出 4 个可选字段(没设的不出现,纯准入组仍是 `{ "id", "name" }`):`color`(徽章颜色,`#rrggbb` 小写)、`showBadge: true`(在成员列表显示徽章)、`priority`(管理权重 1–99,同一基础身份下高的可以管理低的)、`permissions`(能力键数组,取值 `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups`)。这些字段只在网页里改,外部接口只读;游客与临时访客持有的组不生效任何能力,OW / VP / MA 始终高于只靠身份组获得能力的成员。
+组在网页里还可以设成**自定义身份组**,这时 `groups[]` 的元素按需多出 4 个可选字段(没设的不出现,纯准入组仍是 `{ "id", "name" }`):`color`(徽章颜色,`#rrggbb` 小写)、`showBadge: true`(在成员列表显示徽章)、`priority`(管理权重 1–99,同一基础身份下高的可以管理低的)、`permissions`(能力键数组,取值 `prioritySpeak` / `shout` / `moveMembers` / `muteMembers` / `publishAlerts` / `manageInvites` / `kickMembers` / `manageRooms` / `viewAudit` / `assignGroups` / `record`)。这些字段只在网页里改,外部接口只读;游客与临时访客持有的组不生效任何能力,OW / VP / MA 始终高于只靠身份组获得能力的成员。
 
 `roles` 只列 Bot 可授予的 5 个身份。`ca` / `ca2` 的 `scope` 取 `rooms[].id`(`parent` 为 `null` 的是顶级子频道)。
 
@@ -314,7 +314,7 @@ Content-Type: application/json
 { "logs": [{ "seq": 1024, "id": "<uuid>", "userId": "<成员 id>", "userName": "[ALPHA] Xerxes", "action": "move", "roomId": "<频道 id>", "roomName": "一队作战室", "fromRoomId": "<频道 id>", "fromRoomName": "大厅", "at": 1763900000000 }] }
 ```
 
-- `action`:`join` 进入语音、`move` 同社区换频道(`fromRoomId` / `fromRoomName` 为原频道,其余动作为 `null`)、`leave` 离开语音。
+- `action`:`join` 进入语音、`move` 同社区换频道(`fromRoomId` / `fromRoomName` 为原频道,其余动作为 `null`)、`leave` 离开语音、`record_start` / `record_stop` 在该频道开启 / 停止频道录音(录音只在开启者本机,服务器只记这两条)。
 - `userName` / `roomName` 是记录当时的名称;与 3.1 一样包含隐藏频道的记录,请勿原样转发给普通成员。
 
 ### 3.15 `POST /api/v1/role-names`(`members:write`)

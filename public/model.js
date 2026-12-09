@@ -160,7 +160,7 @@ export function canAssignGroup(actor, groupId, rooms, groups = []) {
 }
 
 // ===== 自定义身份组:组可另设颜色 color、成员列表徽章 showBadge、管理权重 priority(0–99)与原子能力 permissions(缺省即旧的纯准入组)=====
-export const groupPermissions = ['prioritySpeak', 'shout', 'moveMembers', 'muteMembers', 'publishAlerts', 'manageInvites', 'kickMembers', 'manageRooms', 'viewAudit', 'assignGroups'];
+export const groupPermissions = ['prioritySpeak', 'shout', 'moveMembers', 'muteMembers', 'publishAlerts', 'manageInvites', 'kickMembers', 'manageRooms', 'viewAudit', 'assignGroups', 'record'];
 // 成员所属组的定义(按社区定义顺序);临时访客与游客的组不生效任何能力
 export const memberGroups = (member, groups = []) => (!member || member.temp || member.role === 'guest' ? [] : groups.filter(group => member.groups?.includes(group.id)));
 // 是否有某项能力:OW / VP / MA 全有;CA / CA2 / 会员 / 嘉宾看所属组;游客与临时访客一律没有
@@ -293,6 +293,19 @@ export function canDmInGuild(actor, peer, guild) {
   return true;
 }
 
+// 频道录音四档 → 显示名词条(社区设置下拉与管理日志共用)
+export const recordPolicies = { off: 'ui.recordPolicyOff', staffOnly: 'ui.recordPolicyStaffOnly', member: 'ui.recordPolicyMember', all: 'ui.recordPolicyAll' };
+// 能否在本社区开内置频道录音(guild.recordPolicy,缺省 'member'):临时访客一律不能;'off' 全社区禁用无例外;
+// 'member' 游客以外(或持「频道录音」能力);'staffOnly' OW / VP / MA(或持该能力);'all' 全部正式成员(含游客)
+export function canRecordVoice(member, guild, groups = []) {
+  if (!member || member.temp) return false;
+  const policy = guild?.recordPolicy || 'member';
+  if (policy === 'off') return false;
+  if (policy === 'all') return true;
+  if (policy === 'member') return member.role !== 'guest' || hasPerm(member, 'record', groups);
+  return isGlobal(member.role) || hasPerm(member, 'record', groups);
+}
+
 // ===== 个人资料:昵称颜色、等级、活跃 =====
 export const nameColors = {
   '': { name: 'color.default', level: 0 },
@@ -326,9 +339,10 @@ export const activeSeconds = 3 * 3600;
 
 export const canUseNameColor = (member, key) => levelOf(member.voiceSeconds) >= nameColors[key]?.level;
 
-// 撤回 / 删除消息:本人可撤回;公屏消息由频道管理者(或持「禁言与删消息」能力的成员)删除权力低于自己或已退团成员的消息;私聊不可由第三方删除
+// 撤回 / 删除消息:本人可撤回;公屏消息由频道管理者(或持「禁言与删消息」能力的成员)删除权力低于自己或已退团成员的消息;私聊不可由第三方删除;
+// 系统事件(如录音开始 / 停止)任何人都不能单条删除或撤回(只随全员清屏与保留时长清理)
 export function canDeleteMessage(actor, message, room, author, groups = [], rooms = []) {
-  if (!actor) return false;
+  if (!actor || message.system) return false;
   if (message.author === actor.id) return true;
   if (!room || !(manages(actor, room, rooms) || hasPerm(actor, 'muteMembers', groups))) return false;
   return !author || canOutrank(actor, author, groups);

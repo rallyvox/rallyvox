@@ -147,7 +147,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 /* 没进语音:不占位,把屏幕留给内容 */
 .statusbar:not(:has(#voice-link > *)) { display: none; }
 #identity, #voice-link { display: contents; }
-.statusbar .sb-avatar, .statusbar .talk-mode, .statusbar .panel-btn.priority, .sb-sep, .sb-status, .sb-link::before, #voice-card, #voice-console { display: none; }
+.statusbar .sb-avatar, .statusbar .talk-mode, .statusbar .panel-btn.priority, .statusbar .panel-btn.record, .sb-sep, .sb-status, .sb-link::before, #voice-card, #voice-console { display: none; }
 .sb-room { grid-area: 1 / 1 / 2 / 4; max-width: none; align-self: end; color: var(--text); font-size: var(--fs-md); font-weight: 600; }
 .sb-room svg { width: 16px; height: 16px; color: var(--green); }
 .voice-mode { grid-area: 2 / 1; align-self: start; white-space: nowrap; }
@@ -221,7 +221,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .statusbar.expanded {
   position: fixed; inset: auto 0 0 0; z-index: 30; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain;
   grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: none; gap: 12px 8px; align-items: center;
-  grid-template-areas: 'grip grip grip grip' 'room room room fold' 'tag tag tag tag' 'crew crew crew crew' 'state state state state' 'talk talk talk talk' 'mode mode mode mode' 'shout shout shout shout' 'deaf mic gear hang';
+  grid-template-areas: 'grip grip grip grip' 'room room room fold' 'tag tag tag tag' 'crew crew crew crew' 'state state state state' 'talk talk talk talk' 'mode mode mode mode' 'rec rec rec rec' 'shout shout shout shout' 'deaf mic gear hang';
   padding: 14px 16px calc(16px + var(--safe-b)); border: 0; border-radius: var(--sheet-radius) var(--sheet-radius) 0 0; box-shadow: 0 -12px 40px #00000040;
   animation: sheet-up .2s ease-out;
 }
@@ -255,6 +255,9 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 /* 优先发言开关(只有本频道的管理者有):整行宽,图标 + 文字 */
 .statusbar.expanded .panel-btn.priority { grid-area: mode; justify-self: stretch; display: flex; align-items: center; justify-content: center; gap: 8px; width: auto; height: var(--touch); border-radius: 10px; font-size: var(--fs-sm); font-weight: 600; }
 .statusbar.expanded .panel-btn.priority .label { display: inline; }
+/* 频道录音(本社区允许时才有):与优先发言同一种整行按钮,录制中危险色浅底 + 计时 */
+.statusbar.expanded .panel-btn.record { grid-area: rec; justify-self: stretch; display: flex; align-items: center; justify-content: center; gap: 8px; width: auto; height: var(--touch); border-radius: 10px; font-size: var(--fs-sm); font-weight: 600; }
+.statusbar.expanded .panel-btn.record .label { display: inline; }
 .statusbar.expanded #voice-card:not([hidden]) { grid-area: shout; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .statusbar.expanded #voice-card::before { display: none; }
 /* 定向喊话一行(按钮至少放得下自己的文字,目标名占其余宽度、过长截断),全员广播另起一行:英文标签与「含子频道」的目标名在 375px 下并排放不下 */

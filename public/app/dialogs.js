@@ -254,7 +254,8 @@ export function initDialogs(ctx) {
     access.elements.countMinRole.innerHTML = privacyOptions('app.privacy.countAll', guild.countMinRole);
     access.elements.peekMinRole.innerHTML = privacyOptions('app.privacy.peekAll', guild.peekMinRole);
     access.elements.hideMemberRoom.checked = guild.hideMemberRoom;
-    access.elements.countMinRole.disabled = access.elements.peekMinRole.disabled = access.elements.hideMemberRoom.disabled = rank(role) > rank('vp') && !ctx.state.superAdmin;
+    access.elements.recordPolicy.value = guild.recordPolicy;
+    access.elements.countMinRole.disabled = access.elements.peekMinRole.disabled = access.elements.hideMemberRoom.disabled = access.elements.recordPolicy.disabled = rank(role) > rank('vp') && !ctx.state.superAdmin;
     // 专属域名前缀:站长,或站长允许时的频道所有者可编辑(禁用的输入框不随表单提交);没权限但已设前缀时只读显示网址
     const canSlug = Boolean(ctx.state.superAdmin || (role === 'owner' && ctx.state.allowGuildSlug));
     $('#guild-domain').hidden = !canSlug && !guild.slug;
@@ -303,7 +304,7 @@ export function initDialogs(ctx) {
   bindForm('#guild-access-form', async values => {
     const { name, intro, accent } = ctx.state.guild;
     const { guild } = await api('/api/guild', { name, intro, accent, reception: values.reception, guestsReceptionOnly: values.guestsReceptionOnly === 'on', publicJoin: values.publicJoin === 'on', dmPolicy: values.dmPolicy,
-      countMinRole: values.countMinRole, peekMinRole: values.peekMinRole, ...(!$('#guild-access-form').elements.hideMemberRoom.disabled && { hideMemberRoom: values.hideMemberRoom === 'on' }) });
+      countMinRole: values.countMinRole, peekMinRole: values.peekMinRole, ...(!$('#guild-access-form').elements.hideMemberRoom.disabled && { hideMemberRoom: values.hideMemberRoom === 'on' }), recordPolicy: values.recordPolicy });
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   bindForm('#external-policy-form', async values => {
@@ -660,7 +661,7 @@ export function initDialogs(ctx) {
     }).join('') : `<p class="empty">${tr('app.groups.empty')}</p>`);
   }
   // 身份组编辑弹窗:新建(不带 group)或编辑;能力按 3 组列出,每项短标签 + 悬停说明
-  const permSets = [['app.groups.permVoice', ['prioritySpeak', 'shout', 'moveMembers']], ['app.groups.permChannel', ['muteMembers', 'manageRooms', 'publishAlerts']], ['app.groups.permPeople', ['manageInvites', 'kickMembers', 'viewAudit', 'assignGroups']]];
+  const permSets = [['app.groups.permVoice', ['prioritySpeak', 'shout', 'moveMembers', 'record']], ['app.groups.permChannel', ['muteMembers', 'manageRooms', 'publishAlerts']], ['app.groups.permPeople', ['manageInvites', 'kickMembers', 'viewAudit', 'assignGroups']]];
   function openGroupDialog(group) {
     const form = $('#group-edit-form');
     setText($('#group-edit-title'), group ? tr('app.groups.editTitle', { name: group.name }) : tr('app.groups.newTitle'));

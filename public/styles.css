@@ -293,6 +293,9 @@ a.button.block { display: flex; }
 /* 闭麦 / 闭听(本人操作):灰色,与红色的禁言标区分 */
 .voice-mark { flex: none; display: inline-flex; color: var(--muted); }
 .voice-mark svg { width: 13px; height: 13px; }
+/* 正在录音:频道树与成员列表行尾的危险色小圆点 */
+.record-mark { flex: none; display: inline-flex; color: var(--danger); }
+.record-mark svg { width: 12px; height: 12px; }
 .room-link .lock { width: 13px; height: 13px; color: var(--muted); }
 .room-link .listen-mark { color: var(--green); }
 .avatar { --size: 32px; position: relative; width: var(--size); height: var(--size); flex: none; display: grid; place-items: center; border-radius: 50%; font-size: calc(var(--size) * .42); font-weight: 700;
@@ -336,6 +339,17 @@ a.button.block { display: flex; }
 .lb-from .text-button { color: var(--text); }
 .lb-from .text-button:hover { color: var(--green-strong); }
 .listen-bar .lb-by { color: var(--text); font-weight: 600; }
+/* 录音的透明提示:与监听条同一种轻提示,只把图标换成危险色 */
+.record-bar .lb-by { color: var(--text); font-weight: 600; }
+.listen-bar.record-bar svg { color: var(--danger); }
+/* 公屏里的系统事件(录音开始 / 停止):紧凑居中的一行,昵称过长只截昵称 */
+.system-event { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 12px 0; padding: 0 16px; color: var(--muted); font-size: var(--fs-sm); line-height: 20px; }
+.system-event svg { flex: none; width: 12px; height: 12px; color: var(--danger); }
+.system-event.recordStop svg { color: var(--muted); }
+.system-event p { min-width: 0; display: flex; gap: 4px; margin: 0; }
+.system-event p b { min-width: 0; color: var(--text); font-weight: 600; }
+.system-event p span, .system-event time { flex: none; }
+.system-event time { font-size: var(--fs-xs); }
 .room-notice [aria-expanded='true'] .truncate { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30dvh; overflow-y: auto; }
 
 /* 频道内成员舞台:语音状态一眼可见 */
@@ -927,6 +941,10 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 /* 优先发言开关:开着时用喊话橙;文字标签只在手机的语音控制台里显示 */
 .statusbar .panel-btn.priority[aria-pressed='true'], .statusbar .panel-btn.priority[aria-pressed='true']:hover { color: var(--shout); }
 .panel-btn.priority .label { display: none; }
+/* 频道录音按钮:文字标签只在手机的语音控制台里显示;录制中危险色浅底 + 等宽计时,按钮随计时变宽、不压相邻按钮 */
+.panel-btn.record .label { display: none; }
+.statusbar .panel-btn.record.on { width: auto; gap: 4px; padding: 0 8px; background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+.rec-time { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .statusbar .mic-btn.talking { background: var(--green-soft); }
 .sb-shout .talk-button.active { background: var(--shout); color: #fff; transform: translateY(1px); }
 .sb-shout .talk-button kbd { padding: 0 4px; font-size: var(--fs-xs); line-height: 14px; }

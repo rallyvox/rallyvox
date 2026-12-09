@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { baseDomain, body, clearTalk, data, sent, deviceOf, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, validHost, voiceHooks, who } from './server/core.mjs';
+import { baseDomain, body, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, validHost, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
@@ -24,7 +24,7 @@ const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat
 // 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
 const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code', '/api/account/change-email-code', '/api/account/change-email']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
-const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal']);
+const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal', '/api/recording']);
 // 临时访客只能用这些接口(白名单):进出绑定的频道、说话、闭麦 / 闭听状态、语音信令、频道聊天、麦序与退出;其余(私聊、作战通知、跨社区、账号、资料、上传、管理)一律 403。
 // GET 里放行频道历史与私聊列表(前端登录后自动拉取;临时访客收发不了私聊,列表恒为空)
 const tempRoutes = new Set(['/api/logout', '/api/room', '/api/talk', '/api/voice-state', '/api/voice/offer', '/api/signal', '/api/message', '/api/read', '/api/typing', '/api/react', '/api/message-delete', '/api/queue']);
@@ -233,8 +233,11 @@ async function handle(req, res) {
     connections.add(res);
     streams.set(member.id, connections);
     // 单端顶号:同账号只保留最新的页面;新连接已加入,旧连接关闭时不会清掉在线状态。
-    // 旧页面可能正按着麦,说话态清空,由新页面重新按键(notify() 随后同步)
-    if (connections.size > 1 && presence.get(member.id)) clearTalk(presence.get(member.id));
+    // 旧页面可能正按着麦,说话态清空,由新页面重新按键(notify() 随后同步);旧页面若在录音,它收到 replaced 后本机停录保存,这里同步熄灭录音标识并补写停止记录
+    if (connections.size > 1 && presence.get(member.id)) {
+      clearTalk(presence.get(member.id));
+      endRecording(member.id, presence.get(member.id));
+    }
     for (const old of [...connections]) {
       if (old === res) continue;
       event(old, 'replaced', notice('notice.replacedLogin'));

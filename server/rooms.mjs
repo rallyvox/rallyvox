@@ -4,12 +4,12 @@ import { createReadStream, statSync, unlink } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
-import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canPeekRoom, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, ruleGroups, visibilityRoles } from '../public/model.js';
+import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canPeekRoom, canRecordVoice, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, recordPolicies, ruleGroups, visibilityRoles } from '../public/model.js';
 import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, roomAncestors, roomDepth, roomDescendants, scopeFits, sortRooms, underHidden } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { listenMax, memberMax, roomMax } from './core.mjs';
-import { afkConfig, backupStatus, banned, guarded, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
@@ -20,6 +20,7 @@ const smtpTestAttempts = registerLimiter(new Map(), 60_000);
 const backupAttempts = registerLimiter(new Map(), 60_000);
 const downloadAttempts = registerLimiter(new Map(), 60_000);
 const publicSearches = registerLimiter(new Map(), 60_000);
+const recordAttempts = registerLimiter(new Map(), 10_000);
 
 // 社区专属域名前缀(slug):3–24 位小写字母、数字、连字符,首尾不能是连字符;保留词与全服重名拒绝;空串表示清除
 const reservedSlugs = new Set(['www', 'api', 'app', 'admin', 'auth', 'mail', 'smtp', 'turn', 'sfu', 'ws', 'wss', 'cdn', 'static', 'assets', 'files', 'status', 'docs', 'guide', 'help', 'support',
@@ -206,6 +207,18 @@ export const routes = {
     const deafened = input.deafened ?? current.deafened;
     if (selfMuted === current.selfMuted && deafened === current.deafened) return reply(res, 200, { ok: true });
     Object.assign(current, { selfMuted, deafened });
+  },
+  // 频道录音开关(只同步状态,音频在客户端本机混音录制,服务端不收不存):先经这里校验并公开(成员红点、频道提示条、公屏系统事件、语音日志),
+  // 客户端成功后才开始本地录制。没变化不重复记;换频道、离开语音、掉线、失去权限时由 core 自动收口
+  '/api/recording': ({ input, actor, current, g }) => {
+    if (typeof input.enabled !== 'boolean') reject(400, 'err.params');
+    if (!current) reject(409, 'err.joinVoice');
+    if (input.enabled && !canRecordVoice(actor, guildView(g), g.settings.groups)) reject(403, 'err.recordDenied');
+    limitMember(recordAttempts, actor.id, 10_000, 6, 'err.recordRate');
+    if (Boolean(current.recording) === input.enabled) return;
+    current.recording = input.enabled;
+    current.lastActiveAt = Date.now();
+    logRecording(actor.id, current, input.enabled);
   },
   '/api/role': ({ input, actor, g }) => {
     const subject = g.members.find(item => item.id === input.member);
@@ -475,6 +488,13 @@ export const routes = {
       if (rank(actor.role) > rank('vp') && !user.superAdmin) reject(403, 'err.privacyPermission');
       changes.push({ code: input.hideMemberRoom ? 'log.settingOn' : 'log.settingOff', params: { value: { code: 'ui.hideMemberRoom' } } });
       settings.hideMemberRoom = input.hideMemberRoom;
+    }
+    // 频道录音策略(见 model.js 的 canRecordVoice):与上几项同一权限口径;收紧后正在录而已无权的人由随后的 notify()(core 的 enforceTalking)当场停录
+    if (input.recordPolicy !== undefined && input.recordPolicy !== (g.settings.recordPolicy || 'member')) {
+      if (!Object.hasOwn(recordPolicies, input.recordPolicy)) reject(400, 'err.params');
+      if (rank(actor.role) > rank('vp') && !user.superAdmin) reject(403, 'err.privacyPermission');
+      changes.push({ code: 'log.recordPolicy', params: { value: { code: recordPolicies[input.recordPolicy] } } });
+      settings.recordPolicy = input.recordPolicy;
     }
     // 挂机自动移动:独立开关 afkEnabled;超时 5–240 分钟;挂机频道须是本社区未隐藏的频道(空串清除)。开着时须选好挂机频道
     if (input.afkEnabled !== undefined) {

@@ -15,6 +15,9 @@ export const limiterTrim = 0.912;
 // 优先发言全部停下后过这么久才恢复,免得指挥句子间的短停顿让背景音量来回起伏
 export const duckFactor = 0.22;
 export const duckReleaseMs = 300;
+// 频道录音:单段最长 4 小时(到时自动停录保存并告知服务端),编码格式按浏览器支持依次挑
+export const recordLimitMs = 4 * 3_600_000;
+const recordTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
 
 // 弱网优化:Opus 打开带内纠错(FEC)和静音不发包(DTX),单声道,码率上限 40kbps
 function tuneOpus(sdp) {
@@ -100,6 +103,10 @@ export class Voice {
     this.voiceBlocked = false;
     // 语音期间保持屏幕常亮:keepAwake 为个人设置开关(首次 setKeepAwake 前为 undefined),wakeLock 为已申请的屏幕常亮锁(Promise,见 syncWakeLock)
     this.wakeLock = null;
+    // 频道录音:recorder 为正在录的 MediaRecorder,rec 为本段的混音图与分片(见 startRecording);recordingStartedAt 供界面显示计时
+    this.recorder = null;
+    this.rec = null;
+    this.recordingStartedAt = 0;
     // 每 2 秒统计一次各连接的延迟、丢包、抖动
     setInterval(() => { if (this.sfu || this.peers.size) this.measure().then(() => this.update()); }, 2000);
   }
@@ -108,6 +115,11 @@ export class Voice {
   // 这时语音只认 state.voice(服务端按 A 社区算好的语音位置、说话态、能否发言、优先发言者)
   get away() {
     return Boolean(this.state?.voice && this.state.voice.guildId !== this.state.guild?.id);
+  }
+
+  // 正在本机录制频道语音
+  get recording() {
+    return Boolean(this.recorder);
   }
 
   // 麦克风在用:设备开着且没有软闭麦(界面的开麦态、音量滑块、自由说话都按它)
@@ -242,10 +254,18 @@ export class Voice {
     const target = boosted ? effective * duck : 0;
     if (boost && boost.target !== target) boost.gain.gain.setTargetAtTime(boost.target = target, context.currentTime, boost.duck !== duck ? 0.03 : 0.01);
     if (boost) boost.duck = duck;
+    // 录音里这一路的音量与此刻听到的一致(静音、闭听为 0,含按人音量、输出音量与压音)
+    this.recordSource(audio, muted ? 0 : effective * duck);
   }
 
-  // 播放元素移除时拆掉它的放大支路
+  // 播放元素移除时拆掉它的放大支路(录音中另从混音里卸下这一路)
   dropBoost(audio) {
+    const node = this.rec?.sources.get(audio);
+    if (node) {
+      node.source.disconnect();
+      node.gain.disconnect();
+      this.rec.sources.delete(audio);
+    }
     const boost = this.boosts.get(audio);
     if (!boost) return;
     boost.source.disconnect();
@@ -384,6 +404,12 @@ export class Voice {
   sync(state) {
     this.state = state;
     this.syncWakeLock();
+    // 换了频道、离开语音、掉线(语音位置不再是开录时那个),或服务端公开过本段录音后又熄灭了(失去权限、同频道重进等):先停录并保存已录片段,
+    // 杜绝本机在不公开的情况下续录;announced 记着推送里见过 recording: true,开录前后在途的旧推送不会误停。服务端那边由换频道 / 离开 / 权限回收本身补写停止记录
+    if (this.rec) {
+      if ((this.rec.announced && !state.voice?.recording) || this.rec.spot !== `${state.voice?.guildId}:${state.voice?.roomId}`) this.stopRecording().catch(error => console.warn('自动停录失败', error));
+      else this.rec.announced ||= Boolean(state.voice.recording);
+    }
     if (state.sfu) {
       this.syncSfu();
       this.route();
@@ -607,6 +633,7 @@ export class Voice {
     const self = this.state?.member;
     const talking = this.away ? this.state.voice.talking : self?.talking;
     if (this.mic) this.mic.enabled = Boolean((talking || this.pressing) && !this.suppressed);
+    this.recordMic();
     if (this.state) this.updateDuck(self);
     if (this.state?.sfu) return this.routeSfu(self);
     if (this.away) return this.routeAway();
@@ -766,6 +793,8 @@ export class Voice {
   // 本来没开麦时由试麦临时开麦(micTestOwned),停止试麦时再关掉
   async startMicTest(noise, deviceId) {
     if (this.micTesting) return;
+    // 与录音互斥:录音中不能试麦(回放的自己会被录进去)
+    if (this.recorder) throw new Error(t(currentLanguage(), 'app.record.micTestBusy'));
     this.micTesting = true;
     this.micTestOwned = this.mic?.readyState !== 'live';
     this.update();
@@ -814,6 +843,88 @@ export class Voice {
     this.testTrack = null;
     this.testAudio?.remove();
     this.testAudio = null;
+  }
+
+  // ===== 频道录音(所听即所录):独立混音上下文里,把此刻播放的每一路远程语音(按听到的音量)与本人真正发出去的麦克风轨道
+  // 混到一个 MediaStreamAudioDestinationNode,交给 MediaRecorder 每秒吐一片;全程只在本机,不经过服务端。
+  // 调用方须先经服务端开启(公开录音状态)再调这里;roomName 用于文件名
+  async startRecording(roomName) {
+    if (this.recorder) return;
+    const mimeType = recordTypes.find(type => globalThis.MediaRecorder?.isTypeSupported(type));
+    if (!mimeType) throw new Error(t(currentLanguage(), 'err.recordUnsupported'));
+    // 试麦中开录音:先停试麦
+    this.stopMicTest();
+    const context = new AudioContext();
+    context.resume().catch(() => {});
+    // 几路叠加后用同一套限幅,与放大支路一致,不破音
+    const limiter = context.createDynamicsCompressor();
+    for (const [key, value] of Object.entries(limiterParams)) limiter[key].value = value;
+    const trim = context.createGain();
+    trim.gain.value = limiterTrim;
+    const destination = context.createMediaStreamDestination();
+    limiter.connect(trim).connect(destination);
+    const recorder = new MediaRecorder(destination.stream, { mimeType });
+    const chunks = [];
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    // spot:开录时的语音位置,换了就自动停(见 sync)
+    this.rec = { context, limiter, trim, chunks, roomName, spot: `${this.state?.voice?.guildId}:${this.state?.voice?.roomId}`, sources: new Map(), micTrack: null, micSource: null };
+    this.recorder = recorder;
+    this.recordingStartedAt = Date.now();
+    recorder.start(1000);
+    // 到时自动停录保存,并告知服务端熄灭录音标识
+    this.recordTimer = setTimeout(() => this.stopRecording().then(() => this.send('/api/recording', { enabled: false })).then(() => this.onRecordLimit?.())
+      .catch(error => console.warn('录音到时停止失败', error)), recordLimitMs);
+    // 重算一次路由:把此刻的各路语音与麦克风挂进混音
+    this.route();
+    this.update();
+  }
+
+  // 停录:收齐最后一片、拆掉混音图;save 且录到了数据时按「RallyVox-<频道名>-<开始时间>.<扩展名>」下载到本机
+  async stopRecording({ save = true } = {}) {
+    const { recorder, rec, recordingStartedAt } = this;
+    if (!recorder) return;
+    this.recorder = null;
+    this.rec = null;
+    clearTimeout(this.recordTimer);
+    const stopped = new Promise(resolve => recorder.addEventListener('stop', resolve, { once: true }));
+    recorder.stop();
+    this.update();
+    await stopped;
+    rec.context.close();
+    if (!save || !rec.chunks.length) return;
+    const pad = value => String(value).padStart(2, '0');
+    const at = new Date(recordingStartedAt);
+    const stamp = `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`;
+    // 频道名去掉文件名里不允许的字符与空白
+    const name = rec.roomName.replace(/[\\/:*?"<>|\s\u0000-\u001f]+/g, '_').slice(0, 40) || 'voice';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob(rec.chunks, { type: recorder.mimeType }));
+    link.download = `RallyVox-${name}-${stamp}.${recorder.mimeType.startsWith('audio/mp4') ? 'm4a' : 'webm'}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  }
+
+  // 一路远程语音(播放元素)挂进混音并设音量;没在录时什么都不做
+  recordSource(audio, gain) {
+    if (!this.rec) return;
+    let node = this.rec.sources.get(audio);
+    if (!node) {
+      node = { source: this.rec.context.createMediaStreamSource(audio.srcObject), gain: this.rec.context.createGain() };
+      node.gain.gain.value = 0;
+      node.source.connect(node.gain).connect(this.rec.limiter);
+      this.rec.sources.set(audio, node);
+    }
+    node.gain.gain.setTargetAtTime(gain, this.rec.context.currentTime, 0.01);
+  }
+
+  // 本人的麦克风:处理后的发送轨道(没在说话、软闭麦时它是关着的,只录到静音,不录底噪);开麦、重新采集、关麦后换上新轨道
+  recordMic() {
+    const rec = this.rec;
+    if (!rec || rec.micTrack === (this.mic || null)) return;
+    rec.micSource?.disconnect();
+    rec.micTrack = this.mic || null;
+    rec.micSource = this.mic ? rec.context.createMediaStreamSource(new MediaStream([this.mic])) : null;
+    rec.micSource?.connect(rec.limiter);
   }
 
   releaseMic() {

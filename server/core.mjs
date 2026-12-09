@@ -6,7 +6,7 @@ import { runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
-import { canBanMembers, canManageInvites, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
+import { canBanMembers, canManageInvites, canRecordVoice, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);
@@ -148,7 +148,7 @@ store.save(loaded, data, store.dropUnusedFiles);
 export const receptionRoom = g => g.rooms.find(room => room.id === g.settings.reception) || g.rooms[0];
 // 社区资料:未登录也可见(登录窗口用)
 export const guildView = g => ({ id: g.id, name: g.settings.name || defaultName, term: termFor('zh-CN', g.settings), termEn: termFor('en', g.settings), number: g.settings.number, intro: g.settings.intro || '', accent: g.settings.accent || '', logo: g.settings.logo || null, banner: g.settings.banner || null, reception: receptionRoom(g)?.id ?? null, guestsReceptionOnly: Boolean(g.settings.guestsReceptionOnly), publicJoin: Boolean(g.settings.publicJoin), dmPolicy: g.settings.dmPolicy || 'all', countMinRole: g.settings.countMinRole || '', peekMinRole: g.settings.peekMinRole || '', hideMemberRoom: Boolean(g.settings.hideMemberRoom), lang: guildLang(g), timeZone: guildZone(g), eveLogin: Boolean(eveConfig(g).enabled && eveConfig(g).clientId),
-  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g), messageRetentionHours: g.settings.messageRetentionHours ?? 0 });
+  slug: g.settings.slug || '', standalone: Boolean(g.settings.slug && g.settings.standalone), ...afkConfig(g), messageRetentionHours: g.settings.messageRetentionHours ?? 0, recordPolicy: g.settings.recordPolicy || 'member' });
 // 挂机自动移动:独立开关 afkEnabled(默认关),关掉时保留已选的挂机频道与超时(默认 30 分钟);挂机频道被删或改成隐藏(含上级隐藏)时按关闭处理
 export function afkConfig(g) {
   const room = g.rooms.find(item => item.id === g.settings.afkRoomId && !underHidden(item, g.rooms));
@@ -381,6 +381,24 @@ function logVoice(guildId, userId, action, spot, from) {
   store.addVoiceLog({ id: randomUUID(), guildId, userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
     fromRoomId: from?.room, fromRoomName: from && spotRoomName(from), at: Date.now() });
 }
+// ===== 频道录音的透明告知:音频只在客户端本机混音录制,服务端只记 recording 状态。开始 / 停止各记一条 voice_logs(record_start / record_stop),
+// 并在该频道公屏写一条不可单条删除的系统事件(随频道消息的推送、准入与历史分页走;频道已被删时只记日志) =====
+export function logRecording(id, spot, enabled) {
+  logVoice(spot.guildId, id, enabled ? 'record_start' : 'record_stop', spot);
+  const g = guildData(spot.guildId);
+  if (!g.rooms.some(room => room.id === spot.room)) return;
+  const message = { id: randomUUID(), guildId: g.id, room: spot.room, author: id, authorName: userById(id).name, system: enabled ? 'recordStart' : 'recordStop', text: '', at: Date.now() };
+  const messages = [...g.messages, message];
+  // 内存窗口每频道最近 50 条(同 /api/message)
+  if (messages.filter(item => item.room === spot.room).length > 50) messages.splice(messages.findIndex(item => item.room === spot.room), 1);
+  persistGuild(g, { ...g, messages }, () => store.addMessage(message));
+}
+// 录音中的在线位置收口(换频道、离开语音、掉线、失去录音权限、被新页面顶号):清标志并给原社区原频道补写停止记录
+export function endRecording(id, spot) {
+  if (!spot?.recording) return;
+  spot.recording = false;
+  logRecording(id, spot, false);
+}
 // 进入某频道的语音(在线位置记下频道所属社区):没在语音里记 join;同社区换频道记一条 move;
 // 从别的社区过来,原社区记 leave、新社区记 join(各记各的,原社区的日志里不出现新社区的频道名)
 export function placeIn(id, room) {
@@ -388,6 +406,8 @@ export function placeIn(id, room) {
   // lastActiveAt:进 / 换频道、开麦、停麦、开优先发言时刷新(挂机自动移动按它算)
   // selfMuted / deafened:本人闭麦 / 闭听(前端经 /api/voice-state 上报,只在内存);同一次语音会话换频道保留,新进语音先按闭麦,开麦后由前端报
   const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now(), selfMuted: prev ? prev.selfMuted : true, deafened: Boolean(prev?.deafened) };
+  // 新位置永远不继承录音:原频道补写停止记录
+  endRecording(id, prev);
   if (prev?.guildId === next.guildId) {
     if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
   } else {
@@ -403,6 +423,7 @@ export function leaveRoom(memberId, staying = false) {
   if (!staying) presence.delete(memberId);
   dequeue(memberId);
   if (staying) return;
+  endRecording(memberId, spot);
   if (spot) logVoice(spot.guildId, memberId, 'leave', spot);
   voiceHooks.drop(memberId);
 }
@@ -534,6 +555,8 @@ export function publicMember(member) {
     room: here?.room ?? null, talking: here?.talking ?? null, priority: Boolean(here?.priority),
     // 闭麦 / 闭听:不在本社区语音里时为 false
     selfMuted: Boolean(here?.selfMuted), deafened: Boolean(here?.deafened),
+    // 正在频道录音(透明告知):只在录时输出,随语音位置一起按 privacyView 遮蔽
+    ...(here?.recording && { recording: true }),
     // 正在旁听的频道:公开给所有人(被旁听的频道里看得到是谁在听)
     listening: here?.listening || [],
     avatar: member.avatar ?? null, bio: member.bio || '', tags: member.tags || [], nameColor: member.nameColor || '',
@@ -559,7 +582,7 @@ export function sharedLookup(g) {
 // 遮蔽副本按原对象缓存,各桶共用同一个引用(推送按引用缓存序列化)
 const maskedMembers = new WeakMap();
 const masked = member => {
-  if (!maskedMembers.has(member)) maskedMembers.set(member, { ...member, room: null, talking: null, priority: false, listening: [], selfMuted: false, deafened: false });
+  if (!maskedMembers.has(member)) maskedMembers.set(member, { ...member, room: null, talking: null, priority: false, listening: [], selfMuted: false, deafened: false, recording: undefined });
   return maskedMembers.get(member);
 };
 // 本人听不到的说话者:只抹掉说话态,副本同样按原对象缓存
@@ -685,7 +708,8 @@ export function guildSummaries(userId) {
     let unread = 0;
     let mention = false;
     for (const item of g.messages) {
-      if (!visible.has(item.room) || item.author === userId || item.at <= (self.reads?.[item.room] || 0)) continue;
+      // 系统事件(录音开始 / 停止)不算普通聊天未读
+      if (item.system || !visible.has(item.room) || item.author === userId || item.at <= (self.reads?.[item.room] || 0)) continue;
       unread++;
       if (item.everyone || item.mentions?.includes(userId)) mention = true;
     }
@@ -701,7 +725,9 @@ export function voiceOf(userId, viewGuildId) {
   // 说话 / 优先发言 / 旁听态一并给出:跨社区浏览时成员列表里没有本人的语音位置,底部语音条靠这里显示。
   // canTalk:按语音所在社区的身份与频道,此刻能不能在本频道讲话(跨社区浏览时前端拿不到那边的成员与频道,不用猜)
   const self = g.members.find(item => item.id === userId);
-  const view = { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms) };
+  // canRecord / recording:同样按语音所在社区算好(跨社区浏览时底部录音按钮的显隐与计时靠它)
+  const view = { guildId: g.id, guildName: guildView(g).name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms),
+    canRecord: canRecordVoice(self, guildView(g), g.settings.groups), recording: Boolean(spot.recording) };
   // 跨社区浏览时另给 prioritySpeakers:语音所在社区里此刻我听得到的优先发言者(喊话 / 广播 / 开着优先发言的频道管理者),前端据此压低其余人的音量。
   // 只在跨社区时算(同社区时前端按成员表自己算),免得每次推送都给每个在线的人扫一遍在线表
   if (viewGuildId !== undefined && viewGuildId !== g.id) {
@@ -829,6 +855,11 @@ function enforceTalking() {
     if (spot.listening?.length) {
       const kept = spot.listening.filter(target => canPersonalListen(member && { ...member, room: spot.room }, g?.rooms.find(item => item.id === target), g && guildView(g), g?.rooms));
       if (kept.length !== spot.listening.length) spot.listening = kept;
+    }
+    // 录音随权限一起收回(社区改录音策略、降为游客、撤掉或删除带「频道录音」的身份组):补写停止记录,并通知本人立即停录保存
+    if (spot.recording && !canRecordVoice(member, g && guildView(g), g?.settings.groups)) {
+      endRecording(id, spot);
+      tell(id, 'recording-stop', { reason: 'permission' });
     }
     if (spot.talking !== 'current' && !spot.priority) continue;
     const room = g?.rooms.find(item => item.id === spot.room);

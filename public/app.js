@@ -1,4 +1,4 @@
-import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, hasPerm } from './model.js';
+import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, canRecordVoice, hasPerm } from './model.js';
 import { canPlaceRoom, holdsReception, maxRoomDepth, roomDepth, roomDescendants, sortRooms } from './model.js';
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
@@ -225,6 +225,8 @@ function voiceStateMark(member) {
   const key = (own ? voice.deafened : member.deafened) ? 'deafened' : (own ? !voice.micActive : member.selfMuted) ? 'selfMuted' : '';
   return key ? `<span class="voice-mark" title="${tr(`app.member.${key}`)}" aria-label="${tr(`app.member.${key}`)}">${icon(key === 'deafened' ? 'head-off' : 'mic-off')}</span>` : '';
 }
+// 正在频道录音:频道树与成员列表行尾一个 --danger 小圆点(服务端已按隐私视角裁剪,看得到才有 recording)
+const recordMark = member => (member.recording ? `<span class="record-mark" title="${tr('app.record.mark')}" aria-label="${tr('app.record.mark')}">${icon('record')}</span>` : '');
 // 说话状态类名:本频道说话为 speaking;优先发言(开着优先发言的频道管理者、喊话、分层喊话、全员广播)再加 shouting(橙色)
 const talkClass = member => (!member.talking ? '' : isPrioritySpeaker(member, roomOf(member), groupDefs(), rooms()) ? 'speaking shouting' : 'speaking');
 function avatar(member, extra = '') {
@@ -427,7 +429,7 @@ function renderTree() {
     // 收起时本频道的人与子频道一起隐藏
     if (open) {
       for (const member of occupants) {
-        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${recordMark(member)}${mutedMark(member, room)}${roleIcon(member)}</div>` });
       }
       children.push(...kids.map(kid => row(kid, depth + 1)));
     }
@@ -464,7 +466,7 @@ function renderRoster() {
     // 社区开了「成员列表不显示他人所在频道」时,他人只显示说话态或在线 / 离线;频道树与同频道语音仍按 member.room
     const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
     const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
-    const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
+    const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${recordMark(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
     const cls = `member-row ${member.online ? '' : 'offline'}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}`;
     const drag = canDragMember(member) ? ' draggable="true"' : '';
     const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
@@ -544,6 +546,8 @@ function renderVoice() {
     // 麦克风按钮里的实时音量条只在手机的语音条上显示(桌面端改成右侧的音量滑块)
     part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${voice.micOpening ? 'opening' : ''} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${voiceRoom && micAllowed ? '' : 'disabled'}${voice.micOpening ? ' aria-busy="true"' : ''} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
     volume('micGain'),
+    // 频道录音(对齐 YY):在语音里且本社区录音策略允许(跨社区浏览按语音所在社区算好的 canRecord)才显示;录制中高亮并显示计时(文字由 fillMicTime 每秒填,不重建按钮)
+    ...(voiceRoom && (voice.recording || (awayVoice ? awayVoice.canRecord : canRecordVoice(self, state.guild, groupDefs()))) ? [part('record', `<button class="panel-btn record${voice.recording ? ' on' : ''}" type="button" data-action="record" aria-pressed="${voice.recording}" title="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}" aria-label="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}">${icon('record')}<span class="label">${tr('app.record.label')}</span>${voice.recording ? `<span class="rec-time" data-rec-since="${voice.recordingStartedAt}"></span>` : ''}</button>`)] : []),
     part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${voiceRoom && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
       : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
     ...(canPriority(self, myRoom, groupDefs(), rooms()) ? [part('priority', `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>`)] : []),
@@ -645,6 +649,12 @@ function fillMicTime() {
     const left = Math.max(0, Math.round((Number(node.dataset.ends) - Date.now() - clockOffset) / 1000));
     node.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   }
+  // 录音计时(本机时钟):MM:SS,满 1 小时为 H:MM:SS
+  for (const node of document.querySelectorAll('[data-rec-since]')) {
+    const passed = Math.max(0, Math.floor((Date.now() - Number(node.dataset.recSince)) / 1000));
+    const pad = value => String(value).padStart(2, '0');
+    node.textContent = `${passed >= 3600 ? `${Math.floor(passed / 3600)}:` : ''}${pad(Math.floor(passed / 60) % 60)}:${pad(passed % 60)}`;
+  }
 }
 setInterval(fillMicTime, 1000);
 
@@ -718,6 +728,7 @@ function render() {
   const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? tr('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
   if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${esc(subtitle)}">${esc(subtitle)}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
   renderListenBar(current);
+  renderRecordBar(current);
   renderRoomNotice(current);
   renderGuild();
   renderRail();
@@ -765,6 +776,16 @@ $('#room-listen-bar').onclick = event => {
   selected = source;
   render();
 };
+
+// 录音的透明提示:当前浏览的频道里有人在录音时,频道头下一行轻提示(1–2 人列名字,3 人及以上「某某 等 N 人」),悬停看完整名单
+function renderRecordBar(room) {
+  const bar = $('#room-record-bar');
+  const names = members().filter(member => member.room === room.id && member.recording).map(member => member.name);
+  bar.toggleAttribute('hidden', !names.length);
+  const separator = tr('app.list.separator');
+  const shown = names.length <= 2 ? names.join(separator) : tr('app.record.barMany', { names: names[0], count: names.length });
+  setHtml(bar, names.length ? `<span class="lb-by" title="${esc(tr('app.record.barTip', { names: names.join(separator) }))}">${icon('record')}<span class="truncate">${esc(tr('app.record.bar', { names: shown }))}</span></span>` : '');
+}
 
 function renderRoomNotice(room) {
   const bar = $('#room-notice');
@@ -881,7 +902,8 @@ function visibleChannelMessages(room) {
 // ===== 未读与已读位置(服务器同步) =====
 const convKey = peer => `dm:${[state.member.id, peer].sort().join(':')}`;
 const readAt = room => state.reads?.[room] || 0;
-const unreadIn = (messages, room) => messages.filter(item => item.author !== state.member?.id && item.at > readAt(room));
+// 系统事件(录音开始 / 停止)不算普通聊天未读
+const unreadIn = (messages, room) => messages.filter(item => !item.system && item.author !== state.member?.id && item.at > readAt(room));
 const atBottom = list => list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
 function unreadLabel(room) {
   if (!state.member) return '';
@@ -1058,6 +1080,12 @@ function messageRows(messages, oldest, empty, dividerAt = Infinity) {
   let divided = false;
   const tool = (action, name, label) => `<button class="ghost-icon" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon(name)}</button>`;
   for (const [index, message] of messages.entries()) {
+    // 系统事件(录音开始 / 停止):紧凑居中的一行,没有回复、回应、复制、删除;昵称过长时截断昵称,动作文字始终完整
+    if (message.system) {
+      const name = members().find(member => member.id === message.author)?.name || message.authorName;
+      rows.push({ key: `msg:${message.id}`, html: `<div class="system-event ${message.system}" data-message="${esc(message.id)}">${icon('record')}<p><b class="truncate" title="${esc(name)}">${esc(name)}</b><span>${tr(message.system === 'recordStart' ? 'app.chat.recordStart' : 'app.chat.recordStop')}</span></p><time>${time.format(message.at)}</time></div>` });
+      continue;
+    }
     // 私聊对方已退团时只读:不能回复和回应,仍可撤回自己的消息
     const peer = message.to && (message.author === state.member?.id ? message.to : message.author);
     const writable = state.member && (!peer || members().some(member => member.id === peer));
@@ -1068,7 +1096,7 @@ function messageRows(messages, oldest, empty, dividerAt = Infinity) {
     const author = members().find(member => member.id === message.author)
       || { id: message.author, name: message.authorName || tr('app.member.left'), role: null, nameColor: '', left: true };
     const previous = messages[index - 1];
-    const continued = previous?.author === message.author && previous.room === message.room && message.at - previous.at <= 5 * 60_000;
+    const continued = !previous?.system && previous?.author === message.author && previous.room === message.room && message.at - previous.at <= 5 * 60_000;
     if (!divided && message.at > dividerAt && message.author !== state.member?.id) {
       divided = true;
       rows.push({ key: 'divider', html: `<div class="new-divider"><span>${tr('app.chat.newMessages')}</span></div>` });
@@ -1591,6 +1619,11 @@ function connectEvents() {
   events.addEventListener('signal', message => voice.receive(JSON.parse(message.data)));
   events.addEventListener('voice-slots', message => voice.setSlots(JSON.parse(message.data).slots));
   events.addEventListener('voice-reset', () => voice.resetSfu());
+  // 失去录音权限(社区改了录音策略、被降为游客、身份组撤掉「频道录音」):服务端已补写停止记录,本机立即停录并保存已录片段
+  events.addEventListener('recording-stop', () => {
+    voice.stopRecording().catch(error => console.warn('停止录音失败', error));
+    notify(tr('app.record.stoppedPermission'));
+  });
   events.addEventListener('notice', message => {
     const notice = JSON.parse(message.data);
     if (notice.code !== 'notice.kickedGuild') notify(payloadText(notice));
@@ -2015,6 +2048,8 @@ function fillAccount() {
 }
 // 退出登录:资料卡与「账号与安全」分区共用
 async function logout() {
+  // 先停录并保存到本机
+  await voice.stopRecording();
   await api('/api/logout', {}).catch(() => {});
   events?.close();
   stopRetry();
@@ -3085,6 +3120,25 @@ $('#context-menu').onclick = async event => {
   }
 };
 
+// 频道录音开关:开启先经服务端校验并公开(成员红点、频道提示条、公屏系统事件、语音日志),成功后才在本机开录;本机开录失败立即补报停止。
+// 停止先在本机停录保存,再告知服务端熄灭标识
+async function toggleRecord() {
+  if (voice.recording) {
+    await voice.stopRecording();
+    notify(tr('app.record.saved'));
+    await api('/api/recording', { enabled: false });
+    return;
+  }
+  await api('/api/recording', { enabled: true });
+  try {
+    await voice.startRecording(state.voice.roomName);
+  } catch (error) {
+    await api('/api/recording', { enabled: false }).catch(() => {});
+    throw new Error(tr('app.record.failed', { reason: error.message }));
+  }
+}
+voice.onRecordLimit = () => notify(tr('app.record.limit'));
+
 const onAction = async event => {
   const queueAction = event.target.closest('[data-queue]')?.dataset.queue;
   if (queueAction) {
@@ -3109,8 +3163,11 @@ const onAction = async event => {
     }));
   }
   if (!action || !needMember()) return;
+  if (action === 'record') return toggleRecord().catch(error => notify(error.message));
   try {
     if (action === 'connect' || action === 'leave') {
+      // 换频道 / 挂断前先停录并保存(服务端随换频道 / 离开自动补写停止记录)
+      await voice.stopRecording();
       stopTalk();
       if (action === 'leave') voice.releaseMic();
       voice.resumeAudio();
