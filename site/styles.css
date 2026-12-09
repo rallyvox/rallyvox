@@ -611,6 +611,18 @@ ol.g-list { padding-left: 1.5em; list-style: decimal; }
   .p-community .button { width: 100%; }
 }
 
+/* Microsoft Store 官方签名下载横幅(config.js 的 msStoreUrl 非空时出现)与隐私政策页阅读宽 */
+.dl-store:not([hidden]) { flex-direction: row; align-items: center; justify-content: space-between; gap: 16px 24px; }
+.dl-store .button { flex: none; margin-top: 0; align-self: center; }
+.dl-store-sub { margin-top: 6px; color: var(--muted); font-size: var(--fs-sm); }
+.pr-wrap { max-width: 780px; }
+.pr-article #privacy-body { counter-reset: part; }
+.pr-article .g-section { padding-top: 40px; }
+@media (max-width: 700px) {
+  .dl-store:not([hidden]) { flex-direction: column; align-items: stretch; }
+  .dl-store .button { align-self: stretch; }
+}
+
 /* 减少动效:不做渐入、悬浮、声波跳动,只保留状态切换 */
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto; }

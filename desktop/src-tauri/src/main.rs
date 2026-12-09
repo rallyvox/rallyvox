@@ -568,16 +568,22 @@ fn apply_icon(app: &AppHandle, payload: &str) {
     }
 }
 
+fn tray_menu_entries(lang: &str, include_update: bool) -> Vec<(&'static str, &'static str)> {
+    tray_labels(lang).items.into_iter().filter(|(id, _)| include_update || *id != "update").collect()
+}
+
 fn tray_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
-    // 「更新」项按当前更新状态出文字与是否可点,重建菜单(切换语言、进度刷新)时不丢状态
-    let items = tray_labels(lang).items.map(|(id, text)| match id {
-        "update" => {
-            let (text, enabled) = updater::tray_item(app, lang);
-            MenuItem::with_id(app, id, text, enabled, None::<&str>)
-        }
-        _ => MenuItem::with_id(app, id, text, true, None::<&str>),
-    });
-    let items = items.into_iter().collect::<tauri::Result<Vec<_>>>()?;
+    // 商店 MSIX 版由 Microsoft Store 托管更新,托盘省略「更新」项(6 项);其余版本按当前更新状态出文字与可点状态
+    let items = tray_menu_entries(lang, !updater::is_msix_packaged())
+        .into_iter()
+        .map(|(id, text)| match id {
+            "update" => {
+                let (text, enabled) = updater::tray_item(app, lang);
+                MenuItem::with_id(app, id, text, enabled, None::<&str>)
+            }
+            _ => MenuItem::with_id(app, id, text, true, None::<&str>),
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
     let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items.iter().map(|item| item as _).collect();
     Menu::with_items(app, &refs)
 }
@@ -714,12 +720,15 @@ fn main() {
             // 主窗口或悬浮窗网页(重新)加载后回报当前显隐与解锁状态
             let ready_handle = handle.clone();
             app.listen_any("desktop-overlay-ready", move |_| emit_overlay_state(&ready_handle));
-            // 两个无参事件:主窗口就绪时回放已发现的新版本;网页提示条「立即更新」与托盘「更新」同一流程(仍要原生确认与签名校验)
-            let update_ready = handle.clone();
-            app.listen_any("desktop-update-ready", move |_| updater::replay(&update_ready));
-            let update_run = handle.clone();
-            app.listen_any("desktop-update-run", move |_| updater::run(&update_run));
-            updater::spawn_startup_check(&handle);
+            // 两个无参事件:主窗口就绪时回放已发现的新版本;网页提示条「立即更新」与托盘「更新」同一流程(仍要原生确认与签名校验);
+            // Microsoft Store MSIX 版由商店托管更新,不注册这两个事件也不做启动检查
+            if !updater::is_msix_packaged() {
+                let update_ready = handle.clone();
+                app.listen_any("desktop-update-ready", move |_| updater::replay(&update_ready));
+                let update_run = handle.clone();
+                app.listen_any("desktop-update-run", move |_| updater::run(&update_run));
+                updater::spawn_startup_check(&handle);
+            }
             hotkey::spawn(handle, keys.clone());
             Ok(())
         })
@@ -762,7 +771,7 @@ fn main() {
 mod tests {
     use super::{
         clamp_layout, deep_link, deep_link_arg, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
-        server_origin, tray_labels, OverlayLayout,
+        server_origin, tray_labels, tray_menu_entries, OverlayLayout,
     };
     use std::{fs, io::{Read, Write}, net::TcpListener};
     use tauri::Url;
@@ -851,6 +860,13 @@ mod tests {
         assert_eq!(zh.items.map(|(id, _)| id)[4..], ["server", "update", "quit"]);
         assert!(en.items.iter().all(|(_, text)| text.is_ascii()));
         assert_eq!(tray_labels("fr").overlay, "RallyVox · 悬浮窗");
+        // MSIX 商店版省略「更新」项(6 项),普通版保留 7 项
+        for lang in ["zh-CN", "en"] {
+            let full: Vec<_> = tray_menu_entries(lang, true).into_iter().map(|(id, _)| id).collect();
+            let store: Vec<_> = tray_menu_entries(lang, false).into_iter().map(|(id, _)| id).collect();
+            assert_eq!(full, ["show", "overlay", "overlay-mode", "overlay-move", "server", "update", "quit"]);
+            assert_eq!(store, ["show", "overlay", "overlay-mode", "overlay-move", "server", "quit"]);
+        }
     }
 
     #[test]

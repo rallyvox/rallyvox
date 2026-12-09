@@ -62,6 +62,7 @@ function render() {
   // 教程链接带上当前语言;部署文档按语言指向中文或英文版
   for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}${el.dataset.guide ? '#' + el.dataset.guide : ''}`;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
+  for (const el of $$('[data-privacy]')) el.href = `privacy.html?lang=${lang}`;
   for (const el of $$('[data-href="docs"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'docsEn' : 'docsZh'];
   for (const el of $$('[data-href="botApi"]')) if (!el.hidden) el.href = config[lang === 'en' ? 'botApiEn' : 'botApiZh'];
   const toggle = $('#theme-toggle');
@@ -87,7 +88,8 @@ function links() {
     el.href = 'mail' in el.dataset ? `mailto:${value}` : value;
   }
   if (config.licenseUrl) $('#footer-license').href = config.licenseUrl;
-  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl), download = Boolean(config.winInstallerUrl || config.winPortableUrl || config.macArmUrl || config.macX64Url || config.androidApkUrl);
+  $('#dl-store').hidden = !String(config.msStoreUrl || '').trim();
+  const install = Boolean(config.installUrl), turn = Boolean(config.turnInstallUrl), download = Boolean(config.msStoreUrl || config.winInstallerUrl || config.winPortableUrl || config.macArmUrl || config.macX64Url || config.androidApkUrl);
   for (const el of [$('#code-install').closest('.term'), $('.hero-cmd'), $('.path-actions [data-copy]')]) el.hidden = !install;
   $('.turn-fold').hidden = !turn;
   for (const el of [$('#deploy'), ...$$('a[href="#start"]')]) el.hidden = !install && !turn;
@@ -99,7 +101,7 @@ function links() {
 }
 
 // 下载区平台切换:没配直链的平台连同切换按钮一起隐藏(iOS 只有说明,始终保留);默认选中访客所在的平台,该平台没有时选第一个
-const platformLinks = { windows: ['winInstallerUrl', 'winPortableUrl'], mac: ['macArmUrl', 'macX64Url'], android: ['androidApkUrl'], ios: [] };
+const platformLinks = { windows: ['msStoreUrl', 'winInstallerUrl', 'winPortableUrl'], mac: ['macArmUrl', 'macX64Url'], android: ['androidApkUrl'], ios: [] };
 function showPlatform(id) {
   for (const tab of $$('#dl-tabs [data-platform]')) tab.ariaSelected = String(tab.dataset.platform === id);
   for (const panel of $$('.dl-panel')) panel.hidden = panel.dataset.platform !== id;

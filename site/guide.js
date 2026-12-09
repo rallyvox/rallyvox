@@ -86,6 +86,7 @@ function render() {
     + (config.repo ? `<a href="${escape(config.repo)}" target="_blank" rel="noopener">${escape(t('nav.github'))}</a>` : '');
   $('#role-jump').innerHTML = roles;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
+  for (const el of $$('[data-privacy]')) el.href = `privacy.html?lang=${lang}`;
   $('#toc').innerHTML = sections.map(section => `<li><a href="#${section.id}" data-toc="${section.id}">${escape(section.short)}</a><ol>`
     + section.blocks.filter(item => item.h3).map(item => `<li><a href="#${item.id}" data-toc="${item.id}">${inline(item.h3)}</a></li>`).join('') + '</ol></li>').join('');
   codes = 0;

@@ -62,6 +62,7 @@ function render() {
   $('#home-link').title = t('nav.home');
   for (const el of $$('[data-guide]')) el.href = `guide.html?lang=${lang}`;
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
+  for (const el of $$('[data-privacy]')) el.href = `privacy.html?lang=${lang}`;
   for (const el of $$('[data-href]')) {
     el.href = el.dataset.href === 'docs' ? config[lang === 'en' ? 'docsEn' : 'docsZh'] : config[el.dataset.href];
     el.hidden = !el.getAttribute('href');

@@ -62,7 +62,28 @@ pub fn is_portable_dir(exe_dir: &Path) -> bool {
     !installed
 }
 
+/// 是否以 Microsoft Store MSIX 打包方式运行(Windows 经 GetCurrentPackageFullName 判断;非 Windows 恒为 false)。
+/// 商店版由 Microsoft Store 负责分发与更新,遵循商店政策关闭应用内自更新与托盘更新入口
+#[cfg(target_os = "windows")]
+pub fn is_msix_packaged() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentPackageFullName(length: *mut u32, full_name: *mut u16) -> i32;
+    }
+    let mut len: u32 = 0;
+    // 0 = ERROR_SUCCESS, 122 = ERROR_INSUFFICIENT_BUFFER; 15700 = APPMODEL_ERROR_NO_PACKAGE
+    matches!(unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) }, 0 | 122)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_msix_packaged() -> bool {
+    false
+}
+
 fn portable() -> bool {
+    if is_msix_packaged() {
+        return false;
+    }
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(is_portable_dir)).unwrap_or(false)
 }
 
@@ -98,6 +119,9 @@ fn found(app: &AppHandle, update: Update) {
 
 /// 主窗口加载完(desktop-update-ready):回放已发现的新版本,防慢加载错过事件
 pub fn replay(app: &AppHandle) {
+    if is_msix_packaged() {
+        return;
+    }
     if let Some(update) = app.state::<UpdateState>().update.lock().unwrap().as_ref() {
         announce(app, update);
     }
@@ -105,6 +129,9 @@ pub fn replay(app: &AppHandle) {
 
 /// 启动约 8 秒后静默检查一次:失败、已是最新都只记日志,不弹任何框
 pub fn spawn_startup_check(app: &AppHandle) {
+    if is_msix_packaged() {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(8));
@@ -130,6 +157,9 @@ pub fn spawn_startup_check(app: &AppHandle) {
 
 /// 托盘「更新」或网页 desktop-update-run:检查中、下载中直接忽略;对话框是阻塞的,放在独立线程
 pub fn run(app: &AppHandle) {
+    if is_msix_packaged() {
+        return;
+    }
     if app.state::<UpdateState>().busy.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -234,8 +264,13 @@ fn install(app: &AppHandle, mut update: Update) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_portable_dir, label, Phase};
+    use super::{is_msix_packaged, is_portable_dir, label, Phase};
     use std::fs;
+
+    #[test]
+    fn unpackaged_test_process_is_not_msix() {
+        assert!(!is_msix_packaged());
+    }
 
     #[test]
     fn tells_portable_from_installed_by_uninstaller() {
