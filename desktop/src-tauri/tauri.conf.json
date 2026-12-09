@@ -19,6 +19,15 @@
       "desktop": {
         "schemes": ["rallyvox"]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5NzAzNzlEQ0YzMENCM0IKUldRN3l6RFBuVGR3dVlWdnpTaU4ybGlsV2pjZUpNWXdxQ1RMZHpDZmliamMrUFBFSC96Q0dOWmQK",
+      "endpoints": [
+        "https://github.com/rallyvox/rallyvox/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {

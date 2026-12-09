@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hotkey;
+mod updater;
 
 use std::{
     fs,
@@ -130,11 +131,11 @@ fn saved_lang(app: &AppHandle) -> &'static str {
     lang_file(app).ok().and_then(|file| fs::read_to_string(file).ok()).and_then(|text| valid_lang(&text)).unwrap_or("zh-CN")
 }
 
-/// 产品名(主窗口标题、托盘提示)、悬浮窗标题、托盘菜单 6 项
+/// 产品名(主窗口标题、托盘提示)、悬浮窗标题、托盘菜单 7 项(「更新」项的实际文字随更新状态变,见 updater::label)
 struct TrayLabels {
     product: &'static str,
     overlay: &'static str,
-    items: [(&'static str, &'static str); 6],
+    items: [(&'static str, &'static str); 7],
 }
 
 fn tray_labels(lang: &str) -> TrayLabels {
@@ -142,13 +143,13 @@ fn tray_labels(lang: &str) -> TrayLabels {
         TrayLabels {
             product: "RallyVox",
             overlay: "RallyVox · Overlay",
-            items: [("show", "Show Window"), ("overlay", "Show/Hide Overlay"), ("overlay-mode", "Overlay: All / Speakers"), ("overlay-move", "Overlay: Move / Lock"), ("server", "Change Server"), ("quit", "Quit")],
+            items: [("show", "Show Window"), ("overlay", "Show/Hide Overlay"), ("overlay-mode", "Overlay: All / Speakers"), ("overlay-move", "Overlay: Move / Lock"), ("server", "Change Server"), ("update", "Check for Updates"), ("quit", "Quit")],
         }
     } else {
         TrayLabels {
             product: "RallyVox",
             overlay: "RallyVox · 悬浮窗",
-            items: [("show", "显示主窗口"), ("overlay", "显示/隐藏悬浮窗"), ("overlay-mode", "悬浮窗:切换全部/说话者"), ("overlay-move", "悬浮窗:调整位置/锁定"), ("server", "更换服务器"), ("quit", "退出")],
+            items: [("show", "显示主窗口"), ("overlay", "显示/隐藏悬浮窗"), ("overlay-mode", "悬浮窗:切换全部/说话者"), ("overlay-move", "悬浮窗:调整位置/锁定"), ("server", "更换服务器"), ("update", "检查更新"), ("quit", "退出")],
         }
     }
 }
@@ -512,6 +513,8 @@ fn on_menu(app: &AppHandle, id: &str) {
                 Err(error) => eprintln!("无法清除已保存的服务器地址：{error}"),
             }
         }
+        // 检查 / 安装更新:原生确认框与签名校验都在 updater.rs
+        "update" => updater::run(app),
         "quit" => {
             if let Some(window) = &overlay {
                 save_layout(app, window.is_visible().unwrap_or(true));
@@ -566,10 +569,27 @@ fn apply_icon(app: &AppHandle, payload: &str) {
 }
 
 fn tray_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
-    let items = tray_labels(lang).items.map(|(id, text)| MenuItem::with_id(app, id, text, true, None::<&str>));
+    // 「更新」项按当前更新状态出文字与是否可点,重建菜单(切换语言、进度刷新)时不丢状态
+    let items = tray_labels(lang).items.map(|(id, text)| match id {
+        "update" => {
+            let (text, enabled) = updater::tray_item(app, lang);
+            MenuItem::with_id(app, id, text, enabled, None::<&str>)
+        }
+        _ => MenuItem::with_id(app, id, text, true, None::<&str>),
+    });
     let items = items.into_iter().collect::<tauri::Result<Vec<_>>>()?;
     let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items.iter().map(|item| item as _).collect();
     Menu::with_items(app, &refs)
+}
+
+/// 更新状态变了:按当前语言重建托盘菜单(须在主线程调用)
+fn refresh_tray(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id("main") {
+        match tray_menu(app, saved_lang(app)) {
+            Ok(menu) => { let _ = tray.set_menu(Some(menu)); }
+            Err(error) => eprintln!("无法更新托盘菜单:{error}"),
+        }
+    }
 }
 
 /// 切换语言:保存并立即更新两个窗口标题、托盘提示与菜单
@@ -625,6 +645,9 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_notification::init())
+        // 只供 Rust 侧调用:capabilities 与 allow_server() 都不给任何网页 updater / dialog 权限
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![connect, open_mic_settings])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -643,6 +666,8 @@ fn main() {
                 build_overlay(&handle, server, lang, false)?;
             }
             build_main(&handle, server.as_ref(), open.as_ref(), replacing.as_ref(), lang)?;
+            // 托盘菜单的「更新」项要读更新状态,须在建托盘之前托管
+            handle.manage(updater::UpdateState::default());
             build_tray(&handle, lang)?;
             // 网页启动和切换语言时同步(菜单只能在主线程改)
             let lang_handle = handle.clone();
@@ -689,6 +714,12 @@ fn main() {
             // 主窗口或悬浮窗网页(重新)加载后回报当前显隐与解锁状态
             let ready_handle = handle.clone();
             app.listen_any("desktop-overlay-ready", move |_| emit_overlay_state(&ready_handle));
+            // 两个无参事件:主窗口就绪时回放已发现的新版本;网页提示条「立即更新」与托盘「更新」同一流程(仍要原生确认与签名校验)
+            let update_ready = handle.clone();
+            app.listen_any("desktop-update-ready", move |_| updater::replay(&update_ready));
+            let update_run = handle.clone();
+            app.listen_any("desktop-update-run", move |_| updater::run(&update_run));
+            updater::spawn_startup_check(&handle);
             hotkey::spawn(handle, keys.clone());
             Ok(())
         })
@@ -814,7 +845,10 @@ mod tests {
         assert_eq!((en.product, en.overlay), ("RallyVox", "RallyVox · Overlay"));
         // 两种语言的菜单 id 一致,文字各不相同,英文不含中文
         assert_eq!(zh.items.map(|(id, _)| id), en.items.map(|(id, _)| id));
-        assert_eq!(en.items.map(|(_, text)| text), ["Show Window", "Show/Hide Overlay", "Overlay: All / Speakers", "Overlay: Move / Lock", "Change Server", "Quit"]);
+        assert_eq!(en.items.map(|(_, text)| text), ["Show Window", "Show/Hide Overlay", "Overlay: All / Speakers", "Overlay: Move / Lock", "Change Server", "Check for Updates", "Quit"]);
+        assert_eq!(zh.items.map(|(_, text)| text), ["显示主窗口", "显示/隐藏悬浮窗", "悬浮窗:切换全部/说话者", "悬浮窗:调整位置/锁定", "更换服务器", "检查更新", "退出"]);
+        // 「更新」夹在「更换服务器」与「退出」之间
+        assert_eq!(zh.items.map(|(id, _)| id)[4..], ["server", "update", "quit"]);
         assert!(en.items.iter().all(|(_, text)| text.is_ascii()));
         assert_eq!(tray_labels("fr").overlay, "RallyVox · 悬浮窗");
     }

@@ -3511,6 +3511,14 @@ if (desktop) {
     saveSettings();
     renderPip();
   });
+  // 桌面端有新版本(检查、签名校验、确认与安装都在 Rust 侧):同一版本每次会话只提示一次,按钮交回托盘同一流程;
+  // 监听注册好再报就绪,让 Rust 回放主窗口加载前已发现的新版本
+  let notifiedUpdate = '';
+  desktop.listen('desktop-update-available', ({ payload: { version, portable } }) => {
+    if (version === notifiedUpdate) return;
+    notifiedUpdate = version;
+    notify(tr(portable ? 'app.update.portable' : 'app.update.available', { version }), { label: tr(portable ? 'app.update.download' : 'app.update.now'), run: () => desktop.emit('desktop-update-run') });
+  }).then(() => desktop.emit('desktop-update-ready'));
   // 主窗口加载完也报一次就绪:Rust 回报悬浮窗当前显隐(启动时可能按上次保存的隐藏态创建)
   desktop.emit('desktop-overlay-ready');
 }

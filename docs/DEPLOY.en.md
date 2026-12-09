@@ -103,7 +103,7 @@ The script (`deploy/install-turn.sh`, byte-identical to `site/install-turn.sh`) 
 
 ### Image Tags
 
-Always use `ghcr.io/rallyvox/rallyvox:stable` for production deployments. It tracks official `v*` releases only and provides multi-arch images for `linux/amd64` and `linux/arm64`. Both `compose.yaml` and the one-line installer default to `:stable`. (`:latest` tracks every commit on `main` and is intended for internal developer testing only.)
+Always use `ghcr.io/rallyvox/rallyvox:stable` for production deployments. It tracks official `v*` releases and server-only fix releases published by maintainers (the `docker` workflow run manually with `publish_stable`, versioned from `package.json`) only, and provides multi-arch images for `linux/amd64` and `linux/arm64`. Both `compose.yaml` and the one-line installer default to `:stable`. (`:latest` tracks every commit on `main` and is intended for internal developer testing only.)
 
 ### Multi-Community Switcher on One Domain (`HUB_DOMAIN`)
 

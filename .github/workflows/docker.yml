@@ -6,6 +6,12 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_stable:
+        description: "纯服务端发版:按 package.json 版本同步发布 :stable 与 semver 标签(不触碰客户端与 GitHub Release)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,6 +35,14 @@ jobs:
       - run: npm run check
       - run: npm test
 
+      # 纯服务端发版(手动触发并勾选 publish_stable)用:package.json 的版本,如 0.8.6 与 0.8
+      - name: 读取 package.json 版本
+        id: pkg
+        run: |
+          ver=$(node -p "require('./package.json').version")
+          echo "pkg_ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "pkg_minor=${ver%.*}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
@@ -40,7 +54,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 标签:main → latest;v1.2.3 → 1.2.3、1.2、stable(只有打 v* 标签才更新 stable);另附提交短哈希
+      # 标签:main → latest;v1.2.3 → 1.2.3、1.2、stable(打 v* 标签才更新 stable);另附提交短哈希。
+      # 手动触发并勾选 publish_stable 时同样发 stable 与 package.json 的 1.2.3、1.2:纯服务端 / 网页修复不打标签、不重编客户端、不动 GitHub Release
       - name: 生成镜像标签
         id: meta
         uses: docker/metadata-action@v5
@@ -52,6 +67,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
+            type=raw,value=stable,enable=${{ github.event_name == 'workflow_dispatch' && inputs.publish_stable }}
+            type=raw,value=${{ steps.pkg.outputs.pkg_ver }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.publish_stable }}
+            type=raw,value=${{ steps.pkg.outputs.pkg_minor }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.publish_stable }}
 
       - name: 构建并推送
         uses: docker/build-push-action@v6
@@ -64,11 +82,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # 打 v* 标签且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/rallyvox-docker-deploy.sh,见 docs/DEPLOY.md)。
+  # 打 v* 标签(或手动触发并勾选 publish_stable)且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/rallyvox-docker-deploy.sh,见 docs/DEPLOY.md)。
   # 可选:没配 DEPLOY_HOST / DEPLOY_KEY 时直接跳过,配了就必须同时配 DEPLOY_HOST_KEY(始终严格校验主机公钥);服务器的 22 端口不对 GitHub 开放时改用服务器上的定时器自拉
   deploy:
     needs: image
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_stable)
     runs-on: ubuntu-latest
     permissions:
       packages: read

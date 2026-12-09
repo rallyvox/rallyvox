@@ -98,7 +98,7 @@ curl -fsSL https://rallyvox.app/install-turn.sh | sudo sh
 
 **镜像标签**
 
-对外部署一律使用 `ghcr.io/rallyvox/rallyvox:stable`:它只在打 `v*` 标签发布正式版本时更新,支持 amd64 与 arm64。`compose.yaml` 的默认值与一行开服脚本都是它。`:latest` 跟随主分支的每次提交,仅供开发者内部测试。
+对外部署一律使用 `ghcr.io/rallyvox/rallyvox:stable`:它只在打 `v*` 标签发布正式版本,或维护者手动发布纯服务端修复版(`docker` 工作流勾选 `publish_stable`,按 `package.json` 版本号)时更新,支持 amd64 与 arm64。`compose.yaml` 的默认值与一行开服脚本都是它。`:latest` 跟随主分支的每次提交,仅供开发者内部测试。
 
 **同主域多社区切换(`HUB_DOMAIN`)**
 

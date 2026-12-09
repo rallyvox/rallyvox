@@ -1,5 +1,6 @@
 # 构建桌面端(Tauri 2):Windows NSIS 安装版 + 免安装便携版,macOS Apple Silicon + Intel 两个 dmg(未签名、未公证),
-# 始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件
+# 始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件。
+# 配了 Secrets TAURI_SIGNING_PRIVATE_KEY(/ _PASSWORD)时另产出应用内更新的 .sig、macOS .app.tar.gz 与汇总的 latest.json
 name: desktop
 
 on:
@@ -43,9 +44,18 @@ jobs:
       - name: 安装 tauri-cli v2
         run: cargo install tauri-cli --version "^2" --locked
 
-      # -- 之后的参数传给 cargo build:按已提交的 Cargo.lock 构建
+      # -- 之后的参数传给 cargo build:按已提交的 Cargo.lock 构建。
+      # 配了更新签名私钥才叠加 tauri.updater.conf.json 产出 .sig;fork / 无密钥构建照旧,不因缺私钥失败
       - name: 构建 NSIS 安装包
-        run: cargo tauri build --bundles nsis -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            cargo tauri build --bundles nsis --config tauri.updater.conf.json -- --locked
+          } else {
+            cargo tauri build --bundles nsis -- --locked
+          }
 
       - name: 规范化产物命名
         run: |
@@ -56,6 +66,8 @@ jobs:
           $setup = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
           if ($setup.Count -ne 1) { throw "应恰好有 1 个 NSIS 安装包,实际 $($setup.Count) 个" }
           Copy-Item $setup[0].FullName "$out/RallyVox-$ver-windows-x64-setup.exe"
+          # 有签名私钥时安装包旁多一份 .sig(应用内更新的 Ed25519 签名),同名附上
+          if (Test-Path "$($setup[0].FullName).sig") { Copy-Item "$($setup[0].FullName).sig" "$out/RallyVox-$ver-windows-x64-setup.exe.sig" }
           # 便携版:主程序改名为 RallyVox.exe 后单独打包
           Copy-Item target/release/rallyvox-desktop.exe "$portable/RallyVox.exe"
           Compress-Archive -Path "$portable/RallyVox.exe" -DestinationPath "$out/RallyVox-$ver-windows-x64-portable.zip" -Force
@@ -121,8 +133,17 @@ jobs:
       - name: 单元测试
         run: cargo test --locked
 
+      # 配了更新签名私钥时多打一个 .app(产出应用内更新用的 .app.tar.gz 与 .sig);无密钥照旧只打 dmg
       - name: 构建 dmg
-        run: cargo tauri build --target ${{ matrix.target }} --bundles dmg -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            cargo tauri build --target ${{ matrix.target }} --bundles dmg,app --config tauri.updater.conf.json -- --locked
+          else
+            cargo tauri build --target ${{ matrix.target }} --bundles dmg -- --locked
+          fi
 
       - name: 规范化产物命名
         run: |
@@ -137,6 +158,12 @@ jobs:
           cp "${dmgs[0]}" "$out/RallyVox-$ver-macos-${{ matrix.arch }}.dmg"
           # 校验文件:在产物目录里算,只写裸文件名;每个架构一个文件,并行上传不互相覆盖
           (cd "$out" && shasum -a 256 "RallyVox-$ver-macos-${{ matrix.arch }}.dmg" > "RallyVox-$ver-macos-${{ matrix.arch }}.sha256")
+          # 应用内更新包与签名(只在有签名私钥时产出)
+          tars=(target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz)
+          if [ -f "${tars[0]}" ] && [ -f "${tars[0]}.sig" ]; then
+            cp "${tars[0]}" "$out/RallyVox-$ver-macos-${{ matrix.arch }}.app.tar.gz"
+            cp "${tars[0]}.sig" "$out/RallyVox-$ver-macos-${{ matrix.arch }}.app.tar.gz.sig"
+          fi
           ls -l "$out"
 
       - uses: actions/upload-artifact@v4
@@ -162,3 +189,79 @@ jobs:
             exit 0
           fi
           gh release upload "$TAG" "$RUNNER_TEMP"/desktop-dist/* --clobber
+
+  # 汇总三个平台的签名生成应用内更新清单 latest.json(客户端从 releases/latest/download/latest.json 读取);
+  # 没配签名私钥或缺任一 .sig 时只提示、正常结束,不阻断无密钥构建
+  updater:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rallyvox-desktop-*
+          path: ${{ runner.temp }}/artifacts
+
+      # 推标签取该标签,手动触发取 release_tag;都为空时按 v<版本> 拼预览地址,只上传为 Workflow Artifact
+      - name: 生成 latest.json
+        id: manifest
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          ARTIFACTS: ${{ runner.temp }}/artifacts
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::未配置 TAURI_SIGNING_PRIVATE_KEY,跳过 latest.json"
+            exit 0
+          fi
+          node --input-type=module - <<'EOF'
+          import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+          const { ARTIFACTS, TAG, RUNNER_TEMP, GITHUB_OUTPUT } = process.env;
+          const version = JSON.parse(readFileSync('desktop/src-tauri/tauri.conf.json', 'utf8')).version;
+          const tag = TAG || `v${version}`;
+          const files = {
+            'windows-x86_64': ['rallyvox-desktop-windows-x64', `RallyVox-${version}-windows-x64-setup.exe`],
+            'darwin-aarch64': ['rallyvox-desktop-macos-aarch64', `RallyVox-${version}-macos-aarch64.app.tar.gz`],
+            'darwin-x86_64': ['rallyvox-desktop-macos-x64', `RallyVox-${version}-macos-x64.app.tar.gz`],
+          };
+          const platforms = {};
+          for (const [platform, [artifact, file]] of Object.entries(files)) {
+            const sig = `${ARTIFACTS}/${artifact}/${file}.sig`;
+            const signature = existsSync(sig) ? readFileSync(sig, 'utf8').trim() : '';
+            if (!signature) {
+              console.log(`::notice::缺少 ${file}.sig 或为空,不生成 latest.json`);
+              process.exit(0);
+            }
+            platforms[platform] = { signature, url: `https://github.com/rallyvox/rallyvox/releases/download/${tag}/${file}` };
+          }
+          const notes = `RallyVox v${version} — https://github.com/rallyvox/rallyvox/releases/tag/${tag}`;
+          writeFileSync(`${RUNNER_TEMP}/latest.json`, JSON.stringify({ version, notes, pub_date: new Date().toISOString(), platforms }, null, 2) + '\n');
+          appendFileSync(GITHUB_OUTPUT, 'ready=true\n');
+          console.log(readFileSync(`${RUNNER_TEMP}/latest.json`, 'utf8'));
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: steps.manifest.outputs.ready == 'true'
+        with:
+          name: rallyvox-desktop-updater
+          path: ${{ runner.temp }}/latest.json
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 上传 latest.json 到 GitHub Release
+        if: steps.manifest.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "未指定 Release 标签,latest.json 已保留在 Workflow Artifacts 中"
+            exit 0
+          fi
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG 尚未创建,latest.json 已保留在 Workflow Artifacts 中;建好 Release 后可手动触发本流程并填写 release_tag 补传"
+            exit 0
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --clobber

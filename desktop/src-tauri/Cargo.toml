@@ -15,6 +15,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
+# 应用内自动更新(Ed25519 签名校验)与原生确认框;只在 Rust 侧调用,不给任何网页开这两个插件的权限
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
 # 连前预检:系统证书库(schannel)与系统代理,与 WebView2 看到的网络一致
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
 native-tls = "0.2"
