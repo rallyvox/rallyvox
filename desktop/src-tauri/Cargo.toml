@@ -1,6 +1,6 @@
 [package]
 name = "rallyvox-desktop"
-version = "0.8.3"
+version = "0.8.4"
 description = "RallyVox 桌面客户端"
 license = "AGPL-3.0-only"
 edition = "2021"
