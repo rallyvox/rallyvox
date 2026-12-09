@@ -31,20 +31,20 @@ export default {
       {
         id: 'official', filter: '官方插件', kicker: 'Official plugins', title: '官方认证与同步插件',
         lead: '军团已经在用 SeAT 或 Alliance Auth 管人?装一个插件,权限、主小号与黑名单就自动同步到 RallyVox。',
-        note: '两个插件目前是 Beta:核心流程已通过单元测试和真实服务端联调,部分功能还没在正式运行的 SeAT / Alliance Auth 站点上完整测试。安装包尚未上架 Packagist / PyPI,测试期间请先点「GitHub 仓库」按 README 说明安装。遇到问题请点卡片上的「反馈问题」提交 Issue,我们会优先修复。',
+        note: '两个插件目前是 Beta,开放早期试用:核心流程已通过单元测试和真实 RallyVox 服务端联调,但还没在正式运行的站点上完整实装验证。现招募首批 2–3 个愿意试用的社区或军团,作者一对一协助配置,发现的问题优先修复。安装包尚未上架 Packagist / PyPI,Beta 期间请按下方命令直接从 GitHub 安装,完整步骤见各自的 README。SeAT 5 是当前主力推进项;Alliance Auth 插件欢迎首位试用的 IT 一起完成实站验证。报名试用或反馈问题,请点卡片上的「反馈问题」提交 Issue。',
         cards: [
           {
-            name: 'SeAT 5 Connector', pkg: 'seat-connector-rallyvox', badge: 'Beta', compat: 'SeAT 5.x · warlof/seat-connector ^3.0',
+            name: 'SeAT 5 Connector', pkg: 'seat-connector-rallyvox', badge: 'Beta', compat: 'SeAT 5.x · warlof/seat-connector ^3.0 · Docker 部署需等上架 Packagist(见 README)',
             body: '作为 SeAT Connector 的驱动接入,不影响其他连接器驱动;用原生 Access Management 把军团、联盟、头衔映射到马甲与权限组。',
             tags: ['主小号绑定', '百人批量同步', '黑名单秒踢', '语音时长报表', '作战频道点名(PAP)', '同机多号提示'],
-            install: [{ label: 'Docker', code: 'SEAT_PLUGINS=rallyvox/seat-connector-rallyvox' }, { label: 'Composer', code: 'composer require rallyvox/seat-connector-rallyvox' }],
+            install: [{ label: 'Composer', code: 'composer config repositories.rallyvox vcs https://github.com/rallyvox/seat-connector-rallyvox' }, { label: 'Composer', code: 'composer require rallyvox/seat-connector-rallyvox:^0.1@beta' }],
             repo: 'seatPluginRepo',
           },
           {
             name: 'Alliance Auth', pkg: 'aa-rallyvox', badge: 'Beta', compat: 'Alliance Auth 4.x / 5.x · ServicesHook',
             body: '标准的 AA 服务插件:成员在 Services 页一键进语音;AA 组与状态映射到马甲与权限组,可在后台图形化配置,改完不用重启。',
             tags: ['一键激活语音', '权限组映射', '百人批量同步', '黑名单联动', '活跃时长报表', '频道点名与 CSV', '同机多号提示'],
-            install: [{ label: 'Python', code: 'pip install aa-rallyvox' }],
+            install: [{ label: 'Python', code: 'pip install git+https://github.com/rallyvox/aa-rallyvox.git' }],
             repo: 'aaPluginRepo',
           },
         ],
@@ -102,20 +102,20 @@ export default {
       {
         id: 'official', filter: 'Official', kicker: 'Official plugins', title: 'Official auth & sync plugins',
         lead: 'Already running SeAT or Alliance Auth? Install one plugin and roles, mains and alts, and the blacklist sync to RallyVox on their own.',
-        note: 'Both plugins are in beta. The core flows pass unit tests and an end-to-end run against a real RallyVox server, but some features have not been fully tested on production SeAT or Alliance Auth sites yet. The packages are not on Packagist or PyPI yet: during the beta, open the GitHub repository and install as its README describes. If something breaks, use “Report an issue” on the card and we will fix it first.',
+        note: 'Both plugins are in beta and open to early adopters. The core flows pass unit tests and an end-to-end run against a real RallyVox server, but neither has been fully installed on a production site yet. We are looking for the first 2–3 communities or corporations willing to try them: you get 1-on-1 setup help from the author, and the issues you find are fixed first. The packages are not on Packagist or PyPI yet, so during the beta install straight from GitHub with the commands below; each README has the full steps. SeAT 5 is our primary focus, and we are looking for the first Alliance Auth admin to validate the plugin on a live site. To sign up or report a problem, use “Report an issue” on the card.',
         cards: [
           {
-            name: 'SeAT 5 Connector', pkg: 'seat-connector-rallyvox', badge: 'Beta', compat: 'SeAT 5.x · warlof/seat-connector ^3.0',
+            name: 'SeAT 5 Connector', pkg: 'seat-connector-rallyvox', badge: 'Beta', compat: 'SeAT 5.x · warlof/seat-connector ^3.0 · Docker installs wait for the Packagist release (see README)',
             body: 'A SeAT Connector driver that leaves your other connector drivers untouched. Map corporations, alliances and titles to roles and access groups with the built-in Access Management.',
             tags: ['Main & alt linking', 'Batched sync (100 per call)', 'Instant blacklist kicks', 'Voice time reports', 'Channel roll call (PAP)', 'Shared-device alerts'],
-            install: [{ label: 'Docker', code: 'SEAT_PLUGINS=rallyvox/seat-connector-rallyvox' }, { label: 'Composer', code: 'composer require rallyvox/seat-connector-rallyvox' }],
+            install: [{ label: 'Composer', code: 'composer config repositories.rallyvox vcs https://github.com/rallyvox/seat-connector-rallyvox' }, { label: 'Composer', code: 'composer require rallyvox/seat-connector-rallyvox:^0.1@beta' }],
             repo: 'seatPluginRepo',
           },
           {
             name: 'Alliance Auth', pkg: 'aa-rallyvox', badge: 'Beta', compat: 'Alliance Auth 4.x / 5.x · ServicesHook',
             body: 'A standard AA service: members join voice with one click on the Services page. Map AA groups and states to roles and access groups in the admin, no restart needed.',
             tags: ['One-click voice access', 'Access group mapping', 'Batched sync (100 per call)', 'Blacklist bans', 'Voice time reports', 'Roll call with CSV', 'Shared-device alerts'],
-            install: [{ label: 'Python', code: 'pip install aa-rallyvox' }],
+            install: [{ label: 'Python', code: 'pip install git+https://github.com/rallyvox/aa-rallyvox.git' }],
             repo: 'aaPluginRepo',
           },
         ],
