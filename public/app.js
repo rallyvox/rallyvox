@@ -78,10 +78,12 @@ const settings = { mode: 'ptt', threshold: 3, overlay: 'all', channelSounds: tru
 settings.pttDelay = Math.min(3000, Math.max(0, Number(settings.pttDelay) || 0));
 settings.keys = { ...defaultKeys, ...settings.keys };
 settings.noise = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, rnnoise: !coarse, ...settings.noise };
-// 悬浮窗外观(缩放、字号、深浅、背景不透明度):旧设置没有这一项时用默认值
+// 悬浮窗外观(缩放、字号、深浅、背景不透明度、文字与内容不透明度):旧设置没有这一项(或其中某个字段)时用默认值
 settings.overlayStyle = { ...overlayDefaults, ...settings.overlayStyle };
 // 桌面客户端(Tauri)才有的事件接口;普通浏览器里为 undefined
 const desktop = window.__TAURI__?.event;
+// 本地频道录音靠 <a download> 存盘:macOS 桌面端(WKWebView)与 Android App(WebView)还没接原生存盘桥接,先不给录音按钮
+const canSaveRecording = !window.RallyVoxMobile && !(desktop && /Mac/i.test(navigator.platform));
 const saveSettings = () => {
   localStorage.setItem('echo-settings', JSON.stringify(settings));
   desktop?.emit('desktop-keys', settings.keys);
@@ -546,8 +548,8 @@ function renderVoice() {
     // 麦克风按钮里的实时音量条只在手机的语音条上显示(桌面端改成右侧的音量滑块)
     part('mic', `<button class="mic-btn ${micReady ? '' : 'off'} ${voice.micOpening ? 'opening' : ''} ${speaking && held?.mode === 'current' ? 'talking' : ''}" type="button" data-action="mic" ${voiceRoom && micAllowed ? '' : 'disabled'}${voice.micOpening ? ' aria-busy="true"' : ''} title="${micTip}" aria-label="${micReady ? tr('app.voice.micOn') : tr('app.voice.enableMic')}">${icon(micReady ? 'mic' : 'mic-off')}<span class="mic-meter"><i id="mic-level"></i></span></button>`),
     volume('micGain'),
-    // 频道录音(对齐 YY):在语音里且本社区录音策略允许(跨社区浏览按语音所在社区算好的 canRecord)才显示;录制中高亮并显示计时(文字由 fillMicTime 每秒填,不重建按钮)
-    ...(voiceRoom && (voice.recording || (awayVoice ? awayVoice.canRecord : canRecordVoice(self, state.guild, groupDefs()))) ? [part('record', `<button class="panel-btn record${voice.recording ? ' on' : ''}" type="button" data-action="record" aria-pressed="${voice.recording}" title="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}" aria-label="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}">${icon('record')}<span class="label">${tr('app.record.label')}</span>${voice.recording ? `<span class="rec-time" data-rec-since="${voice.recordingStartedAt}"></span>` : ''}</button>`)] : []),
+    // 频道录音(对齐 YY):本端能存盘、在语音里且本社区录音策略允许(跨社区浏览按语音所在社区算好的 canRecord)才显示;录制中高亮并显示计时(文字由 fillMicTime 每秒填,不重建按钮)
+    ...(canSaveRecording && voiceRoom && (voice.recording || (awayVoice ? awayVoice.canRecord : canRecordVoice(self, state.guild, groupDefs()))) ? [part('record', `<button class="panel-btn record${voice.recording ? ' on' : ''}" type="button" data-action="record" aria-pressed="${voice.recording}" title="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}" aria-label="${tr(voice.recording ? 'app.record.stop' : 'app.record.start')}">${icon('record')}<span class="label">${tr('app.record.label')}</span>${voice.recording ? `<span class="rec-time" data-rec-since="${voice.recordingStartedAt}"></span>` : ''}</button>`)] : []),
     part('talk', tapTalk ? `<button class="talk-button tap-talk ${speaking && held?.mode === 'current' ? 'active' : ''}" type="button" data-talk="current" ${voiceRoom && micAllowed ? '' : 'disabled'} title="${tr('app.voice.tapTalkTip')}"><span class="label">${modeLabel}</span></button>`
       : `<button class="tool drop talk-mode" type="button" data-action="talk-mode" aria-haspopup="menu" title="${tr('app.voice.mode')} · ${modeLabel}"><span class="truncate">${modeLabel}</span></button>`),
     ...(canPriority(self, myRoom, groupDefs(), rooms()) ? [part('priority', `<button class="panel-btn priority" type="button" data-action="priority" aria-pressed="${Boolean(self.priority)}" title="${tr(self.priority ? 'app.voice.priorityOff' : 'app.voice.priorityOn')}" aria-label="${tr('app.voice.priority')}">${icon('star')}<span class="label">${tr('app.voice.priority')}</span></button>`)] : []),
@@ -870,12 +872,14 @@ if (desktop) {
   $('#overlay-move').hidden = false;
   $('#overlay-move').onclick = () => desktop.emit('desktop-overlay-move');
 }
+// 网页端:置顶浮窗受浏览器限制有实底,提示背景不透明度只对桌面客户端与 OBS 叠加页生效
+$('#overlay-web-hint').hidden = Boolean(desktop);
 $('#obs-copy').onclick = async () => {
   if (!needMember()) return;
   try {
     const { key } = await api('/api/overlay-key', {});
     // 外观只附带与默认值不同的项,默认外观的链接与旧版一致
-    const style = { scale: 'scale', fontSize: 'fs', theme: 'theme', opacity: 'opacity' };
+    const style = { scale: 'scale', fontSize: 'fs', theme: 'theme', opacity: 'opacity', textOpacity: 'to' };
     const extra = Object.entries(style).filter(([name]) => settings.overlayStyle[name] !== overlayDefaults[name]).map(([name, param]) => `&${param}=${settings.overlayStyle[name]}`).join('');
     const url = `${location.origin}/overlay?key=${key}&mode=${settings.overlay}${extra}`;
     await navigator.clipboard.writeText(url);

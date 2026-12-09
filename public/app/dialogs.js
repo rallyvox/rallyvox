@@ -894,8 +894,8 @@ export function initDialogs(ctx) {
     if (section) openUserSettings(section);
   };
   const keyLabels = { current: 'app.voice.talkHere', direct: 'app.voice.shout', all: 'app.voice.broadcast' };
-  // 悬浮窗外观的三个滑块:表单项名 → [overlayStyle 里的键, 显示单位]
-  const overlayInputs = { overlayScale: ['scale', '%'], overlayFontSize: ['fontSize', 'px'], overlayOpacity: ['opacity', '%'] };
+  // 悬浮窗外观的四个滑块:表单项名 → [overlayStyle 里的键, 显示单位]
+  const overlayInputs = { overlayScale: ['scale', '%'], overlayFontSize: ['fontSize', 'px'], overlayOpacity: ['opacity', '%'], overlayTextOpacity: ['textOpacity', '%'] };
   let capturing = null;
   function renderSettings() {
     showSection($('#settings-nav'), userSection);

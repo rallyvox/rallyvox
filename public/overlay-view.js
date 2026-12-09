@@ -39,12 +39,14 @@ export function gameName(member) {
   return { tag, nick: name };
 }
 
-// 悬浮窗外观(本机设置 overlayStyle 与 OBS 链接参数共用):整体缩放 70–150%、字号 11–20px、深浅、胶囊底色不透明度 0–90%
-export const overlayDefaults = { scale: 100, fontSize: 13, theme: 'dark', opacity: 65 };
+// 悬浮窗外观(本机设置 overlayStyle 与 OBS 链接参数共用):整体缩放 70–150%、字号 11–20px、深浅、胶囊底色不透明度 0–90%、
+// 文字与内容不透明度 20–100%(与底色互相独立)
+export const overlayDefaults = { scale: 100, fontSize: 13, theme: 'dark', opacity: 65, textOpacity: 100 };
 export function applyOverlayStyle(root, style) {
   root.style.setProperty('--ov-scale', style.scale / 100);
   root.style.setProperty('--ov-fs', `${style.fontSize}px`);
   root.style.setProperty('--ov-bg-alpha', style.opacity / 100);
+  root.style.setProperty('--ov-text-alpha', (style.textOpacity ?? overlayDefaults.textOpacity) / 100);
   root.dataset.ovTheme = style.theme;
 }
 

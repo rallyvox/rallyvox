@@ -631,7 +631,7 @@ audio { display: none; }
 .mic-test-row .button { flex: none; }
 .mic-test-row .meter { flex: 1; min-width: 0; }
 .keys { display: grid; gap: 6px; }
-.key-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px auto; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.key-row { display: grid; grid-template-columns: minmax(0, 1fr) 116px auto; align-items: center; gap: 8px; font-size: var(--fs-sm); }
 .key-capture { height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); font: var(--fs-sm) ui-monospace, Consolas, monospace; }
 .key-capture.waiting { border-color: var(--green); color: var(--green-strong); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .5; } }

@@ -994,7 +994,7 @@ export const en = {
   'app.key.ctrlLeft': 'Left Ctrl',
   'app.key.ctrlRight': 'Right Ctrl',
   'app.key.forward': 'Mouse forward',
-  'app.key.middle': 'Mouse Middle',
+  'app.key.middle': 'Mouse middle',
   'app.key.numpad': 'Numpad ',
   'app.key.reset': 'Reset',
   'app.key.shiftLeft': 'Left Shift',

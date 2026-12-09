@@ -547,6 +547,9 @@
               <label class="volume-row"><span data-i18n="ui.overlayScale"></span><span class="volume"><input type="range" name="overlayScale" min="70" max="150" step="10"><span></span></span></label>
               <label class="volume-row"><span data-i18n="ui.overlayFontSize"></span><span class="volume"><input type="range" name="overlayFontSize" min="11" max="20" step="1"><span></span></span></label>
               <label class="volume-row"><span data-i18n="ui.overlayOpacity"></span><span class="volume"><input type="range" name="overlayOpacity" min="0" max="90" step="5"><span></span></span></label>
+              <label class="volume-row"><span data-i18n="ui.overlayTextOpacity"></span><span class="volume"><input type="range" name="overlayTextOpacity" min="20" max="100" step="5"><span></span></span></label>
+              <!-- 网页置顶浮窗有实底,只在非桌面端提示背景不透明度对它不生效 -->
+              <small class="admin-hint" id="overlay-web-hint" data-i18n="ui.overlayWebHint" hidden></small>
               <fieldset class="seg"><legend data-i18n="ui.overlayTheme"></legend>
                 <label><input type="radio" name="overlayTheme" value="dark"><span data-i18n="ui.themeDark"></span></label>
                 <label><input type="radio" name="overlayTheme" value="light"><span data-i18n="ui.themeLight"></span></label>

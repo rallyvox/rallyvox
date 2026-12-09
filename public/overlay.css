@@ -1,6 +1,6 @@
 /* 游戏内人员展示样式:浮窗与 OBS 共用,背景透明;一律不出滚动条,窄窗口或长名单自然裁切。
-   外观由根节点上的 --ov-scale(整体缩放)、--ov-fs(字号)、--ov-bg-alpha(胶囊底色不透明度)与 data-ov-theme(深 / 浅)控制 */
-:root { --ov-scale: 1; --ov-fs: 13px; --ov-bg-alpha: .65; --ov-bg: 0 0 0; --ov-ink: #fff; --ov-halo: #000;
+   外观由根节点上的 --ov-scale(整体缩放)、--ov-fs(字号)、--ov-bg-alpha(胶囊底色不透明度)、--ov-text-alpha(文字与内容不透明度)与 data-ov-theme(深 / 浅)控制 */
+:root { --ov-scale: 1; --ov-fs: 13px; --ov-bg-alpha: .65; --ov-text-alpha: 1; --ov-bg: 0 0 0; --ov-ink: #fff; --ov-halo: #000;
   /* 文字描边:四向 1px 实心轮廓 + 3px 柔光,颜色与字色相反;透明度调到 0 只剩文字时在明亮或暗黑的游戏画面上都看得清 */
   --ov-outline: -1px -1px 0 var(--ov-halo), 1px -1px 0 var(--ov-halo), -1px 1px 0 var(--ov-halo), 1px 1px 0 var(--ov-halo), 0 0 3px var(--ov-halo); }
 :root[data-ov-theme='light'] { --ov-bg: 255 255 255; --ov-ink: #111827; --ov-halo: #fff; }
@@ -27,6 +27,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
 .ov-tag { flex: none; max-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; border-radius: 3px; background: var(--ov-talk); color: #111827; font-size: 10px; }
 .ov-muted { flex: none; padding: 0 4px; border-radius: 3px; background: #e5484d; color: #fff; font-size: 10px; }
 .ov-empty { display: inline-block; margin: 0; padding: 2px 8px; border-radius: 6px; background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); font-size: .9em; text-shadow: var(--ov-outline); }
+/* 文字与内容不透明度只作用在前景节点上(文字连同描边、头像、标签一起淡出),不设在整行:胶囊底色与说话高亮外框不受影响 */
+.ov-room, .ov-empty, .ov-row > * { opacity: var(--ov-text-alpha); }
 /* 桌面悬浮窗解锁「调整位置」时才出现:1px 虚线框 + 顶部拖动抓手(模式切换与锁定);锁定后只剩成员胶囊,点击穿透回游戏 */
 .ov-grip { display: none; }
 .ov-unlocked { outline: 1px dashed rgb(127 127 127 / .7); outline-offset: -1px; }
