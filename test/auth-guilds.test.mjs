@@ -1,0 +1,193 @@
+// 认证、多社区与临时访客契约:开服向导、邀请码注册与登录登出、建社区限制、公开社区发现与加入、
+// 跨社区浏览保语音、临时访客链接、社区所有权转让。整组共用一个临时数据目录 + 随机端口的真实服务端,按顺序推进
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import { after, before, describe, test } from 'node:test';
+import { client, openEvents, ownerCode, password, startServer, tempDir, until } from './helpers.mjs';
+
+describe('认证、多社区与临时访客', () => {
+  const dir = tempDir();
+  const streams = [];
+  let server;
+  let base;
+  // 各会话与 id:admin 站长、bob 普通成员,随用例推进补充
+  const s = {};
+  const inGuild = id => ({ 'X-Guild-Id': id });
+  async function join(invite, username) {
+    const session = client(base);
+    const res = await session.post('/api/register', { username, password, invite, name: username });
+    assert.equal(res.status, 201, JSON.stringify(res.data));
+    return { session, id: res.data.member.id };
+  }
+  before(async () => {
+    server = await startServer(dir);
+    base = server.base;
+  });
+  after(async () => {
+    for (const stream of streams) stream.close();
+    await server?.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('开服向导:空库时体检回 needsSetup;密钥不对 403;成功后站长兼首个社区所有者并拿到邀请码;完成后体检不再透露配置、再提交 409', async () => {
+    const anon = client(base);
+    assert.equal((await anon.get('/api/setup/status')).data.needsSetup, true);
+    const bad = await anon.post('/api/setup', { token: 'wrong-token', username: 'admin1', password, createGuild: true, guildName: 'Alpha' });
+    assert.deepEqual([bad.status, bad.data.code], [403, 'err.setupToken']);
+    const admin = client(base);
+    const done = await admin.post('/api/setup', { token: ownerCode, username: 'admin1', password, createGuild: true, guildName: 'Alpha' });
+    assert.equal(done.status, 201, JSON.stringify(done.data));
+    const { state } = done.data;
+    assert.deepEqual([state.member.role, state.superAdmin, state.guild.name], ['owner', true, 'Alpha']);
+    assert.match(done.data.inviteCode, /^[\w-]{11}$/);
+    assert.equal(typeof done.data.guildNumber, 'number');
+    assert.deepEqual((await anon.get('/api/setup/status')).data, { needsSetup: false });
+    const again = await anon.post('/api/setup', { token: ownerCode, username: 'admin2', password, createGuild: true, guildName: 'Again' });
+    assert.deepEqual([again.status, again.data.code], [409, 'err.setupDone']);
+    Object.assign(s, { admin, adminId: state.member.id, alpha: state.guild.id, alphaNumber: done.data.guildNumber, invite: done.data.inviteCode });
+  });
+
+  test('邀请码注册与登录登出:无效邀请 403;用户名占用 409;密码错 403;再次登录顶掉旧会话;登出后原会话作废', async () => {
+    const anon = client(base);
+    const bad = await anon.post('/api/register', { username: 'bob', password, invite: 'no-such-invite', name: 'Bob' });
+    assert.deepEqual([bad.status, bad.data.code], [403, 'err.invite']);
+    const bob = await join(s.invite, 'bob');
+    assert.equal((await bob.session.get('/api/state')).data.member.role, 'member');
+    const dup = await anon.post('/api/register', { username: 'bob', password, invite: s.invite, name: 'Bobby' });
+    assert.deepEqual([dup.status, dup.data.code], [409, 'err.usernameTaken']);
+    const wrong = await anon.post('/api/login', { username: 'bob', password: 'wrong-password' });
+    assert.deepEqual([wrong.status, wrong.data.code], [403, 'err.credentials']);
+    const other = client(base);
+    assert.equal((await other.post('/api/login', { username: 'bob', password })).status, 200);
+    assert.equal((await other.get('/api/state')).data.member.id, bob.id);
+    assert.equal((await bob.session.get('/api/state')).data.member, null, '登录是单端会话:新登录作废注册时的旧会话');
+    const cookie = other.cookie();
+    assert.equal((await other.post('/api/logout')).status, 200);
+    const stale = await fetch(`${base}/api/state`, { headers: { Cookie: cookie } });
+    assert.equal((await stale.json()).member, null, '登出后旧 Cookie 不再有效');
+    // 重新登录一次作为后续用例的会话
+    const session = client(base);
+    assert.equal((await session.post('/api/login', { username: 'bob', password })).status, 200);
+    Object.assign(s, { bob: session, bobId: bob.id });
+  });
+
+  test('建社区:默认只有站长能建;站长开启「普通用户可创建」后受每人上限约束;全服策略只有站长能改', async () => {
+    const denied = await s.bob.post('/api/guilds', { name: 'Bob Guild' });
+    assert.deepEqual([denied.status, denied.data.code], [403, 'err.createGuildDenied']);
+    const beta = await s.admin.post('/api/guilds', { name: 'Beta' });
+    assert.equal(beta.status, 200, JSON.stringify(beta.data));
+    assert.deepEqual([beta.data.guild.name, beta.data.member.role], ['Beta', 'owner']);
+    s.beta = beta.data.guild.id;
+    const policy = await s.bob.post('/api/admin/system', { allowUserCreateGuild: true });
+    assert.deepEqual([policy.status, policy.data.code], [403, 'err.superAdminOnly']);
+    assert.equal((await s.admin.post('/api/admin/system', { allowUserCreateGuild: true, maxGuildsPerUser: 1 })).status, 200);
+    const own = await s.bob.post('/api/guilds', { name: 'Bob Guild' });
+    assert.equal(own.status, 200, JSON.stringify(own.data));
+    assert.equal(own.data.member.role, 'owner');
+    s.bobGuild = own.data.guild.id;
+    const limit = await s.bob.post('/api/guilds', { name: 'Bob Guild 2' });
+    assert.deepEqual([limit.status, limit.data.code], [409, 'err.guildLimit']);
+    assert.equal((await s.admin.post('/api/admin/system', { allowUserCreateGuild: false })).status, 200);
+  });
+
+  test('公开社区发现与加入:只列开了凭频道号加入的社区(可按名称或频道号搜);凭频道号加入按游客;私密社区的频道号搜不到也进不去', async () => {
+    assert.equal((await s.admin.post('/api/guild', { name: 'Beta', publicJoin: true }, inGuild(s.beta))).status, 200);
+    const names = async query => (await s.bob.get(`/api/guilds/public${query}`)).data.guilds.map(item => item.name);
+    assert.deepEqual(await names(''), ['Beta']);
+    assert.deepEqual(await names('?q=bet'), ['Beta']);
+    const listed = (await s.bob.get('/api/guilds/public')).data.guilds[0];
+    assert.equal(listed.joined, false);
+    assert.deepEqual(await names(`?q=%23${String(listed.number).slice(0, 4)}`), ['Beta']);
+    assert.deepEqual(await names(`?q=${s.alphaNumber}`), [], '私密社区精确搜频道号也不出现');
+    const closed = await client(base).post('/api/guilds/join', { number: s.alphaNumber });
+    assert.equal(closed.status, 401, '未登录不能加入');
+    const denied = await s.bob.post('/api/guilds/join', { number: s.alphaNumber + 1 });
+    assert.deepEqual([denied.status, denied.data.code], [403, 'err.guildJoinDenied']);
+    const joined = await s.bob.post('/api/guilds/join', { number: listed.number });
+    assert.equal(joined.status, 200, JSON.stringify(joined.data));
+    assert.deepEqual([joined.data.guild.id, joined.data.member.role], [s.beta, 'guest']);
+    assert.equal((await s.bob.get('/api/guilds/public')).data.guilds[0].joined, true);
+  });
+
+  test('跨社区浏览保语音:人在 Alpha 语音里浏览 Beta,语音位置与 voice.canTalk / canRecord 仍按 Alpha;语音类接口作用于 Alpha', async () => {
+    streams.push(await openEvents(base, s.bob, `?guild=${s.alpha}`));
+    await until(async () => (await s.bob.get('/api/state', inGuild(s.alpha))).data.voice?.roomId === 'lobby', 'bob 进入 Alpha 接待频道');
+    // 在 Beta 是游客(录音默认策略下游客不能录),在 Alpha 是会员
+    const away = (await s.bob.get('/api/state', inGuild(s.beta))).data;
+    assert.deepEqual([away.guild.id, away.member.role], [s.beta, 'guest']);
+    assert.deepEqual([away.voice.guildId, away.voice.roomId, away.voice.canTalk, away.voice.canRecord], [s.alpha, 'lobby', true, true]);
+    assert.ok(Array.isArray(away.voice.prioritySpeakers), '跨社区时另给语音所在社区的优先发言者');
+    const talk = await s.bob.post('/api/talk', { target: 'current' }, inGuild(s.beta));
+    assert.equal(talk.status, 200, JSON.stringify(talk.data));
+    assert.deepEqual([talk.data.guild.id, talk.data.voice.talking], [s.beta, 'current'], '回快照仍按正在浏览的 Beta,说话态落在 Alpha');
+    assert.equal((await s.bob.post('/api/talk', { target: null }, inGuild(s.beta))).status, 200);
+    const record = await s.bob.post('/api/recording', { enabled: true }, inGuild(s.beta));
+    assert.deepEqual([record.status, record.data.voice.recording], [200, true]);
+    assert.equal((await s.bob.post('/api/recording', { enabled: false }, inGuild(s.beta))).status, 200);
+    // 切换浏览(不重连)同样不动语音;Alpha 收紧录音策略后,浏览 Beta 时 canRecord 跟着 Alpha 变
+    assert.equal((await s.bob.post('/api/guilds/view', { guild: s.beta })).status, 200);
+    assert.equal((await s.admin.post('/api/guild', { name: 'Alpha', recordPolicy: 'staffOnly' }, inGuild(s.alpha))).status, 200);
+    const viewing = (await s.bob.get('/api/state')).data;
+    assert.deepEqual([viewing.guild.id, viewing.voice.guildId, viewing.voice.roomId, viewing.voice.canRecord], [s.beta, s.alpha, 'lobby', false]);
+  });
+
+  test('临时访客链接:#temp= 落地页免注册加入;只看得到也只进得去绑定的 1 个频道;私聊、建社区与管理接口一律 403 err.tempDenied;一键清场后账号删除、链接作废', async () => {
+    const inAlpha = inGuild(s.alpha);
+    const denied = await s.bob.post('/api/temp-links', { roomId: 'team-a' }, inAlpha);
+    assert.deepEqual([denied.status, denied.data.code], [403, 'err.tempPermission']);
+    const created = await s.admin.post('/api/temp-links', { roomId: 'team-a', label: 'Allies', hours: 2 }, inAlpha);
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const { link } = created.data;
+    const guest = client(base);
+    const landing = (await guest.get(`/api/state?temp=${link.code}`)).data.tempLink;
+    const teamA = (await s.admin.get('/api/state', inAlpha)).data.rooms.find(item => item.id === 'team-a');
+    assert.deepEqual([landing.roomName, landing.label, landing.allowTalk], [teamA.name, 'Allies', true]);
+    const joined = await guest.post('/api/temp-join', { code: link.code, name: 'Ally' });
+    assert.equal(joined.status, 201, JSON.stringify(joined.data));
+    assert.equal(joined.data.account.temp, true);
+    const events = await openEvents(base, guest);
+    streams.push(events);
+    await until(async () => (await guest.get('/api/state')).data.voice?.roomId === 'team-a', '临时访客直接进入绑定频道');
+    assert.deepEqual((await guest.get('/api/state')).data.rooms.map(item => item.id), ['team-a']);
+    const elsewhere = await guest.post('/api/room', { room: 'lobby' });
+    assert.deepEqual([elsewhere.status, elsewhere.data.code], [404, 'err.roomMissing']);
+    for (const [path, body] of [['/api/dm', { to: s.bobId, text: 'hi' }], ['/api/guilds', { name: 'Temp Guild' }], ['/api/invites', {}], ['/api/temp-links', { roomId: 'team-a' }], ['/api/profile', { name: 'Ally 2' }]]) {
+      const res = await guest.post(path, body);
+      assert.deepEqual([res.status, res.data.code], [403, 'err.tempDenied'], path);
+    }
+    const purge = await s.admin.post('/api/temp-links/purge', { linkId: link.id, revoke: true }, inAlpha);
+    assert.deepEqual([purge.status, purge.data.purged, purge.data.revoked], [200, 1, 1]);
+    await events.done;
+    assert.equal((await guest.get('/api/state')).data.member, null, '清场后临时账号被删除');
+    const again = await client(base).post('/api/temp-join', { code: link.code, name: 'Ally' });
+    assert.deepEqual([again.status, again.data.code], [403, 'err.tempExpired']);
+  });
+
+  test('社区所有权转让:OW 可转,原 OW 降为 VP 且不受 3 人上限;非 OW 403;站长不是成员也能转;临时访客与现任 OW 不能接手', async () => {
+    const inAlpha = inGuild(s.alpha);
+    const users = {};
+    for (const name of ['vp1', 'vp2', 'vp3', 'dave']) users[name] = await join(s.invite, name);
+    for (const name of ['vp1', 'vp2', 'vp3']) assert.equal((await s.admin.post('/api/role', { member: users[name].id, role: 'vp' }, inAlpha)).status, 200);
+    const cap = await s.admin.post('/api/role', { member: users.dave.id, role: 'vp' }, inAlpha);
+    assert.deepEqual([cap.status, cap.data.code], [409, 'err.vpLimit']);
+    const notOwner = await s.bob.post('/api/guilds/transfer', { guild: s.alpha, member: users.dave.id });
+    assert.deepEqual([notOwner.status, notOwner.data.code], [403, 'err.transferOwner']);
+    const self = await s.admin.post('/api/guilds/transfer', { guild: s.alpha, member: s.adminId });
+    assert.deepEqual([self.status, self.data.code], [400, 'err.alreadyOwner']);
+    const moved = await s.admin.post('/api/guilds/transfer', { guild: s.alpha, member: users.dave.id });
+    assert.deepEqual([moved.status, moved.data.ownerId], [200, users.dave.id]);
+    const roles = Object.fromEntries((await s.admin.get('/api/state', inAlpha)).data.members.map(item => [item.id, item.role]));
+    assert.deepEqual([roles[users.dave.id], roles[s.adminId], Object.values(roles).filter(role => role === 'vp').length], ['owner', 'vp', 4]);
+    // 站长不是 Bob Guild 的成员:照样能把它转给其中的成员
+    const invite = (await s.bob.post('/api/invites', {}, inGuild(s.bobGuild))).data.code;
+    const carol = await join(invite, 'carol');
+    const byAdmin = await s.admin.post('/api/guilds/transfer', { guild: s.bobGuild, member: carol.id });
+    assert.deepEqual([byAdmin.status, byAdmin.data.ownerId], [200, carol.id]);
+    assert.equal((await s.bob.get('/api/state', inGuild(s.bobGuild))).data.member.role, 'vp');
+    const link = (await s.admin.post('/api/temp-links', { roomId: 'lobby' }, inAlpha)).data.link;
+    const temp = client(base);
+    const tempId = (await temp.post('/api/temp-join', { code: link.code, name: 'Visitor' })).data.member.id;
+    const toTemp = await users.dave.session.post('/api/guilds/transfer', { guild: s.alpha, member: tempId });
+    assert.deepEqual([toTemp.status, toTemp.data.code], [400, 'err.transferTarget']);
+  });
+});
