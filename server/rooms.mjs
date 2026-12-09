@@ -1009,12 +1009,23 @@ export const routes = {
     notify();
     return reply(res, 200, adminOverview(user));
   },
-  // 站长给任意社区设置 / 清空专属域名前缀与独立门户(不要求是该社区成员;目标社区以请求体 guild 为准)
+  // 站长给任意社区设置 / 清空专属域名前缀与独立门户、修改 8 位频道号(不要求是该社区成员;目标社区以请求体 guild 为准)
   '/api/admin/guild-domain': ({ res, input, user }) => {
     if (!user.superAdmin) reject(403, 'err.superAdminOnly');
     const g = guildData(text(input.guild, 64));
     if (!g) reject(404, 'err.guildMissing');
     const { next, changes } = guildDomain(g.settings, input);
+    // 8 位频道号只在这里改(不进 guildDomain:社区设置也调它,频道所有者不能自改频道号);口径与 uniqueGuildNumber 一致,全服唯一
+    if (input.number !== undefined) {
+      const raw = Number.isInteger(input.number) ? String(input.number) : typeof input.number === 'string' ? input.number.trim() : '';
+      if (!/^[1-9]\d{7}$/.test(raw)) reject(400, 'err.guildNumberInvalid');
+      const number = Number(raw);
+      if (data.guilds.some(item => item.id !== g.id && item.number === number)) reject(409, 'err.guildNumberTaken');
+      if (number !== g.settings.number) {
+        next.number = number;
+        changes.push({ code: 'log.guildNumber', params: { value: number } });
+      }
+    }
     if (changes.length) persistGuild(g, withLog({ ...g, settings: next }, { id: user.id, name: user.name }, 'log.guild', null, changes, termParams(next)));
     notify();
     return reply(res, 200, adminOverview(user));

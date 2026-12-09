@@ -190,4 +190,55 @@ describe('认证、多社区与临时访客', () => {
     const toTemp = await users.dave.session.post('/api/guilds/transfer', { guild: s.alpha, member: tempId });
     assert.deepEqual([toTemp.status, toTemp.data.code], [400, 'err.transferTarget']);
   });
+
+  test('站长改社区 8 位频道号:数字与字符串都认、写管理日志;公开搜索与凭号加入即时认新号不认旧号;格式与重号校验;非站长 403,频道所有者经社区设置改不了', async () => {
+    const inBeta = inGuild(s.beta);
+    const betaOf = view => view.guilds.find(item => item.id === s.beta);
+    const setNumber = (number, extra) => s.admin.post('/api/admin/guild-domain', { guild: s.beta, number, ...extra });
+    const old = (await s.admin.get('/api/state', inBeta)).data.guild.number;
+    const numeric = await setNumber(77777777);
+    assert.deepEqual([numeric.status, betaOf(numeric.data).number], [200, 77777777], JSON.stringify(numeric.data));
+    const changed = await setNumber(' 88888888 ');
+    assert.deepEqual([changed.status, betaOf(changed.data).number], [200, 88888888]);
+    const state = (await s.admin.get('/api/state', inBeta)).data;
+    assert.equal(state.guild.number, 88888888);
+    assert.equal((await s.bob.get('/api/state', inBeta)).data.guild.number, 88888888, '其他成员的快照同步新号');
+    const numberLogs = state.logs.flatMap(log => (log.details || []).filter(item => item.code === 'log.guildNumber').map(item => item.params.value));
+    assert.deepEqual(numberLogs, [77777777, 88888888]);
+    // 公开搜索与凭号加入:只认新号
+    const names = async query => (await s.bob.get(`/api/guilds/public?q=${query}`)).data.guilds.map(item => item.name);
+    assert.deepEqual([await names('88888888'), await names(old), await names('77777777')], [['Beta'], [], []]);
+    const erin = await join(s.invite, 'erin');
+    for (const number of [old, 77777777]) {
+      const stale = await erin.session.post('/api/guilds/join', { number });
+      assert.deepEqual([stale.status, stale.data.code], [403, 'err.guildJoinDenied'], `旧号 ${number} 不再认`);
+    }
+    const joined = await erin.session.post('/api/guilds/join', { number: 88888888 });
+    assert.deepEqual([joined.status, joined.data.guild.id, joined.data.member.role], [200, s.beta, 'guest']);
+    // 格式:8 位、不以 0 开头的整数或数字串;其余一律 400 且不改动
+    for (const number of ['00008888', '8888888', '123456789', '8888888a', 88888888.5, '8888888.5', 8888888, '', true]) {
+      const bad = await setNumber(number);
+      assert.deepEqual([bad.status, bad.data.code], [400, 'err.guildNumberInvalid'], JSON.stringify(number));
+    }
+    // 重号:其他社区已占用 409(同请求里的域名前缀也不落库);提交自身当前频道号不误报、不记日志
+    const slug = betaOf(changed.data).slug;
+    const taken = await setNumber(String(s.alphaNumber), { slug: 'beta-new' });
+    assert.deepEqual([taken.status, taken.data.code], [409, 'err.guildNumberTaken']);
+    const same = await setNumber('88888888');
+    assert.deepEqual([same.status, betaOf(same.data).number, betaOf(same.data).slug], [200, 88888888, slug]);
+    assert.equal((await s.admin.get('/api/state', inBeta)).data.logs.length, state.logs.length, '没有变化不记日志');
+    // 权限:非站长 403;频道所有者即使站长开了「允许自定义域名前缀」,经社区设置传 number 也不生效
+    const denied = await s.bob.post('/api/admin/guild-domain', { guild: s.beta, number: 12345678 });
+    assert.deepEqual([denied.status, denied.data.code], [403, 'err.superAdminOnly']);
+    assert.equal((await s.admin.post('/api/admin/system', { allowGuildSlug: true })).status, 200);
+    const carol = client(base);
+    assert.equal((await carol.post('/api/login', { username: 'carol', password })).status, 200);
+    const inBobGuild = inGuild(s.bobGuild);
+    const before = (await carol.get('/api/state', inBobGuild)).data.guild;
+    assert.notEqual(before.number, 12345678);
+    const owned = await carol.post('/api/guild', { name: before.name, slug: 'carol-guild', number: 12345678 }, inBobGuild);
+    assert.equal(owned.status, 200, JSON.stringify(owned.data));
+    assert.deepEqual([owned.data.guild.slug, owned.data.guild.number], ['carol-guild', before.number], '前缀生效、频道号不变');
+    assert.equal((await s.admin.post('/api/admin/system', { allowGuildSlug: false })).status, 200);
+  });
 });

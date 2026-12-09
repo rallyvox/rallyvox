@@ -1362,7 +1362,7 @@ export function initDialogs(ctx) {
     }
   };
 
-  // 域名前缀:站长给任意社区设置 / 清空前缀与独立门户,输入时实时预览网址;保存后关弹窗并原地刷新全部社区
+  // 频道号与域名:站长给任意社区改 8 位频道号、设置 / 清空前缀与独立门户,输入时实时预览网址;保存后关弹窗并原地刷新全部社区
   let domainGuild = null;
   const domainForm = $('#admin-domain-form');
   function previewDomain() {
@@ -1371,6 +1371,7 @@ export function initDialogs(ctx) {
   function openDomain(item) {
     domainGuild = item;
     setText($('#admin-domain-info'), `${item.name} · ${tr('app.guild.number', { number: item.number })}`);
+    domainForm.elements.number.value = item.number;
     domainForm.elements.slug.value = item.slug;
     domainForm.elements.standalone.checked = item.standalone;
     previewDomain();
@@ -1380,10 +1381,10 @@ export function initDialogs(ctx) {
   domainForm.onsubmit = async event => {
     event.preventDefault();
     const button = event.submitter;
-    const { slug, standalone } = domainForm.elements;
+    const { number, slug, standalone } = domainForm.elements;
     button.disabled = true;
     try {
-      const view = await api('/api/admin/guild-domain', { guild: domainGuild.id, slug: slug.value, standalone: standalone.checked && Boolean(slug.value.trim()) });
+      const view = await api('/api/admin/guild-domain', { guild: domainGuild.id, number: number.value.trim(), slug: slug.value, standalone: standalone.checked && Boolean(slug.value.trim()) });
       $('#admin-domain-dialog').close();
       adminRun++;
       renderAdmin(view);

@@ -691,11 +691,13 @@
       <button class="button primary block" type="submit" data-i18n="ui.adminTransferSubmit"></button>
     </form>
   </dialog>
-  <!-- 站长设置社区的专属域名前缀与独立门户,实时预览最终网址 -->
+  <!-- 站长修改社区的 8 位频道号、专属域名前缀与独立门户,实时预览最终网址 -->
   <dialog id="admin-domain-dialog">
     <form id="admin-domain-form" class="modal">
       <div class="modal-title"><h2 class="truncate" data-i18n="ui.adminDomainTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
       <p id="admin-domain-info" class="truncate"></p>
+      <label><span data-i18n="ui.guildNumber"></span><input name="number" required inputmode="numeric" pattern="[1-9][0-9]{7}" maxlength="8" autocomplete="off" spellcheck="false"></label>
+      <small class="admin-hint" data-i18n="ui.guildNumberHint"></small>
       <label><span data-i18n="ui.guildSlug"></span><input name="slug" maxlength="24" autocomplete="off" spellcheck="false"></label>
       <small class="admin-hint" data-i18n="ui.guildSlugHint"></small>
       <label><span data-i18n="ui.guildUrl"></span><input id="admin-domain-url" readonly></label>
