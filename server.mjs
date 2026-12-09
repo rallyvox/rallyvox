@@ -34,7 +34,7 @@ const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/setup/s
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
 // script-src 的哈希对应 index.html 中的首屏主题脚本。
 const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
-  + "script-src 'self' 'sha256-3k6lV9Xd7p4lQBAnTMZ9luDLnjYnBSN9Kfc8pF2H+Vc=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+  + "script-src 'self' 'sha256-P9Z4HoX9vckuQMsexbN1cPECaovO6P/g8ZvsfiGBZzQ=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
   + "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],

@@ -1,18 +1,18 @@
 #!/bin/sh
-# 回声公会 Docker 部署的自动更新脚本:安装到服务器 /usr/local/bin/echo-guild-docker-deploy
+# RallyVox Docker 部署的自动更新脚本:安装到服务器 /usr/local/bin/rallyvox-docker-deploy
 # 两种触发方式共用:GitHub Actions 打标签后经 SSH 执行(标准输入传两行:用户名、临时令牌),
-# 或 echo-guild-docker-pull.timer 每 2 分钟执行一次(无标准输入,用宿主机已有的 Docker 凭据)。
+# 或 rallyvox-docker-pull.timer 每 2 分钟执行一次(无标准输入,用宿主机已有的 Docker 凭据)。
 # 流程:拉取镜像 → 没变化就退出 → 在线备份数据库 → 只重建主服务 → 健康检查,失败自动回滚到旧镜像。
 set -eu
 
-# 默认值可用环境变量或 /etc/echo-guild-docker-deploy.env 覆盖(两处都设时以文件为准)
-[ -f /etc/echo-guild-docker-deploy.env ] && . /etc/echo-guild-docker-deploy.env
-: "${COMPOSE_DIR:=/opt/echo-guild}"
-: "${SERVICE:=echo-guild}"
+# 默认值可用环境变量或 /etc/rallyvox-docker-deploy.env 覆盖(两处都设时以文件为准)
+[ -f /etc/rallyvox-docker-deploy.env ] && . /etc/rallyvox-docker-deploy.env
+: "${COMPOSE_DIR:=/opt/rallyvox}"
+: "${SERVICE:=rallyvox}"
 : "${HEALTH:=http://127.0.0.1:7419/api/state}"
 : "${REGISTRY:=ghcr.io}"
-LOCK=/run/echo-guild-docker-deploy.lock
-STATE=/var/lib/echo-guild-docker-deploy
+LOCK=/run/rallyvox-docker-deploy.lock
+STATE=/var/lib/rallyvox-docker-deploy
 STAMP=$(date +%Y%m%d-%H%M%S)
 BACKUP=/app/data/backups/pre-deploy-$STAMP.db
 TMP_CONFIG=

@@ -1,4 +1,4 @@
-# 回声公会服务端镜像:零 npm 依赖,支持 amd64 / arm64
+# RallyVox 服务端镜像:零 npm 依赖,支持 amd64 / arm64
 
 # 构建阶段:编译音频转发服务(Rust,静态链接 musl)。只复制 sfu/,改 JS 不会让这一层重新编译
 # 编译器跑在构建机自己的架构上($BUILDPLATFORM),交叉编译出目标架构的程序,不在 QEMU 模拟器里跑 rustc

@@ -64,7 +64,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # 打 v* 标签且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/echo-guild-docker-deploy.sh,见 docs/DEPLOY.md)。
+  # 打 v* 标签且镜像推送成功后,经 SSH 让服务器执行部署脚本(deploy/rallyvox-docker-deploy.sh,见 docs/DEPLOY.md)。
   # 可选:没配 DEPLOY_HOST / DEPLOY_KEY 时直接跳过,配了就必须同时配 DEPLOY_HOST_KEY(始终严格校验主机公钥);服务器的 22 端口不对 GitHub 开放时改用服务器上的定时器自拉
   deploy:
     needs: image
@@ -102,4 +102,4 @@ jobs:
           printf '%s\n%s\n' "$GHCR_USER" "$GHCR_TOKEN" | ssh -T -i "$key" -p "${DEPLOY_PORT:-22}" \
             -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" \
-            "${DEPLOY_USER:-root}@$DEPLOY_HOST" "${DEPLOY_CMD:-/usr/local/bin/echo-guild-docker-deploy}"
+            "${DEPLOY_USER:-root}@$DEPLOY_HOST" "${DEPLOY_CMD:-/usr/local/bin/rallyvox-docker-deploy}"

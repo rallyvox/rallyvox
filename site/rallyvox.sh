@@ -2,12 +2,12 @@
 # RallyVox 宿主机管理菜单,由 install.sh 安装为 /usr/local/bin/rallyvox。须 root 运行:sudo rallyvox
 # 不带参数进入数字菜单;也可直达子命令:rallyvox status | logs | update | backup | restore | domain | turn | code | restart | clean | uninstall
 # 自动定位安装目录:RV_DIR → /etc/rallyvox.dir → /opt/rallyvox → /opt/echo-guild → /opt/echo-guild-docker(哪个目录下同时有 compose.yaml 与 .env 就用哪个)。
-# 服务名默认 echo-guild,老服务器的 compose 用了别的名字时自动识别(也可用 RV_SERVICE 指定)。
+# 服务名默认 rallyvox,老服务器的 compose 用了别的名字时自动识别(也可用 RV_SERVICE 指定)。
 # 提示语言:默认英文,语言环境含 zh 时中文;RALLYVOX_LANG=zh|en 可强制指定。
 set -eu
 
 SFU_PORTS='3479-3486'
-SYSCTL_FILE="${RV_SYSCTL_FILE:-/etc/sysctl.d/90-echo-guild.conf}"
+SYSCTL_FILE="${RV_SYSCTL_FILE:-/etc/sysctl.d/90-rallyvox.conf}"
 
 # 中英提示:RALLYVOX_LANG=zh|en 优先;否则语言环境(LC_ALL,没设时看 LANG)含 zh 用中文,其余一律英文
 case "${RALLYVOX_LANG:-}" in
@@ -62,8 +62,8 @@ write_compose() {
   {
     echo '# 由 RallyVox 安装脚本生成(sudo rallyvox 可切换接入方式、开关 TURN 中继)。配置在同目录的 .env'
     echo 'services:'
-    echo '  echo-guild:'
-    echo '    image: ${ECHO_IMAGE}'
+    echo "  $SERVICE:"
+    echo '    image: ${RALLYVOX_IMAGE:-${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}}'
     echo '    restart: unless-stopped'
     echo '    env_file: .env'
     echo '    read_only: true'
@@ -76,7 +76,7 @@ write_compose() {
       echo '  caddy:'
       echo '    image: caddy:2-alpine'
       echo '    restart: unless-stopped'
-      echo '    depends_on: [echo-guild]'
+      echo "    depends_on: [$SERVICE]"
       echo '    ports:'
       echo '      - "80:80"'
       echo '      - "443:443"'
@@ -117,10 +117,10 @@ write_compose() {
 }
 # Caddy 反代:实时推送(SSE)不缓冲
 write_caddyfile() {
-  cat > "$DIR/Caddyfile" <<'CADDY'
-{$DOMAIN} {
+  cat > "$DIR/Caddyfile" <<CADDY
+{\$DOMAIN} {
 	encode gzip
-	reverse_proxy echo-guild:7419 {
+	reverse_proxy $SERVICE:7419 {
 		header_up X-Real-IP {remote_host}
 		flush_interval -1
 	}
@@ -221,6 +221,7 @@ env_del() {
   chmod 600 "$DIR/.env.tmp"
   mv "$DIR/.env.tmp" "$DIR/.env"
 }
+env_image() { image=$(env_get RALLYVOX_IMAGE); [ -n "$image" ] || image=$(env_get ECHO_IMAGE); printf '%s' "${image:-ghcr.io/rallyvox/rallyvox:stable}"; }
 find_dir() {
   for dir in "${RV_DIR:-}" "$(cat /etc/rallyvox.dir 2>/dev/null || true)" /opt/rallyvox /opt/echo-guild /opt/echo-guild-docker; do
     if [ -n "$dir" ] && [ -f "$dir/compose.yaml" ] && [ -f "$dir/.env" ]; then DIR=$dir; return 0; fi
@@ -231,7 +232,7 @@ find_dir() {
 dc() { (cd "$DIR" && docker compose "$@"); }
 # 从现有配置推断:服务名、本机端口、接入方式、是否开着转发与本机中继(老服务器零迁移)
 load_config() {
-  SERVICE="${RV_SERVICE:-echo-guild}"
+  SERVICE="${RV_SERVICE:-rallyvox}"
   services=$(dc config --services 2>/dev/null || true)
   if ! printf '%s\n' "$services" | grep -qx "$SERVICE"; then
     SERVICE=$(printf '%s\n' "$services" | grep -vx -e caddy -e coturn | head -n 1)
@@ -329,7 +330,7 @@ offer_firewall() {
 # ---------- [1] 运行状态与语音体检 ----------
 show_status() {
   say "安装目录:$DIR" "Directory: $DIR"
-  say "镜像:    $(env_get ECHO_IMAGE)" "Image:     $(env_get ECHO_IMAGE)"
+  say "镜像:    $(env_image)" "Image:     $(env_image)"
   say "访问地址:https://$(env_get DOMAIN)" "Address:   https://$(env_get DOMAIN)"
   if [ "$PROXY" = caddy ]; then say '接入方式:Caddy 自动 HTTPS' 'Access:    Caddy automatic HTTPS'; else say "接入方式:仅本机 127.0.0.1:$PORT(自有反代)" "Access:    local 127.0.0.1:$PORT (your own proxy)"; fi
   dc ps
@@ -552,7 +553,7 @@ code_menu() {
 
 # ---------- [10] 只清理本产品的旧镜像:同一镜像仓库里除正在使用之外的版本(绝不做全局 prune) ----------
 clean_images() {
-  image=$(env_get ECHO_IMAGE)
+  image=$(env_image)
   repo=${image%:*}
   current=$(docker inspect --format '{{.Image}}' "$(dc ps -q "$SERVICE")" 2>/dev/null || true)
   [ -n "$current" ] || { say '✘ 服务没在运行,无法判断正在使用的镜像' '✘ The server is not running, so the image in use is unknown'; return 0; }

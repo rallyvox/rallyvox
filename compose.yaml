@@ -1,4 +1,4 @@
-# 回声公会 Docker 部署
+# RallyVox Docker 部署
 #   只启动服务端:       docker compose up -d
 #   加 TURN 中继:       docker compose --profile turn up -d
 #   加自动 HTTPS(443): docker compose --profile https up -d
@@ -9,8 +9,8 @@
 # 预构建镜像:docker compose pull;想从源码构建:docker compose build。
 
 services:
-  echo-guild:
-    image: ${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}
+  rallyvox:
+    image: ${RALLYVOX_IMAGE:-${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}}
     build: .
     restart: unless-stopped
     env_file: .env
@@ -31,7 +31,7 @@ services:
     image: caddy:2-alpine
     profiles: ["https"]
     restart: unless-stopped
-    depends_on: [echo-guild]
+    depends_on: [rallyvox]
     ports:
       - "80:80"
       - "443:443"
@@ -50,7 +50,7 @@ services:
     network_mode: host
     environment:
       TURN_SECRET: ${TURN_SECRET:-}
-      TURN_REALM: ${TURN_REALM:-echo-guild}
+      TURN_REALM: ${TURN_REALM:-rallyvox}
       TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
     tmpfs:
       - /tmp:mode=1777

@@ -21,10 +21,10 @@ The script (`deploy/install.sh`, byte-identical to `site/install.sh`) will:
 3. Ask for the domain, whether to enable the audio relay SFU (recommended for more than 10 users), and whether to also run a TURN relay on this server (off by default), detecting the public IPv4 when needed (editable). Community name, accent color and email are no longer asked in the terminal; they moved to the web setup wizard.
 4. Check for port conflicts (the local port in both modes, TCP 80 / 443 for Caddy, 3478 with TURN) and stop with the owning process if one is taken; when an active `ufw` / `firewalld` does not allow the needed ports, offer to open them (unattended runs only print a reminder and never change the firewall).
 5. Generate a 48-hex-character recovery code `OWNER_CODE` and write `compose.yaml`, `.env` (`0600`), `Caddyfile` (Caddy mode) and `turnserver.conf` (with TURN, including the anti-pivot private-range deny list) into `/opt/rallyvox`, recording the directory in `/etc/rallyvox.dir`.
-6. Write `/etc/sysctl.d/90-echo-guild.conf` to increase UDP socket buffers when SFU is enabled (see Section 3).
+6. Write `/etc/sysctl.d/90-rallyvox.conf` to increase UDP socket buffers when SFU is enabled (see Section 3).
 7. Pull the image, start the stack, install the host command `/usr/local/bin/rallyvox`, and print a **one-time web setup link** `https://<domain>/?setup=<key>`.
 
-- If `.env` already exists in the install directory (or in the legacy default `/opt/echo-guild`), the script refuses to overwrite it; use `sudo rallyvox` to manage the existing install.
+- If `.env` already exists in the install directory (or in a legacy default directory), the script refuses to overwrite it; use `sudo rallyvox` to manage the existing install.
 - Unattended / CI environment variables: `RV_PROXY` (`caddy` / `none`), `RV_PORT`, `RV_DOMAIN`, `RV_NAME` (optional), `RV_SFU` (`y` / `n`), `RV_PUBLIC_IP`, `RV_TURN` (`y` / `n`), `RV_FIREWALL` (`y` / `n`), `RV_YES=1`; `RV_DIR` overrides the install directory; `RV_IMAGE` overrides the image (official release tags only: `:stable` or semantic versions like `:0.1.0`); `RV_CLI_URL` overrides where the host command is downloaded from.
 - In local-port mode the script ends with the key reverse-proxy settings: proxy to `http://127.0.0.1:<port>`, forward `X-Real-IP`, and disable buffering with `proxy_buffering off` (required for live updates); see `deploy/nginx.conf` for a full template.
 - Open the same ports in your cloud security group: TCP 80 / 443 (Caddy mode), UDP 3479–3486 (audio relay), UDP/TCP 3478 and UDP 49160–50160 (local TURN).
@@ -42,7 +42,7 @@ You are signed in afterwards and the setup endpoint is closed for good. With a c
 
 ### Host Management Menu (`sudo rallyvox`)
 
-The installer puts `/usr/local/bin/rallyvox` in place; on older servers install it with `curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`. It finds the install directory (the first of `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → `/opt/echo-guild` and other legacy default directories that has both `compose.yaml` and `.env`, so older servers need no migration) and opens a numbered menu when run without arguments:
+The installer puts `/usr/local/bin/rallyvox` in place; on older servers install it with `curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`. It finds the install directory (the first of `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → the legacy default directories that has both `compose.yaml` and `.env`, so older servers need no migration) and opens a numbered menu when run without arguments:
 
 | # | Action |
 | --- | --- |
@@ -135,7 +135,7 @@ Two steps for wildcard subdomains:
 ```caddyfile
 {
 	on_demand_tls {
-		ask http://echo-guild:7419/internal/tls-ask
+		ask http://rallyvox:7419/internal/tls-ask
 	}
 }
 
@@ -144,7 +144,7 @@ Two steps for wildcard subdomains:
 		on_demand
 	}
 	encode gzip
-	reverse_proxy echo-guild:7419 {
+	reverse_proxy rallyvox:7419 {
 		header_up X-Real-IP {remote_host}
 		flush_interval -1
 	}
@@ -242,7 +242,7 @@ If you raise the limits, also review the server size and the SFU slot count (`SF
 
 ### Hardening the External API (`BOT_API_LOCAL_ONLY`, `BOT_DELETE_ORPHAN`, Optional)
 
-- `BOT_API_LOCAL_ONLY=1`: the external API (`/api/v1/*`) only answers requests sent directly from this machine or the local network. Requests through a reverse proxy (carrying `X-Forwarded-For` / `X-Real-IP`) or from a public address get 403 before the token is checked. Your membership system must then call a local or internal address (`http://127.0.0.1:7419` on the same host, `http://echo-guild:7419` on the same Docker network).
+- `BOT_API_LOCAL_ONLY=1`: the external API (`/api/v1/*`) only answers requests sent directly from this machine or the local network. Requests through a reverse proxy (carrying `X-Forwarded-For` / `X-Real-IP`) or from a public address get 403 before the token is checked. Your membership system must then call a local or internal address (`http://127.0.0.1:7419` on the same host, `http://rallyvox:7419` on the same Docker network).
 - `BOT_DELETE_ORPHAN=1`: after the API removes a member, the account is physically deleted together with its sessions if it belongs to no community and is not the site admin. Off by default (the global account is kept, so a later sync reattaches it with its voice time). Override per call with `?deleteOrphan=1` / `0`; see [BOT-API.en.md](BOT-API.en.md).
 
 ### Backup Directory
@@ -250,26 +250,26 @@ If you raise the limits, also review the server size and the SFU slot count (`SF
 The container root filesystem is read-only; only `/app/data` is writable. Scheduled online backups default to `/app/data/backups`. Any custom `BACKUP_DIR` must remain inside `/app/data`. Copy backups off-host periodically:
 
 ```sh
-docker compose cp echo-guild:/app/data/backups ./backups
+docker compose cp rallyvox:/app/data/backups ./backups
 ```
 
 ### Automatic Updates (Docker)
 
-When a `v*` release tag is published, CI updates `:stable`. Point `ECHO_IMAGE` in `.env` to `ghcr.io/rallyvox/rallyvox:stable` and install the updater script (requires `curl` on the host):
+When a `v*` release tag is published, CI updates `:stable`. Point `RALLYVOX_IMAGE` in `.env` to `ghcr.io/rallyvox/rallyvox:stable` and install the updater script (requires `curl` on the host):
 
 ```sh
-install -o root -g root -m 755 deploy/echo-guild-docker-deploy.sh /usr/local/bin/echo-guild-docker-deploy
+install -o root -g root -m 755 deploy/rallyvox-docker-deploy.sh /usr/local/bin/rallyvox-docker-deploy
 ```
 
 On each run, the script pulls the image → exits immediately if unchanged (no backup or restart, zero voice interruption) → runs an online SQLite backup into `/app/data/backups/pre-deploy-<timestamp>.db` (keeps 5) → recreates only the app container (leaving Caddy / coturn untouched) → runs a 15-second health check; on failure, it re-tags and rolls back to the previous image and exits with code `1`.
 
 - Rollback restores the previous container image only (**not** the database); restore `pre-deploy-*.db` manually via Section 4 if needed.
-- Failed image digests are recorded in `/var/lib/echo-guild-docker-deploy/failed` so timers will not restart-loop on a broken release; pushing a new release automatically clears the block.
-- Default settings are `COMPOSE_DIR=/opt/echo-guild`, `SERVICE=echo-guild`, and `HEALTH=http://127.0.0.1:7419/api/state`. Override them in `/etc/echo-guild-docker-deploy.env`:
+- Failed image digests are recorded in `/var/lib/rallyvox-docker-deploy/failed` so timers will not restart-loop on a broken release; pushing a new release automatically clears the block.
+- Default settings are `COMPOSE_DIR=/opt/rallyvox`, `SERVICE=rallyvox`, and `HEALTH=http://127.0.0.1:7419/api/state`. Override them in `/etc/rallyvox-docker-deploy.env`:
 
   ```sh
   COMPOSE_DIR=/srv/my-voice
-  SERVICE=echo-guild
+  SERVICE=rallyvox
   HEALTH=http://127.0.0.1:7419/api/state
   ```
 
@@ -282,10 +282,10 @@ Choose one trigger method:
 1. Generate a dedicated deploy key (`ssh-keygen -t ed25519 -f deploy_key -N ""`) and restrict it in the server's `authorized_keys`:
 
    ```
-   command="sudo /usr/local/bin/echo-guild-docker-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding ssh-ed25519 AAAA... deploy
+   command="sudo /usr/local/bin/rallyvox-docker-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding ssh-ed25519 AAAA... deploy
    ```
 
-   Drop `sudo` if logging in as `root`; for non-root users, grant passwordless sudo only for `/usr/local/bin/echo-guild-docker-deploy`.
+   Drop `sudo` if logging in as `root`; for non-root users, grant passwordless sudo only for `/usr/local/bin/rallyvox-docker-deploy`.
 2. Add repository Secrets under **Settings → Secrets and variables → Actions**:
 
    | Secret | Required | Description |
@@ -295,35 +295,35 @@ Choose one trigger method:
    | `DEPLOY_USER` | No | SSH user (default `root`) |
    | `DEPLOY_PORT` | No | SSH port (default `22`) |
    | `DEPLOY_HOST_KEY` | Yes | The server's host key, i.e. the output of `ssh-keyscan -p <port> <host>` (verify the fingerprint on the server with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Host keys are always checked strictly; if `DEPLOY_HOST` and `DEPLOY_KEY` are set but this is empty, the deploy step fails instead of trusting a first-seen key |
-   | `DEPLOY_CMD` | No | Remote command (default `/usr/local/bin/echo-guild-docker-deploy`) |
+   | `DEPLOY_CMD` | No | Remote command (default `/usr/local/bin/rallyvox-docker-deploy`) |
 
 **Option B: Systemd Pull Timer (Every 2 Minutes)** (no inbound SSH required)
 
 ```sh
-install -m 644 deploy/echo-guild-docker-pull.service deploy/echo-guild-docker-pull.timer /etc/systemd/system/
+install -m 644 deploy/rallyvox-docker-pull.service deploy/rallyvox-docker-pull.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now echo-guild-docker-pull.timer
+systemctl enable --now rallyvox-docker-pull.timer
 ```
 
-Public images require no `docker login`. Check logs with `journalctl -u echo-guild-docker-pull`.
+Public images require no `docker login`. Check logs with `journalctl -u rallyvox-docker-pull`.
 
 ## 2. Linux Bare-Metal Deployment
 
-Requires Node.js 22.9 or later (`/usr/bin/node`), with zero `npm install` needed.
+Requires Node.js 22.13 or later (`/usr/bin/node`), with zero `npm install` needed.
 
 1. Create a system user, data directory, and application directory:
 
    ```sh
-   useradd --system --home /var/lib/echo-guild --shell /usr/sbin/nologin echoguild
-   install -d -o echoguild -g echoguild -m 700 /var/lib/echo-guild
-   install -d /opt/echo-guild
-   # Copy server.mjs store.mjs package.json LICENSE server/ public/ plugins/ into /opt/echo-guild
+   useradd --system --home /var/lib/rallyvox --shell /usr/sbin/nologin rallyvox
+   install -d -o rallyvox -g rallyvox -m 700 /var/lib/rallyvox
+   install -d /opt/rallyvox
+   # Copy server.mjs store.mjs package.json LICENSE server/ public/ plugins/ into /opt/rallyvox
    ```
 
-2. Configuration: copy `.env.example` to `/etc/echo-guild.env` (`chmod 600`), set `PUBLIC_ORIGIN`, `OWNER_CODE`, `DATA_DIR=/var/lib/echo-guild`, and `TRUST_PROXY=1`.
-3. Systemd service: copy `deploy/echo-guild.service` to `/etc/systemd/system/`, then run `systemctl daemon-reload && systemctl enable --now echo-guild`. The unit locks the filesystem read-only except `/var/lib/echo-guild` (add custom `BACKUP_DIR` paths to `ReadWritePaths`).
+2. Configuration: copy `.env.example` to `/etc/rallyvox.env` (`chmod 600`), set `PUBLIC_ORIGIN`, `OWNER_CODE`, `DATA_DIR=/var/lib/rallyvox`, and `TRUST_PROXY=1`.
+3. Systemd service: copy `deploy/rallyvox.service` to `/etc/systemd/system/`, then run `systemctl daemon-reload && systemctl enable --now rallyvox`. The unit locks the filesystem read-only except `/var/lib/rallyvox` (add custom `BACKUP_DIR` paths to `ReadWritePaths`).
 4. Reverse proxy: use `deploy/nginx.conf` with your domain and TLS certs. `/events` and `/overlay-events` disable buffering and raise idle timeouts to 1 hour so SSE streams stay alive.
-5. Optional bare-metal auto-updater: install `deploy/echo-guild-pull.sh` and `deploy/echo-guild-deploy.sh` to `/usr/local/bin/` (without `.sh`) and enable `echo-guild-pull.timer`.
+5. Optional bare-metal auto-updater: install `deploy/rallyvox-pull.sh` and `deploy/rallyvox-deploy.sh` to `/usr/local/bin/` (without `.sh`) and enable `rallyvox-pull.timer`.
 
 ### Installing & Updating the SFU Binary (Bare-Metal)
 
@@ -340,10 +340,10 @@ Or build from source on a matching-arch build host (`cd sfu && cargo build --rel
 ```sh
 install -m 755 rallyvox-sfu /usr/local/bin/rallyvox-sfu.new
 mv /usr/local/bin/rallyvox-sfu.new /usr/local/bin/rallyvox-sfu
-systemctl restart echo-guild
+systemctl restart rallyvox
 ```
 
-Set `SFU_BIN=/usr/local/bin/rallyvox-sfu` and `SFU_PUBLIC_IP=<public-ip>` in `/etc/echo-guild.env`.
+Set `SFU_BIN=/usr/local/bin/rallyvox-sfu` and `SFU_PUBLIC_IP=<public-ip>` in `/etc/rallyvox.env`.
 
 ## 3. 300-Player Voice: Network & Kernel Tuning
 
@@ -368,7 +368,7 @@ The SFU advertises this IP in WebRTC ICE candidates. If unset, it defaults to `1
 
 ### UDP Socket Buffers
 
-Linux defaults to ~200 KB UDP buffers, which causes packet drops during large fleet fights. Create `/etc/sysctl.d/90-echo-guild.conf` on the **host** (including Docker hosts):
+Linux defaults to ~200 KB UDP buffers, which causes packet drops during large fleet fights. Create `/etc/sysctl.d/90-rallyvox.conf` on the **host** (including Docker hosts):
 
 ```ini
 net.core.rmem_max=16777216
@@ -391,9 +391,9 @@ All persistent data (accounts, channels, chat history, uploaded images) lives in
 
   ```sh
   # Bare-metal:
-  node --disable-warning=ExperimentalWarning /opt/echo-guild/server/backup.mjs /var/lib/echo-guild /root/guild-manual.db
+  node --disable-warning=ExperimentalWarning /opt/rallyvox/server/backup.mjs /var/lib/rallyvox /root/guild-manual.db
   # Docker:
-  docker compose exec echo-guild node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
+  docker compose exec rallyvox node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
   ```
 
 - **Never copy `guild.db` directly while the server is running** — recent writes reside in `guild.db-wal` and a raw copy can yield stale or corrupted data.
@@ -406,17 +406,17 @@ Stop the service first and remove old `-wal` / `-shm` files before replacing `gu
 
 ```sh
 # Bare-metal:
-systemctl stop echo-guild
-rm -f /var/lib/echo-guild/guild.db-wal /var/lib/echo-guild/guild.db-shm
-cp /var/lib/echo-guild/backups/guild-<date>-<time>.db /var/lib/echo-guild/guild.db
-chown echoguild:echoguild /var/lib/echo-guild/guild.db
-systemctl start echo-guild
+systemctl stop rallyvox
+rm -f /var/lib/rallyvox/guild.db-wal /var/lib/rallyvox/guild.db-shm
+cp /var/lib/rallyvox/backups/guild-<date>-<time>.db /var/lib/rallyvox/guild.db
+chown rallyvox:rallyvox /var/lib/rallyvox/guild.db
+systemctl start rallyvox
 ```
 
 ```sh
 # Docker:
-docker compose stop echo-guild
-docker compose run --rm --no-deps --entrypoint sh echo-guild -c \
+docker compose stop rallyvox
+docker compose run --rm --no-deps --entrypoint sh rallyvox -c \
   'rm -f /app/data/guild.db-wal /app/data/guild.db-shm && cp /app/data/backups/guild-<date>-<time>.db /app/data/guild.db'
 docker compose up -d
 ```
@@ -425,7 +425,7 @@ docker compose up -d
 
 - Create a read-only Bot API token with only `ops:read` under **Community settings → Integrations → API tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
 - Set `SFU_STATS=1` to log SFU packet rates every 5 seconds.
-- Systemd logs: `journalctl -u echo-guild` and `journalctl -u echo-guild-docker-pull`.
+- Systemd logs: `journalctl -u rallyvox` and `journalctl -u rallyvox-docker-pull`.
 
 ## 6. Pre-Launch Verification Checklist (Large Fleets)
 

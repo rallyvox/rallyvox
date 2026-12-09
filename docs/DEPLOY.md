@@ -21,10 +21,10 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 3. 询问域名、是否开启音频转发 SFU(人数超过 10 人推荐开启)、是否同时部署本机 TURN 中继(默认不装),需要时自动探测公网 IPv4(可改)。社区名、主题色、发信等不在终端里问,挪到网页初始化向导;
 4. 预检端口占用(两种方式都查本机端口,Caddy 方式另查 TCP 80/443,开 TURN 时查 3478),被占用时打印占用的进程并停下;检测到正在运行的 `ufw` / `firewalld` 且没放行所需端口时,询问是否一键放行(无人值守时只提醒,不改防火墙);
 5. 生成 48 位随机的物理恢复码 `OWNER_CODE`,在 `/opt/rallyvox` 写好 `compose.yaml`、`.env`(权限 600)、`Caddyfile`(Caddy 方式)与 `turnserver.conf`(开 TURN 时,带禁止访问内网的防跳板规则),并把安装目录记到 `/etc/rallyvox.dir`;
-6. 启用音频转发时写 `/etc/sysctl.d/90-echo-guild.conf` 调大 UDP 缓冲(见第三节);
+6. 启用音频转发时写 `/etc/sysctl.d/90-rallyvox.conf` 调大 UDP 缓冲(见第三节);
 7. 拉取镜像并启动,装好宿主机管理命令 `/usr/local/bin/rallyvox`,最后打印**一次性网页初始化链接** `https://<域名>/?setup=<密钥>`。
 
-- 安装目录(或旧版默认目录 `/opt/echo-guild`)里已有 `.env` 时脚本拒绝覆盖,日常运维改用 `sudo rallyvox`。
+- 安装目录(或旧版默认目录)里已有 `.env` 时脚本拒绝覆盖,日常运维改用 `sudo rallyvox`。
 - 可用环境变量预先回答、无人值守:`RV_PROXY`(`caddy` / `none`)、`RV_PORT`、`RV_DOMAIN`、`RV_NAME`(可选)、`RV_SFU`(`y` / `n`)、`RV_PUBLIC_IP`、`RV_TURN`(`y` / `n`)、`RV_FIREWALL`(`y` / `n`)、`RV_YES=1`;`RV_DIR` 换安装目录;`RV_IMAGE` 换镜像(只接受正式版本:`:stable` 或版本号);`RV_CLI_URL` 换管理命令的下载地址。
 - 选「仅本机端口」时,脚本结尾会打印反代要点:转发到 `http://127.0.0.1:<端口>`、传 `X-Real-IP`、关闭缓冲 `proxy_buffering off`(实时推送必需),完整模板见 `deploy/nginx.conf`。
 - 云服务器的安全组(阿里云 / 腾讯云 / 甲骨文等)要另行放行:TCP 80/443(Caddy 方式)、UDP 3479–3486(音频转发)、UDP/TCP 3478 与 UDP 49160–50160(本机 TURN)。
@@ -42,7 +42,7 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 
 **宿主机管理菜单 `sudo rallyvox`**
 
-安装脚本会装好 `/usr/local/bin/rallyvox`;老服务器可手动安装:`curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`。它按 `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → `/opt/echo-guild` 等旧版默认目录的顺序找到同时有 `compose.yaml` 与 `.env` 的目录(老服务器零迁移),不带参数进入数字菜单:
+安装脚本会装好 `/usr/local/bin/rallyvox`;老服务器可手动安装:`curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`。它按 `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → 旧版默认目录的顺序找到同时有 `compose.yaml` 与 `.env` 的目录(老服务器零迁移),不带参数进入数字菜单:
 
 | 编号 | 功能 |
 | --- | --- |
@@ -131,7 +131,7 @@ HUB_DOMAIN=example.com
 ```caddyfile
 {
 	on_demand_tls {
-		ask http://echo-guild:7419/internal/tls-ask
+		ask http://rallyvox:7419/internal/tls-ask
 	}
 }
 
@@ -140,7 +140,7 @@ HUB_DOMAIN=example.com
 		on_demand
 	}
 	encode gzip
-	reverse_proxy echo-guild:7419 {
+	reverse_proxy rallyvox:7419 {
 		header_up X-Real-IP {remote_host}
 		flush_interval -1
 	}
@@ -239,7 +239,7 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 
 **外部接口加固(`BOT_API_LOCAL_ONLY`、`BOT_DELETE_ORPHAN`,可选)**
 
-- `BOT_API_LOCAL_ONLY=1`:外部接口(`/api/v1/*`)只答本机或内网直连的请求,经反向代理(带 `X-Forwarded-For` / `X-Real-IP`)或来自公网地址的请求在校验令牌之前就返回 403。外部成员管理系统须改走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://echo-guild:7419`)。
+- `BOT_API_LOCAL_ONLY=1`:外部接口(`/api/v1/*`)只答本机或内网直连的请求,经反向代理(带 `X-Forwarded-For` / `X-Real-IP`)或来自公网地址的请求在校验令牌之前就返回 403。外部成员管理系统须改走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://rallyvox:7419`)。
 - `BOT_DELETE_ORPHAN=1`:外部接口移出成员后,该账号已不属于任何社区、也不是站长时连同会话物理删除;默认关(保留全局账号,外部系统再同步时自动接回原账号与语音时长)。单次调用可用 `?deleteOrphan=1` / `0` 覆盖,详见 [BOT-API.md](BOT-API.md)。
 
 **备份目录**
@@ -247,26 +247,26 @@ SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 容器根文件系统只读,只有数据卷 `/app/data` 可写。定时备份默认写到 `/app/data/backups`,不用改;自定义 `BACKUP_DIR` 时必须放在 `/app/data` 里面。备份和数据库在同一个数据卷上,防不了整盘损坏,请定期拷到别处:
 
 ```sh
-docker compose cp echo-guild:/app/data/backups ./backups
+docker compose cp rallyvox:/app/data/backups ./backups
 ```
 
 **自动更新(Docker)**
 
-打 `v*` 标签发版时,工作流除了版本号标签还会更新 `:stable`(见上文「镜像标签」)。要自动更新的服务器把 `.env` 里的 `ECHO_IMAGE` 指向 `:stable`,再装上部署脚本(宿主机需要有 `curl`):
+打 `v*` 标签发版时,工作流除了版本号标签还会更新 `:stable`(见上文「镜像标签」)。要自动更新的服务器把 `.env` 里的 `RALLYVOX_IMAGE` 指向 `:stable`,再装上部署脚本(宿主机需要有 `curl`):
 
 ```sh
-install -o root -g root -m 755 deploy/echo-guild-docker-deploy.sh /usr/local/bin/echo-guild-docker-deploy
+install -o root -g root -m 755 deploy/rallyvox-docker-deploy.sh /usr/local/bin/rallyvox-docker-deploy
 ```
 
 脚本每次运行:拉取镜像 → 镜像没变就直接退出(不备份、不重启,不打断语音)→ 在线备份数据库到数据卷的 `backups/pre-deploy-<时间>.db`(保留 5 份,不动定时备份的 `guild-*.db`)→ 只重建主服务(不动同一份 compose 里的 Caddy、coturn)→ 健康检查最多 15 秒;失败就把镜像标签指回旧镜像并重建,以退出码 1 结束。
 
 - 回滚只换回旧镜像,**不恢复数据库**;确实需要时用上面那份 `pre-deploy-*.db` 按第四节手动恢复。
-- 部署失败的镜像记在 `/var/lib/echo-guild-docker-deploy/failed`,同一个镜像不再重试(否则定时器每 2 分钟重启一次服务);修复后重新发版即可。
-- 默认 compose 目录是 `/opt/echo-guild`、服务名 `echo-guild`、健康检查地址 `http://127.0.0.1:7419/api/state`。不一样时(比如换了目录,或没有把 7419 映射到宿主机)写进 `/etc/echo-guild-docker-deploy.env`:
+- 部署失败的镜像记在 `/var/lib/rallyvox-docker-deploy/failed`,同一个镜像不再重试(否则定时器每 2 分钟重启一次服务);修复后重新发版即可。
+- 默认 compose 目录是 `/opt/rallyvox`、服务名 `rallyvox`、健康检查地址 `http://127.0.0.1:7419/api/state`。不一样时(比如换了目录,或没有把 7419 映射到宿主机)写进 `/etc/rallyvox-docker-deploy.env`:
 
   ```sh
   COMPOSE_DIR=/srv/my-voice
-  SERVICE=echo-guild
+  SERVICE=rallyvox
   HEALTH=http://127.0.0.1:7419/api/state
   ```
 
@@ -279,10 +279,10 @@ install -o root -g root -m 755 deploy/echo-guild-docker-deploy.sh /usr/local/bin
 1. 生成一对部署专用的密钥(`ssh-keygen -t ed25519 -f deploy_key -N ""`),公钥加进服务器的 `authorized_keys`,并限定这把钥匙只能执行部署脚本:
 
    ```
-   command="sudo /usr/local/bin/echo-guild-docker-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding ssh-ed25519 AAAA... deploy
+   command="sudo /usr/local/bin/rallyvox-docker-deploy",no-port-forwarding,no-X11-forwarding,no-agent-forwarding ssh-ed25519 AAAA... deploy
    ```
 
-   用 root 登录时去掉 `sudo`;用普通用户时在 sudoers 里只放行这一条命令:`<用户名> ALL=(root) NOPASSWD: /usr/local/bin/echo-guild-docker-deploy`。
+   用 root 登录时去掉 `sudo`;用普通用户时在 sudoers 里只放行这一条命令:`<用户名> ALL=(root) NOPASSWD: /usr/local/bin/rallyvox-docker-deploy`。
 2. 在仓库的 Settings → Secrets and variables → Actions 里添加:
 
    | Secret | 必填 | 说明 |
@@ -292,37 +292,37 @@ install -o root -g root -m 755 deploy/echo-guild-docker-deploy.sh /usr/local/bin
    | `DEPLOY_USER` | 否 | 登录用户,默认 `root` |
    | `DEPLOY_PORT` | 否 | SSH 端口,默认 `22` |
    | `DEPLOY_HOST_KEY` | 是 | 服务器的主机公钥,即 `ssh-keyscan -p <端口> <主机>` 的输出(建议在服务器上用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核对指纹);工作流始终严格校验主机公钥 |
-   | `DEPLOY_CMD` | 否 | 远端执行的命令,默认 `/usr/local/bin/echo-guild-docker-deploy`(用了上面的 `command=` 限定时以服务器那边为准) |
+   | `DEPLOY_CMD` | 否 | 远端执行的命令,默认 `/usr/local/bin/rallyvox-docker-deploy`(用了上面的 `command=` 限定时以服务器那边为准) |
 
 没配 `DEPLOY_HOST` 或 `DEPLOY_KEY` 时这一步自动跳过,不影响镜像构建;配了这两项却没填 `DEPLOY_HOST_KEY` 时部署步骤报错退出(不会信任首次见到的主机密钥)。镜像是私有的也不用在服务器上存令牌:工作流把本次运行的临时令牌经标准输入交给脚本,脚本在临时目录里登录,结束即删。
 
 **方式 B:服务器定时器每 2 分钟自己检查**(SSH 不对 GitHub 开放的服务器,例如国内节点)
 
 ```sh
-install -m 644 deploy/echo-guild-docker-pull.service deploy/echo-guild-docker-pull.timer /etc/systemd/system/
+install -m 644 deploy/rallyvox-docker-pull.service deploy/rallyvox-docker-pull.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now echo-guild-docker-pull.timer
+systemctl enable --now rallyvox-docker-pull.timer
 ```
 
-只需要服务器能主动连出去拉镜像,不用开放任何入站端口。私有镜像要先在服务器上用 root 执行一次 `docker login ghcr.io`(用只有 `read:packages` 权限的令牌),公开镜像不用。更新记录:`journalctl -u echo-guild-docker-pull`。
+只需要服务器能主动连出去拉镜像,不用开放任何入站端口。私有镜像要先在服务器上用 root 执行一次 `docker login ghcr.io`(用只有 `read:packages` 权限的令牌),公开镜像不用。更新记录:`journalctl -u rallyvox-docker-pull`。
 
 ## 二、Linux 裸机部署
 
-需要 Node.js 22.9 或更新版本(模板按 `/usr/bin/node` 写),无需安装 npm 依赖。
+需要 Node.js 22.13 或更新版本(模板按 `/usr/bin/node` 写),无需安装 npm 依赖。
 
 1. 建用户和目录,放代码:
 
    ```sh
-   useradd --system --home /var/lib/echo-guild --shell /usr/sbin/nologin echoguild
-   install -d -o echoguild -g echoguild -m 700 /var/lib/echo-guild
-   install -d /opt/echo-guild
-   # 把 server.mjs store.mjs package.json LICENSE server/ public/ plugins/ 放进 /opt/echo-guild
+   useradd --system --home /var/lib/rallyvox --shell /usr/sbin/nologin rallyvox
+   install -d -o rallyvox -g rallyvox -m 700 /var/lib/rallyvox
+   install -d /opt/rallyvox
+   # 把 server.mjs store.mjs package.json LICENSE server/ public/ plugins/ 放进 /opt/rallyvox
    ```
 
-2. 配置:把 `.env.example` 复制为 `/etc/echo-guild.env`(权限 600),填 `PUBLIC_ORIGIN`、`OWNER_CODE` 等,并加上 `DATA_DIR=/var/lib/echo-guild`、`TRUST_PROXY=1`。
-3. 服务:`deploy/echo-guild.service` 复制到 `/etc/systemd/system/`,然后 `systemctl daemon-reload && systemctl enable --now echo-guild`。模板把整个文件系统设为只读,只有 `/var/lib/echo-guild` 可写;自定义的 `BACKUP_DIR` 不在数据目录里时,要加进 `ReadWritePaths`。
+2. 配置:把 `.env.example` 复制为 `/etc/rallyvox.env`(权限 600),填 `PUBLIC_ORIGIN`、`OWNER_CODE` 等,并加上 `DATA_DIR=/var/lib/rallyvox`、`TRUST_PROXY=1`。
+3. 服务:`deploy/rallyvox.service` 复制到 `/etc/systemd/system/`,然后 `systemctl daemon-reload && systemctl enable --now rallyvox`。模板把整个文件系统设为只读,只有 `/var/lib/rallyvox` 可写;自定义的 `BACKUP_DIR` 不在数据目录里时,要加进 `ReadWritePaths`。
 4. 反向代理:`deploy/nginx.conf` 是 HTTPS 模板,换成自己的域名和证书路径。`/events` 与 `/overlay-events` 已关闭缓冲并把空闲超时放到 1 小时,否则实时推送会卡住或被掐断。
-5. 自动更新(可选):`deploy/echo-guild-pull.sh`、`deploy/echo-guild-deploy.sh` 安装到 `/usr/local/bin/`(去掉 `.sh` 后缀),`echo-guild-pull.service` 与 `.timer` 安装到 systemd。定时器每 2 分钟拉一次版本标签,发现新版本就:校验语法 → 在线备份数据库 → 停服替换代码 → 健康检查,失败自动回滚代码和数据库。`echo-guild-pull.sh` 里的仓库地址与部署密钥路径按自己的改。**这两个脚本更新后要手动同步到服务器**,自动更新不会更新它们自己。
+5. 自动更新(可选):`deploy/rallyvox-pull.sh`、`deploy/rallyvox-deploy.sh` 安装到 `/usr/local/bin/`(去掉 `.sh` 后缀),`rallyvox-pull.service` 与 `.timer` 安装到 systemd。定时器每 2 分钟拉一次版本标签,发现新版本就:校验语法 → 在线备份数据库 → 停服替换代码 → 健康检查,失败自动回滚代码和数据库。`rallyvox-pull.sh` 里的仓库地址与部署密钥路径按自己的改。**这两个脚本更新后要手动同步到服务器**,自动更新不会更新它们自己。
 
 **转发服务的安装与更新**
 
@@ -343,10 +343,10 @@ systemctl enable --now echo-guild-docker-pull.timer
 ```sh
 install -m 755 rallyvox-sfu /usr/local/bin/rallyvox-sfu.new
 mv /usr/local/bin/rallyvox-sfu.new /usr/local/bin/rallyvox-sfu
-systemctl restart echo-guild
+systemctl restart rallyvox
 ```
 
-在 `/etc/echo-guild.env` 里设 `SFU_BIN=/usr/local/bin/rallyvox-sfu` 与 `SFU_PUBLIC_IP=<公网 IP>`。转发服务与服务端的指令格式要配套,升级服务端的版本说明里提到转发服务有改动时,两个一起更新。
+在 `/etc/rallyvox.env` 里设 `SFU_BIN=/usr/local/bin/rallyvox-sfu` 与 `SFU_PUBLIC_IP=<公网 IP>`。转发服务与服务端的指令格式要配套,升级服务端的版本说明里提到转发服务有改动时,两个一起更新。
 
 ## 三、300 人语音:网络与内核
 
@@ -372,7 +372,7 @@ systemctl restart echo-guild
 
 **UDP 缓冲区**
 
-Linux 默认的 UDP 收发缓冲只有约 200KB,几百人同时在线、多人说话时会在内核里丢包。在宿主机上(Docker 部署也是改宿主机)新建 `/etc/sysctl.d/90-echo-guild.conf`:
+Linux 默认的 UDP 收发缓冲只有约 200KB,几百人同时在线、多人说话时会在内核里丢包。在宿主机上(Docker 部署也是改宿主机)新建 `/etc/sysctl.d/90-rallyvox.conf`:
 
 ```ini
 net.core.rmem_max=16777216
@@ -394,31 +394,31 @@ net.core.rmem_default=2097152
 - **手动备份**(服务运行中即可):
 
   ```sh
-  node --disable-warning=ExperimentalWarning /opt/echo-guild/server/backup.mjs /var/lib/echo-guild /root/guild-manual.db
+  node --disable-warning=ExperimentalWarning /opt/rallyvox/server/backup.mjs /var/lib/rallyvox /root/guild-manual.db
   # Docker:
-  docker compose exec echo-guild node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
+  docker compose exec rallyvox node --disable-warning=ExperimentalWarning server/backup.mjs /app/data /app/data/guild-manual.db
   ```
 
 - **Docker 一键备份与恢复**:`sudo rallyvox` 菜单 4 在线热备并拷到宿主机 `<安装目录>/backups/`,菜单 5 选快照一键恢复(自动停服、另存当前库、删掉旧的 `-wal` / `-shm` 后再启动),等同于下面的手动步骤。
-- **发版备份**:自动更新脚本每次部署前先做一次在线备份,存到 `/var/backups/echo-guild/guild-<时间>.db`,保留 5 份。
+- **发版备份**:自动更新脚本每次部署前先做一次在线备份,存到 `/var/backups/rallyvox/guild-<时间>.db`,保留 5 份。
 - **异地存放**:备份默认和数据库在同一块盘上,请用 rsync / scp / 对象存储定期拷走。
 - 不要在服务运行时直接复制 `guild.db`:最近的写入还在 `guild.db-wal` 里,单独复制主文件得到的可能是旧数据甚至损坏的库。
 
 **恢复**(必须先停服,并删掉旧的 `guild.db-wal`、`guild.db-shm`,否则旧日志会被套用到恢复出来的库上):
 
 ```sh
-systemctl stop echo-guild
-rm -f /var/lib/echo-guild/guild.db-wal /var/lib/echo-guild/guild.db-shm
-cp /var/lib/echo-guild/backups/guild-<日期>-<时间>.db /var/lib/echo-guild/guild.db
-chown echoguild:echoguild /var/lib/echo-guild/guild.db
-systemctl start echo-guild
+systemctl stop rallyvox
+rm -f /var/lib/rallyvox/guild.db-wal /var/lib/rallyvox/guild.db-shm
+cp /var/lib/rallyvox/backups/guild-<日期>-<时间>.db /var/lib/rallyvox/guild.db
+chown rallyvox:rallyvox /var/lib/rallyvox/guild.db
+systemctl start rallyvox
 ```
 
 Docker:
 
 ```sh
-docker compose stop echo-guild
-docker compose run --rm --no-deps --entrypoint sh echo-guild -c \
+docker compose stop rallyvox
+docker compose run --rm --no-deps --entrypoint sh rallyvox -c \
   'rm -f /app/data/guild.db-wal /app/data/guild.db-shm && cp /app/data/backups/guild-<日期>-<时间>.db /app/data/guild.db'
 docker compose up -d
 ```
@@ -427,13 +427,13 @@ docker compose up -d
 
 - 在「社区设置 → 外部对接与推送 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
 - `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志。
-- 日志:`journalctl -u echo-guild`;自动更新记录:`journalctl -u echo-guild-pull`。
+- 日志:`journalctl -u rallyvox`;自动更新记录:`journalctl -u rallyvox-pull`。
 
 ## 六、300 人上线前真机验收清单
 
 以下各项在开发机(Windows)上验证不了或只验证了一部分,上线前要在真实环境逐项过一遍。
 
-1. **优雅退出(Linux)**:`systemctl stop echo-guild` 应在 15 秒内结束,日志无报错;停止后数据目录里没有残留的 `guild.db-wal`(或大小为 0),再启动数据完整。再用 `systemctl kill -s SIGINT echo-guild` 试一次,结果相同(`SIGTERM` 与 `SIGINT` 走同一条退出路径)。
+1. **优雅退出(Linux)**:`systemctl stop rallyvox` 应在 15 秒内结束,日志无报错;停止后数据目录里没有残留的 `guild.db-wal`(或大小为 0),再启动数据完整。再用 `systemctl kill -s SIGINT rallyvox` 试一次,结果相同(`SIGTERM` 与 `SIGINT` 走同一条退出路径)。
 2. **转发服务崩溃恢复**:语音频道里有人时执行 `pkill -ABRT rallyvox-sfu` 模拟工作线程 panic。日志应出现「转发服务退出(SIGABRT),2 秒后重启」,客户端几秒内自动重连、语音恢复;诊断接口 `sfu.restarts` 加一。
 3. **公网多人通话与中继兜底**:至少 3 个不同网络(含手机热点)的客户端同时通话,信号格正常;再让其中一个客户端处于屏蔽 UDP 的网络(或临时设 `ICE_RELAY_ONLY=1`),确认经 TURN 中继仍能通话。
 4. **EVE 登录与同步**:在 CCP 开发者后台注册应用、填回调地址,用真实角色走一遍登录、绑定小号、切换主角色,手动同步一次规则,核对身份映射。

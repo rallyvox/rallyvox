@@ -1,0 +1,9 @@
+# RallyVox Docker 部署自动更新(由 rallyvox-docker-pull.timer 触发);安装到 /etc/systemd/system/
+[Unit]
+Description=RallyVox Docker 部署自动更新
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rallyvox-docker-deploy

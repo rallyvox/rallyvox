@@ -35,7 +35,7 @@ Content-Type: application/json
 - 请求体默认最大 32 KB,`sync-batch` 放宽到 256 KB,超出返回 `413 err.tooLarge`。
 - Bot **只能授予** `ca`(子频道管理员)、`ca2`(二级子频道管理员)、`member`、`vip`、`guest`。
 - 已是 `owner` / `vp` / `ma` 的成员受保护:不能被 Bot 移出(403),同步时保留原身份与管辖频道,只刷新昵称、外部身份与权限组(`groups` 以外部系统为准,显式传入时照常刷新),响应带 `protected: true`。社区开了「允许外部接口移出总管理与全频道管理员」后,`DELETE /api/v1/members/:id` 可以移出 / 拉黑 VP 与 MA(见 3.5);频道所有者始终不能被移出,Bot 也始终不能授予、修改或激活这三种身份。
-- 部署时设 `BOT_API_LOCAL_ONLY=1`,Bot API 只答本机或内网直连的请求:带 `X-Forwarded-For` / `X-Real-IP` 头(经反向代理)或来自公网地址的请求在校验令牌之前就返回 `403 err.botLocalOnly`,公网无法探测令牌是否有效。外部系统须绕过反向代理、走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://echo-guild:7419`)。
+- 部署时设 `BOT_API_LOCAL_ONLY=1`,Bot API 只答本机或内网直连的请求:带 `X-Forwarded-For` / `X-Real-IP` 头(经反向代理)或来自公网地址的请求在校验令牌之前就返回 `403 err.botLocalOnly`,公网无法探测令牌是否有效。外部系统须绕过反向代理、走本机或内网地址调用(同机部署用 `http://127.0.0.1:7419`,同一 Docker 网络用 `http://rallyvox:7419`)。
 - 错误统一为 `{ "error": "按社区默认语言的说明", "code": "err.xxx" }`。
 
 | HTTP | code | 含义 |

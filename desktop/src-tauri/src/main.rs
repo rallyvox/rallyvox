@@ -107,23 +107,6 @@ fn config_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir().map(|dir| dir.join("server.txt"))
 }
 
-/// 标识符由 com.echoguild.desktop 改为 app.rallyvox.desktop:新配置目录还不存在、旧目录有 server.txt 时,
-/// 把 server.txt 与 lang.txt 复制过来。只复制不删旧目录,失败就按新用户首次启动处理。
-/// 只在新目录不存在时迁移,免得「更换服务器」删掉 server.txt 后重启又被旧地址填回
-fn migrate_old_config(dir: &Path) {
-    let Some(old) = dir.parent().map(|parent| parent.join("com.echoguild.desktop")) else { return };
-    if dir.exists() || !old.join("server.txt").is_file() {
-        return;
-    }
-    for name in ["server.txt", "lang.txt"] {
-        if old.join(name).is_file() {
-            if let Err(error) = fs::create_dir_all(dir).and_then(|_| fs::copy(old.join(name), dir.join(name))) {
-                eprintln!("无法迁移旧版配置 {name}:{error}");
-            }
-        }
-    }
-}
-
 /// 桌面端界面语言:网页启动与切换语言时经 desktop-lang 同步,保存在同目录 lang.txt
 fn lang_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir().map(|dir| dir.join("lang.txt"))
@@ -350,6 +333,9 @@ fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replaci
         // Windows 用网页自绘的标题栏与右上角三键;macOS 保留系统交通灯(全屏、分屏与系统习惯一致),网页隐藏三键
         .decorations(cfg!(target_os = "macos"))
         .shadow(true)
+        // Tauri 2 默认开启原生文件拖放拦截器,Windows WebView2 下会覆盖 OLE IDropTarget,吞掉网页内全部 HTML5 dragover / drop 事件;
+        // 本客户端不使用 tauri://drag-drop,关闭后恢复网页内拖人、拖频道排序与聊天区拖图,且不影响顶栏 data-tauri-drag-region 与悬浮窗 startDragging()
+        .disable_drag_drop_handler()
         .build()?;
     allow_permissions(&window, server)
 }
@@ -642,9 +628,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![connect, open_mic_settings])
         .setup(move |app| {
             let handle = app.handle().clone();
-            if let Ok(dir) = handle.path().app_config_dir() {
-                migrate_old_config(&dir);
-            }
             let saved = saved_server(&handle);
             let lang = saved_lang(&handle);
             // 待打开的完整地址(唤起链接,或上次连接成功后留下的):与已保存的服务器同源就直接打开;
@@ -747,7 +730,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_layout, deep_link, deep_link_arg, migrate_old_config, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
+        clamp_layout, deep_link, deep_link_arg, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
         server_origin, tray_labels, OverlayLayout,
     };
     use std::{fs, io::{Read, Write}, net::TcpListener};
@@ -758,28 +741,6 @@ mod tests {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     };
-
-    #[test]
-    fn migrates_old_config_only_into_missing_new_dir() {
-        let root = std::env::temp_dir().join(format!("rallyvox-migrate-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (old, new) = (root.join("com.echoguild.desktop"), root.join("app.rallyvox.desktop"));
-        // 旧目录没有 server.txt:不迁移、不建新目录
-        migrate_old_config(&new);
-        assert!(!new.exists());
-        fs::create_dir_all(&old).unwrap();
-        fs::write(old.join("server.txt"), "https://voice.example.com/").unwrap();
-        fs::write(old.join("lang.txt"), "en").unwrap();
-        migrate_old_config(&new);
-        assert_eq!(fs::read_to_string(new.join("server.txt")).unwrap(), "https://voice.example.com/");
-        assert_eq!(fs::read_to_string(new.join("lang.txt")).unwrap(), "en");
-        assert!(old.join("server.txt").is_file(), "旧目录保留");
-        // 「更换服务器」删掉新 server.txt 后重启:新目录已存在,不再填回旧地址
-        fs::remove_file(new.join("server.txt")).unwrap();
-        migrate_old_config(&new);
-        assert!(!new.join("server.txt").exists());
-        fs::remove_dir_all(&root).unwrap();
-    }
 
     #[test]
     fn overlay_layout_round_trips_and_falls_back() {

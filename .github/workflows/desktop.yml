@@ -57,7 +57,7 @@ jobs:
           if ($setup.Count -ne 1) { throw "应恰好有 1 个 NSIS 安装包,实际 $($setup.Count) 个" }
           Copy-Item $setup[0].FullName "$out/RallyVox-$ver-windows-x64-setup.exe"
           # 便携版:主程序改名为 RallyVox.exe 后单独打包
-          Copy-Item target/release/echo-guild-desktop.exe "$portable/RallyVox.exe"
+          Copy-Item target/release/rallyvox-desktop.exe "$portable/RallyVox.exe"
           Compress-Archive -Path "$portable/RallyVox.exe" -DestinationPath "$out/RallyVox-$ver-windows-x64-portable.zip" -Force
           # 校验文件:sha256sum 标准格式(小写 hex、两个空格、裸文件名,LF 换行),下载后可直接 sha256sum -c 核对
           $sums = Get-ChildItem "$out/*" -Include *.exe, *.zip | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }

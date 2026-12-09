@@ -1,10 +1,10 @@
 {
-  "name": "echo-guild",
+  "name": "rallyvox",
   "version": "0.8.3",
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
-  "engines": { "node": ">=22.9.0" },
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server.mjs",
     "check": "node scripts/check.mjs",

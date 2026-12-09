@@ -228,7 +228,7 @@ function voiceStateMark(member) {
 // 说话状态类名:本频道说话为 speaking;优先发言(开着优先发言的频道管理者、喊话、分层喊话、全员广播)再加 shouting(橙色)
 const talkClass = member => (!member.talking ? '' : isPrioritySpeaker(member, roomOf(member), groupDefs(), rooms()) ? 'speaking shouting' : 'speaking');
 function avatar(member, extra = '') {
-  const face = member.avatar ? `<img src="/files/${esc(member.avatar)}" alt="" loading="lazy">` : esc(avatarInitial(member));
+  const face = member.avatar ? `<img src="/files/${esc(member.avatar)}" alt="" loading="lazy" draggable="false">` : esc(avatarInitial(member));
   return `<span class="avatar ${talkClass(member)} ${member.online === false ? 'offline' : ''} ${extra}" style="${avatarStyle(member.name)}" aria-hidden="true">${face}</span>`;
 }
 // 完整显示名(悬停提示用)
@@ -1381,7 +1381,7 @@ function accept(next, incremental = false) {
   }
   // 首次加载:选中服务端已放进的频道(频道记忆)或语音所在的频道,都没有时选接待频道;#c= 直达链接优先
   if (next.guild && !state.member && !pendingRoom) selected = (next.voice?.guildId === next.guild.id ? next.voice.roomId : next.member?.room) || next.guild.reception;
-  if (next.guild && next.guild.accent !== state.guild?.accent) localStorage.setItem('echo-guild-accent', next.guild.accent);
+  if (next.guild && next.guild.accent !== state.guild?.accent) localStorage.setItem('rallyvox-accent', next.guild.accent);
   const previousMessages = state.messages;
   // 新到的 @我 消息:不在看这个频道或窗口不在前台时,弹系统通知
   if (incremental && previousMessages && next.messages !== previousMessages) {
@@ -2361,13 +2361,13 @@ let draggedMembers;
 // 拖频道(频道行本身)与拖成员(成员行)各记各的,数据类型也分开,互不干扰
 let draggedRoom;
 document.addEventListener('dragstart', event => {
-  draggedRoom = event.target.closest('.room-link[draggable="true"]')?.dataset.room;
+  draggedRoom = event.target.closest?.('.room-link[draggable="true"]')?.dataset.room;
   if (draggedRoom) {
     event.dataTransfer.setData('application/x-echo-room', draggedRoom);
     event.dataTransfer.effectAllowed = 'move';
     return;
   }
-  const id = event.target.closest('[draggable="true"][data-member]')?.dataset.member;
+  const id = event.target.closest?.('[draggable="true"][data-member]')?.dataset.member;
   if (!id) return;
   draggedMembers = selectedMembers.has(id) && selectedMembers.size > 1 ? [...selectedMembers] : [id];
   event.dataTransfer.setData('application/x-echo-member', id);
@@ -2378,6 +2378,8 @@ document.addEventListener('dragend', () => {
   draggedRoom = undefined;
   showRoomDrop(null);
 });
+document.addEventListener('dragover', event => { if (!event.defaultPrevented && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'none'; } });
+document.addEventListener('drop', event => { if (!event.defaultPrevented && event.dataTransfer.types.includes('Files')) event.preventDefault(); });
 // 拖频道的落点:目标频道行上 25% / 下 25% 插到它前 / 后(同级排序,显示插入线),中间 50% 移入成为它的子频道(整行高亮);
 // 超过 3 层或挪进自己的子孙时不给落点(规则同服务端,见 model.js 的 canPlaceRoom)
 function roomDrop(event) {

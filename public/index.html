@@ -15,7 +15,7 @@
   <title data-i18n="product.name"></title>
   <script>
     document.documentElement.dataset.theme = localStorage.getItem('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    const accent = localStorage.getItem('echo-accent') || localStorage.getItem('echo-guild-accent');
+    const accent = localStorage.getItem('echo-accent') || localStorage.getItem('rallyvox-accent');
     if (accent) document.documentElement.style.setProperty('--accent', accent);
   </script>
   <link rel="stylesheet" href="/styles.css">

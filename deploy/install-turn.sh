@@ -62,8 +62,8 @@ write_compose() {
   {
     echo '# 由 RallyVox 安装脚本生成(sudo rallyvox 可切换接入方式、开关 TURN 中继)。配置在同目录的 .env'
     echo 'services:'
-    echo '  echo-guild:'
-    echo '    image: ${ECHO_IMAGE}'
+    echo "  $SERVICE:"
+    echo '    image: ${RALLYVOX_IMAGE:-${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}}'
     echo '    restart: unless-stopped'
     echo '    env_file: .env'
     echo '    read_only: true'
@@ -76,7 +76,7 @@ write_compose() {
       echo '  caddy:'
       echo '    image: caddy:2-alpine'
       echo '    restart: unless-stopped'
-      echo '    depends_on: [echo-guild]'
+      echo "    depends_on: [$SERVICE]"
       echo '    ports:'
       echo '      - "80:80"'
       echo '      - "443:443"'
@@ -117,10 +117,10 @@ write_compose() {
 }
 # Caddy 反代:实时推送(SSE)不缓冲
 write_caddyfile() {
-  cat > "$DIR/Caddyfile" <<'CADDY'
-{$DOMAIN} {
+  cat > "$DIR/Caddyfile" <<CADDY
+{\$DOMAIN} {
 	encode gzip
-	reverse_proxy echo-guild:7419 {
+	reverse_proxy $SERVICE:7419 {
 		header_up X-Real-IP {remote_host}
 		flush_interval -1
 	}
