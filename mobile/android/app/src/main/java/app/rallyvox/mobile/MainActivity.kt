@@ -85,11 +85,12 @@ class MainActivity : AppCompatActivity() {
         load(initial)
     }
 
-    // 从服务器列表选了另一个社区:离开当前语音,换地址;点通知回来(不带地址)或选的是同一个社区则原样保留
+    // 通知或最近服务器仍保留当前页面；集合链接每次点击都交给网页定位频道。
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val next = intent.getStringExtra(EXTRA_URL) ?: return
-        if (next != url) load(next)
+        val roomLink = next.substringAfter('#', "").split('&').any { it.startsWith("c=") }
+        if (next != url || roomLink) load(next)
     }
 
     // 登录态(Cookie)及时落盘,进程被杀也不用重新登录

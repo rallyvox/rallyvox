@@ -36,6 +36,22 @@ export const localizedInitialRooms = lang => roomDefaults.map(room => ({
 }));
 export const initialRooms = localizedInitialRooms('zh-CN');
 
+// 社区专属入口与频道直达链接由网页分享和服务端作战通知共用。
+export function guildEntryUrl(origin, slug, domain) {
+  if (!slug) return '';
+  if (!domain) return `${origin}/g/${slug}`;
+  const url = new URL(origin);
+  url.hostname = `${slug}.${domain}`;
+  return url.origin;
+}
+
+export function channelLink(origin, id, slug, domain, roomNum, invite = '') {
+  const url = new URL(guildEntryUrl(origin, slug, domain) || origin);
+  if (!slug) url.searchParams.set('guild', id);
+  url.hash = `${invite ? `invite=${encodeURIComponent(invite)}&` : ''}c=${roomNum}`;
+  return url.href;
+}
+
 // ===== 频道层级:最多 3 层(深度 0 顶级、1 二级、2 三级);rooms 为该社区的全部频道 =====
 export const maxRoomDepth = 2;
 // 祖先链 [上级, 上上级],seen 防环

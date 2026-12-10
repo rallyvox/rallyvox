@@ -1,8 +1,8 @@
 // 作战通知:发布、响应、催促 / 结束、到点提醒,以及六平台官方群机器人外推
 import { randomUUID } from 'node:crypto';
 import { t } from '../public/i18n.js';
-import { canPublishAlerts, canSeeRoom, hasPerm, isGlobal, isSecretGroup, manages, roles, roomDescendants, ruleGroups } from '../public/model.js';
-import { alertCounts, alertFull, alertView, alertVisible, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, persist, persistGuild, presence, registerLimiter, reject, reply, requestOrigin, sent, streams, tell, termParams, text, withLog } from './core.mjs';
+import { canPublishAlerts, canSeeRoom, channelLink, hasPerm, isGlobal, isSecretGroup, manages, roles, roomDescendants, ruleGroups } from '../public/model.js';
+import { alertCounts, alertFull, alertView, alertVisible, baseDomain, data, event, flushNotify, guarded, guildData, guildLang, guildView, guildZone, limitMember, notify, persist, persistGuild, presence, registerLimiter, reject, reply, requestOrigin, sent, streams, tell, termParams, text, withLog } from './core.mjs';
 
 // ===== 作战通知 =====
 const alertLife = 2 * 3_600_000;
@@ -72,7 +72,7 @@ function alertText(g, alert, base) {
   return [
     zh ? `【${tag}】${alert.title}` : `[${tag}] ${alert.title}`,
     line('alert.gather', room?.name || ''), line('alert.start', when), alert.note,
-    line('alert.join', `${base}/#c=${room?.num || ''}`),
+    line('alert.join', channelLink(base, g.id, g.settings.slug, baseDomain(), room.num)),
   ].filter(Boolean).join('\n');
 }
 

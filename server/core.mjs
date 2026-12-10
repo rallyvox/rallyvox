@@ -877,7 +877,7 @@ export function snapshot(id, g, lookup = sharedLookup(g), skip = {}) {
   const altUserIds = canViewAudit(self, groups) ? altGroups(g).ids : undefined;
   // 自定义身份显示名只随本社区成员的快照下发(未登录、非成员与临时访客拿不到,也不进公开的 /i18n.js)
   const guild = g.settings.roleNames && !self.temp ? { ...shared.guild, roleNames: g.settings.roleNames } : shared.guild;
-  return { ...shared, guild, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, externalPolicy, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
+  return { ...shared, guild, publicOrigin: origin, ...(privacy && { rooms: privacy.rooms, members: privacy.members, groups: privacy.groups }), member: self, reads, webhooks, plugins, botTokens, externalPolicy, altUserIds, messages, alerts, invites, bans, logs, iceServers: iceFor(id), ...personal };
 }
 
 export const sharedLists = ['members', 'rooms'];

@@ -29,6 +29,14 @@ const guild = { reception: 'lobby' };
 let seq = 0;
 const who = (role, extra = {}) => ({ id: `u${++seq}`, role, groups: [], ...extra });
 
+test('频道直达链接保留目标社区、对外端口与可选邀请码', () => {
+  const origin = 'https://voice.example.org:8443';
+  assert.equal(model.channelLink(origin, 'a', 'alpha', 'example.org', 1001), 'https://alpha.example.org:8443/#c=1001');
+  assert.equal(model.channelLink(origin, 'a', 'alpha', '', 1001), `${origin}/g/alpha#c=1001`);
+  assert.equal(model.channelLink(origin, 'a', '', 'example.org', 1001), `${origin}/?guild=a#c=1001`);
+  assert.equal(model.channelLink(origin, 'b', '', '', 1001, 'code+1'), `${origin}/?guild=b#invite=code%2B1&c=1001`);
+});
+
 describe('马甲层级与管理权限', () => {
   test('assignable:OW 可发 OW 以外全部身份;VP / MA 只发 CA 及以下;CA 只发 CA2 及以下;CA2 与普通成员不能发;对同级或上级一律不行', () => {
     assert.deepEqual(assignable('owner', 'member'), ['vp', 'ma', 'ca', 'ca2', 'member', 'vip', 'guest']);

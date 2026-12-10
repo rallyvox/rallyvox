@@ -1,5 +1,5 @@
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
-import { canBanMembers, canManageInvites, canManageRoom, canViewAudit, groupPermissions, hasPerm } from '../model.js';
+import { canBanMembers, canManageInvites, canManageRoom, canViewAudit, channelLink, groupPermissions, hasPerm } from '../model.js';
 import { canPlaceRoom, maxRoomDepth, roomAncestors, roomDepth, scopeFits, sortRooms, underHidden } from '../model.js';
 import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom, hasPeekRule, hasSeeRule, isGlobal, manages, modes, rank, roles, ruleGroups, visibilityRoles, canUseNameColor, hoursToNext, nameColors } from '../model.js';
 import { t, termFor } from '../i18n.js';
@@ -372,7 +372,8 @@ export function initDialogs(ctx) {
   let shareInvite = '';
   function shareContent() {
     const room = rooms().find(item => item.id === ctx.selected);
-    const link = `${inviteBase(ctx.state.guild.slug)}#${shareInvite ? `invite=${encodeURIComponent(shareInvite)}&` : ''}c=${room.num}`;
+    const { guild, baseDomain, publicOrigin } = ctx.state;
+    const link = channelLink(publicOrigin || location.origin, guild.id, guild.slug, baseDomain, room.num, shareInvite);
     return tr('app.share.content', { name: ctx.state.guild.name, number: ctx.state.guild.number, room: room.name, id: room.num, description: room.description ? `\n${room.description}` : '', action: tr(shareInvite ? 'app.share.join' : 'app.share.open'), link });
   }
   function openShare() {

@@ -1,5 +1,5 @@
 import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, canRecordVoice, hasPerm } from './model.js';
-import { canPlaceRoom, holdsReception, maxRoomDepth, roomDepth, roomDescendants, sortRooms } from './model.js';
+import { canPlaceRoom, guildEntryUrl, holdsReception, maxRoomDepth, roomDepth, roomDescendants, sortRooms } from './model.js';
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
@@ -1947,16 +1947,17 @@ document.addEventListener('click', event => {
 });
 // 直达链接:#c=子频道数字 ID
 let pendingRoom = Number(new URLSearchParams(location.hash.slice(1)).get('c')) || 0;
+let pendingRoomGuild;
 let pendingJoin;
 function openPendingRoom() {
-  if (pendingRoom && state.rooms) {
+  if (pendingRoom && state.member && !linkInvite && (!pendingRoomGuild || state.guild?.id === pendingRoomGuild)) {
     const room = state.rooms.find(item => item.num === pendingRoom);
     pendingRoom = 0;
     if (room) {
       selected = room.id;
       pendingJoin = room.id;
       notify(tr('app.room.located', { room: room.name }));
-    }
+    } else notify(tr('err.roomMissing'));
     history.replaceState(null, '', location.pathname);
   }
   // 登录并连上实时推送后,自动进入直达链接的语音频道
@@ -1965,6 +1966,10 @@ function openPendingRoom() {
   pendingJoin = undefined;
   if (room && state.member.room !== room.id && canEnter(state.member, room, state.guild, rooms())) enterRoom(room.id);
 }
+// 已打开的页面又收到同一入口的频道链接，浏览器只触发 hashchange。
+addEventListener('hashchange', () => {
+  if (new URLSearchParams(location.hash.slice(1)).has('c')) location.reload();
+});
 
 // ===== 登录窗口 =====
 let promptedAccount = false;
@@ -2004,7 +2009,7 @@ let portal = null;
 // 独立门户:经子域名访问且该社区开了独立门户,隐藏社区栏(站长改由顶栏盾牌进站长管理)
 const standalone = () => Boolean(portal?.viaHost && portal.standalone);
 // 社区专属网址:配了根域名用子域名(沿用当前协议与端口),否则用本站的 /g/<slug>;没设前缀为空串
-const guildUrl = (slug, domain = state.baseDomain) => (!slug ? '' : domain ? `${location.protocol}//${slug}.${domain}${location.port ? `:${location.port}` : ''}` : `${location.origin}/g/${slug}`);
+const guildUrl = (slug, domain = state.baseDomain) => guildEntryUrl(location.origin, slug, domain);
 // 临时访客链接:#temp=<码>,未登录时显示极简访客入口(社区名、目标频道、昵称与「加入语音」)
 let linkTemp = new URLSearchParams(location.hash.slice(1)).get('temp');
 const linkQuery = linkTemp ? `temp=${encodeURIComponent(linkTemp)}` : linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
@@ -2147,8 +2152,14 @@ bindForm('#email-change-form', async values => {
 // 取目标社区不用 api()(它带的 X-Guild-Id 比 ?guild= 优先)
 const stateOf = guildId => fetch(`/api/state?guild=${encodeURIComponent(guildId)}`).then(response => response.json());
 async function enterPortal(next) {
-  if (!portal || !next.account || next.account.temp || linkInvite) return next;
-  if (next.guild?.id !== portal.guildId) next = await stateOf(portal.guildId);
+  const target = pageGuild || portal?.guildId;
+  if (!target || !next.account || next.account.temp || linkInvite) return next;
+  if (next.guild?.id !== target) next = await stateOf(target);
+  if (next.guild.id !== target) {
+    pendingRoom = 0;
+    notify(tr('err.guildMissing'));
+    return next;
+  }
   if (next.member) return next;
   accept(next);
   if (!next.guild.publicJoin) notify(tr('app.portal.private', { name: next.guild.name }));
@@ -2159,6 +2170,7 @@ async function enterPortal(next) {
       notify(error.message);
     }
   }
+  pendingRoom = 0;
   return next.guilds?.length ? stateOf(next.guilds[0].id) : next;
 }
 async function signedIn(result) {
@@ -2980,6 +2992,7 @@ async function joinGuild(raw) {
   const next = await api('/api/guilds/join', joinPayload(raw));
   await enterGuild(next);
   notify(tr('app.guilds.joined', { name: next.guild.name }));
+  return next.guild.id;
 }
 const guildAddDialog = $('#guild-add-dialog');
 function showGuildTab(tab) {
@@ -3082,12 +3095,22 @@ $('#empty-logout').onclick = logout;
 // 已登录时打开带邀请码的链接:先看是哪个社区,确认后加入并切过去。已是该社区成员(或邀请码无效,服务端回的是自己的社区)时不问,直接交给加入接口
 async function acceptInviteLink() {
   const code = linkInvite;
-  linkInvite = null;
-  history.replaceState(null, '', location.pathname);
-  // 不带 X-Guild-Id(它比 ?invite= 优先),让服务端按邀请码找社区
-  const target = await fetch(`/api/state?invite=${encodeURIComponent(code)}`).then(response => response.json()).catch(() => null);
-  if (!target?.member && !await confirmBox(tr('app.guilds.inviteConfirm', { name: target?.guild?.name || '' }))) return;
-  await joinGuild(`#invite=${encodeURIComponent(code)}`).catch(error => notify(error.message));
+  try {
+    // 不带 X-Guild-Id，让服务端按邀请码找社区。加入确认前保留目标频道。
+    const target = await fetch(`/api/state?invite=${encodeURIComponent(code)}`).then(response => response.json());
+    if (!target.member && !await confirmBox(tr('app.guilds.inviteConfirm', { name: target.guild.name }))) {
+      pendingRoom = 0;
+      return;
+    }
+    pendingRoomGuild = await joinGuild(`#invite=${encodeURIComponent(code)}`);
+  } catch (error) {
+    pendingRoom = 0;
+    notify(error.message);
+  } finally {
+    linkInvite = null;
+    history.replaceState(null, '', location.pathname);
+    openPendingRoom();
+  }
 }
 
 document.addEventListener('contextmenu', event => {
@@ -3765,9 +3788,10 @@ const {
 ({ isMobile, setTab, renderMobile } = Object.assign(ctx, initMobile(ctx)));
 
 render();
-api(pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => {
+api(pageGuild ? `/api/state?guild=${encodeURIComponent(pageGuild)}` : pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => {
   hubDomain = next.hubDomain || '';
   portal = next.portal || null;
+  pendingRoomGuild = pageGuild || portal?.guildId;
   // 未登录又是点具体社区的链接进来的:换成目标社区的公开资料给登录页展示
   if (!next.account && linkQuery) next = await api(`/api/state?${linkQuery}`);
   next = await enterPortal(next);
