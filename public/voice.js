@@ -100,6 +100,7 @@ export class Voice {
     this.micMuted = false;
     this.micOpening = false;
     this.micDefaultKey = '';
+    this.micUsingFallback = false;
     this.onMicEnded = null;
     // 语音受阻:进了语音却一路都没连上(见 checkBlocked)
     this.voiceBlocked = false;
@@ -533,6 +534,16 @@ export class Voice {
     return item?.groupId || item?.label ? `${item.groupId || ''}|${item.label || ''}` : '';
   }
 
+  async inputNeedsRecovery(deviceId) {
+    if (deviceId) {
+      if (!this.micUsingFallback) return false;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices.some(device => device.kind === 'audioinput' && device.deviceId === deviceId);
+    }
+    const key = await this.defaultInputKey();
+    return Boolean(key && key !== this.micDefaultKey);
+  }
+
   async openMic(noise, deviceId) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t(currentLanguage(), 'voice.secureContext'));
     if (this.mic?.readyState === 'live') return;
@@ -546,7 +557,7 @@ export class Voice {
       this.preloadChain(rnnoise);
       // 强力降噪开着就关掉浏览器自带的噪声抑制(不管本机存的勾选值):两层叠加会吞人声、压低响度
       const audio = { echoCancellation, noiseSuppression: rnnoise ? false : noiseSuppression, autoGainControl, channelCount: 1 };
-      let stream;
+      let stream, usingFallback = false;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
       } catch (error) {
@@ -554,6 +565,7 @@ export class Voice {
         // 选定的设备已拔出或失效:改用系统默认设备再试一次
         if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error;
         stream = await navigator.mediaDevices.getUserMedia({ audio });
+        usingFallback = true;
       }
       if (epoch !== this.micEpoch) return stream.getTracks().forEach(track => track.stop());
       localStorage.setItem('rv-mic-granted', '1');
@@ -573,6 +585,7 @@ export class Voice {
       }
       this.chain = chain;
       this.micDefaultKey = defaultKey;
+      this.micUsingFallback = usingFallback;
       this.mic = mic;
       this.mic.enabled = false;
       // 提示音用的上下文,开麦时确保已唤醒
@@ -958,6 +971,7 @@ export class Voice {
     const raw = this.raw;
     this.raw = null;
     this.micDefaultKey = '';
+    this.micUsingFallback = false;
     raw?.stop();
     this.dropChain(this.chain);
     this.chain = null;

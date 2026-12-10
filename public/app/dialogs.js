@@ -1125,24 +1125,24 @@ export function initDialogs(ctx) {
   let micRecoveryTimer;
   function scheduleMicRecovery() {
     clearTimeout(micRecoveryTimer);
-    const raw = voice.raw;
-    if (!raw) return;
+    if (!voice.raw && !voice.micOpening) return;
+    const epoch = voice.micEpoch;
     const timer = micRecoveryTimer = setTimeout(async () => {
-      if (voice.raw !== raw) return;
+      if (epoch !== voice.micEpoch) return;
       if (voice.micOpening) {
-        // 设备可能在加载降噪或默认签名期间切换。开麦失败由发起方提示。
+        // 插回可能发生在默认麦仍在打开时，等这次采集完成再判断。
         try { await voice.micPending; } catch { return; }
-        if (timer !== micRecoveryTimer || voice.raw !== raw) return;
+        if (timer !== micRecoveryTimer || epoch !== voice.micEpoch) return;
       }
+      const raw = voice.raw;
+      if (!raw) return;
       if (raw.readyState !== 'ended') {
-        if (settings.audioIn || voice.mic?.readyState !== 'live') return;
-        let key;
+        if (voice.mic?.readyState !== 'live') return;
         try {
-          key = await voice.defaultInputKey();
+          if (!await voice.inputNeedsRecovery(settings.audioIn)) return;
         } catch (error) {
           return notify(error.message);
         }
-        if (!key || key === voice.micDefaultKey) return;
       }
       // 枚举期间可能又有设备事件,或用户已经离开、停试麦、手动换麦。
       if (timer !== micRecoveryTimer || voice.raw !== raw) return;
