@@ -23,6 +23,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
   grid-area: view; display: flex; position: static; width: auto; min-width: 0; min-height: 0; border: 0; box-shadow: none; visibility: hidden;
 }
 .app[data-tab='channels'] .sidebar, .app[data-tab='chat'] .main, .app[data-tab='members'] .roster { visibility: visible; }
+.pane-resizer { display: none; }
 /* 社区栏:只在频道页出现,窄条贴左与侧栏并排(参照 Discord / KOOK 手机端);聊天、成员页把整个宽度留给内容 */
 .guild-rail { grid-area: view; justify-self: start; z-index: 1; width: 52px; visibility: hidden; }
 .app[data-tab='channels'] .guild-rail { visibility: visible; }
@@ -39,7 +40,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .brand strong { overflow: hidden; text-overflow: ellipsis; }
 /* 连接状态只留一个小圆点 */
 .status { gap: 0; font-size: 0; }
-#guild-number, #roster-toggle, #roster-open, #roster-close, #invites-open, .room-head .desc, .room-head .crumb { display: none; }
+#guild-number, #roster-toggle, #roster-open, #invites-open, .room-head .desc, .room-head .crumb { display: none; }
 .title-actions { gap: 0; }
 .title-actions .tb-button, #alerts-open { width: 36px; height: 38px; }
 .title-actions .tb-button.lang-toggle { width: auto; }
@@ -126,13 +127,14 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .room-join { opacity: .6; }
 .room-join:active { background: var(--green-soft); color: var(--green-strong); opacity: 1; }
 .branch:has(> .room-join) > .room-link { padding-right: 46px; }
-.tree-member { min-height: 32px; gap: 9px; margin-left: 20px; padding: 0 12px 0 14px; border-left: 1.5px solid var(--line); font-size: var(--fs-sm); }
+.tree-member { --avatar-indent: 22px; min-height: 32px; gap: 9px; margin-left: 20px; padding-right: 12px; border-left: 1.5px solid var(--line); font-size: var(--fs-sm); }
 .tree-member .avatar { --size: 20px; }
 .speak-wave svg { width: 16px; height: 16px; }
 
 /* ===== 七、成员 Tab ===== */
 .members { padding-bottom: calc(12px + var(--safe-b)); overscroll-behavior: contain; }
 .member-row { min-height: 52px; }
+.roster .side-head { height: 40px; }
 .roster .side-head .ghost-icon { width: 38px; height: 38px; }
 /* 「右键成员可管理」是给鼠标看的;手机上点成员就是底部资料抽屉 */
 .roster-tip { display: none; }

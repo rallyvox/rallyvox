@@ -33,6 +33,11 @@ export function initDialogs(ctx) {
   };
 
   // 管理日志(MA 及以上)
+  function formatModLog(log) {
+    const action = log.actionCode ? t(ctx.lang, log.actionCode, ctx.withRoleNames(log.actionParams)) : log.action;
+    const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, ctx.withRoleNames(entry.params))).join(tr('app.list.separator')) : log.detail;
+    return { action, detail };
+  }
   function renderLogs() {
     $('#logs-open').toggleAttribute('hidden', !ctx.state.logs);
     if (!ctx.state.logs) {
@@ -41,8 +46,7 @@ export function initDialogs(ctx) {
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     setHtml($('#log-list'), ctx.state.logs.length ? [...ctx.state.logs].reverse().map(log => {
-      const action = log.actionCode ? t(ctx.lang, log.actionCode, ctx.withRoleNames(log.actionParams)) : log.action;
-      const detail = log.details ? log.details.map(entry => t(ctx.lang, entry.code, ctx.withRoleNames(entry.params))).join(tr('app.list.separator')) : log.detail;
+      const { action, detail } = formatModLog(log);
       return `<div class="ban-row"><div><strong>${nameClip(log.actorName)} ${esc(action)}${log.targetName ? ` ${nameClip(log.targetName)}` : ''}</strong><small>${date.format(log.at)}${detail ? ` · ${esc(detail)}` : ''}</small></div></div>`;
     }).join('') : `<p class="empty">${tr('app.logs.empty')}</p>`);
   }
@@ -1449,7 +1453,7 @@ export function initDialogs(ctx) {
   };
 
   return {
-    renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
+    renderBans, renderLogs, formatModLog, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
       openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
     openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups, micError,
   };

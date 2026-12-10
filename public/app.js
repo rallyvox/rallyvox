@@ -221,7 +221,7 @@ const roleIcon = member => `<span class="role-icon" style="--badge:${roles[membe
 // 临时访客:频道树与成员列表里的短标签,悬停给到期时间
 const tempTag = member => (member.temp ? `<span class="mode-tag" title="${esc(tr('app.temp.tagTip', { time: new Intl.DateTimeFormat(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(member.temp.expiresAt) }))}">${tr('app.temp.tag')}</span>` : '');
 const mutedMark = (member, room) => ((room ? isMutedIn(member, room, rooms()) : member.muted || member.mutedIn?.length) ? `<span class="muted-mark" title="${tr('app.member.muted')}" aria-label="${tr('app.member.muted')}">${icon('chat-off')}</span>` : '');
-// 闭麦 / 闭听小标(频道树与舞台的语音成员,头像后、昵称前):闭听优先只显示一个;本人按本机状态即时显示,不等推送回来
+// 闭麦 / 闭听小标:闭听优先只显示一个;本人按本机状态即时显示,不等推送回来
 function voiceStateMark(member) {
   const own = member.id === state.member?.id;
   const key = (own ? voice.deafened : member.deafened) ? 'deafened' : (own ? !voice.micActive : member.selfMuted) ? 'selfMuted' : '';
@@ -431,7 +431,7 @@ function renderTree() {
     // 收起时本频道的人与子频道一起隐藏
     if (open) {
       for (const member of occupants) {
-        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${recordMark(member)}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${voiceStateMark(member)}${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${recordMark(member)}${mutedMark(member, room)}${roleIcon(member)}</div>` });
       }
       children.push(...kids.map(kid => row(kid, depth + 1)));
     }
@@ -476,6 +476,117 @@ function renderRoster() {
   }
   patchRows($('#members'), rows);
 }
+
+// 日志仅保留当前 Tab 的记录。切视角先清空，再把请求期间收到的实时条目并入服务端分页。
+let rosterLogRun = 0;
+let rosterFeed = null;
+const rosterLogLimit = 200;
+
+function renderRosterLogs() {
+  if (!rosterFeed) return;
+  const { scope, roomId, items, more, loading, error } = rosterFeed;
+  const bar = $('#roster-logs-scope');
+  const scopeText = scope === 'all' ? tr('ui.allChannels') : scope === 'room' ? tr('app.roster.thisChannel', { room: roomName(roomId) }) : '';
+  setText(bar, scopeText);
+  bar.hidden = !scopeText;
+  const list = $('#roster-logs');
+  const today = new Date().toDateString();
+  rosterFeed.day = today;
+  const pad = value => String(value).padStart(2, '0');
+  const rows = (scope && scope !== 'none' ? items : []).map(item => {
+    const date = new Date(item.at);
+    const day = date.toDateString() === today ? '' : `${pad(date.getMonth() + 1)}/${pad(date.getDate())} `;
+    const time = `${day}${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    let text;
+    if (item.kind === 'voice') {
+      const action = tr(item.action === 'move' ? 'app.voiceLog.from' : `app.voiceLog.${item.action}`, { from: item.fromRoomName, room: item.roomName });
+      text = `${item.userName} · ${action}`;
+    } else {
+      const { action, detail } = formatModLog(item);
+      text = [item.actorName, action, item.targetName].filter(Boolean).join(' ') + (detail ? ` · ${detail}` : '');
+    }
+    return { key: item.id, html: `<div class="rl-row"><time class="rl-time" datetime="${date.toISOString()}">${time}</time><span>${esc(text)}</span></div>` };
+  });
+  if (!rows.length && (scope || error)) {
+    const message = error || tr(scope === 'none' ? 'app.roster.joinForLogs' : 'app.roster.noLogs');
+    rows.push({ key: 'empty', html: `<p class="empty">${esc(message)}</p>` });
+  }
+  const atTop = list.scrollTop === 0;
+  patchRows(list, rows);
+  if (atTop) list.scrollTop = 0;
+  const button = $('#roster-logs-more');
+  button.hidden = !more;
+  button.disabled = loading;
+}
+
+async function loadRosterLogs(older = false) {
+  const run = ++rosterLogRun;
+  if (!older) {
+    rosterFeed = { items: [], more: false };
+    $('#roster-logs').scrollTop = 0;
+  }
+  const feed = rosterFeed;
+  const previous = feed.items;
+  const last = older && previous.at(-1);
+  feed.loading = Boolean(state.member);
+  renderRosterLogs();
+  if (!state.member) return;
+  try {
+    const query = last ? `?before=${encodeURIComponent(`${last.at}:${last.id}`)}` : '';
+    const result = await api(`/api/roster-logs${query}`);
+    if (run !== rosterLogRun) return;
+    if (older && (feed.scope !== result.scope || feed.roomId !== result.roomId)) return loadRosterLogs();
+    const merged = new Map([...previous, ...feed.items, ...result.items].map(item => [item.id, item]));
+    const sorted = [...merged.values()].sort((a, b) => messageOrder(b, a));
+    // 主动向前翻页时保留较旧端，实时更新时保留最新端；截断的旧记录仍可按游标继续取。
+    feed.items = result.scope === 'none' ? [] : older ? sorted.slice(-rosterLogLimit) : sorted.slice(0, rosterLogLimit);
+    feed.more = result.scope !== 'none' && (result.more || (!older && (feed.more || sorted.length > rosterLogLimit)));
+    feed.scope = result.scope;
+    feed.roomId = result.roomId;
+    feed.error = '';
+  } catch (error) {
+    if (run !== rosterLogRun) return;
+    feed.error = error.message;
+    notify(error.message);
+  } finally {
+    if (run === rosterLogRun) {
+      feed.loading = false;
+      renderRosterLogs();
+    }
+  }
+}
+
+function selectRosterTab(tab) {
+  const logs = tab.dataset.rosterTab === 'logs';
+  if (logs === Boolean(rosterFeed)) return;
+  for (const button of document.querySelectorAll('[data-roster-tab]')) {
+    button.setAttribute('aria-selected', String(button === tab));
+    button.tabIndex = button === tab ? 0 : -1;
+  }
+  for (const node of document.querySelectorAll('#members, .roster-tip, .roster .legend')) node.hidden = logs;
+  $('#roster-logs-panel').hidden = !logs;
+  if (logs) loadRosterLogs();
+  else {
+    ++rosterLogRun;
+    rosterFeed = null;
+    $('#roster-logs').replaceChildren();
+    $('#roster-logs-scope').textContent = '';
+  }
+}
+const rosterTabs = $('.roster-tabs');
+rosterTabs.onclick = event => {
+  const tab = event.target.closest('[data-roster-tab]');
+  if (tab) selectRosterTab(tab);
+};
+rosterTabs.onkeydown = event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const [members, logs] = rosterTabs.querySelectorAll('button');
+  const tab = event.key === 'Home' ? members : event.key === 'End' || event.target === members ? logs : members;
+  tab.focus();
+  selectRosterTab(tab);
+};
+$('#roster-logs-more').onclick = () => loadRosterLogs(true);
 
 // 语音受阻的轻提示:每进一次语音频道最多自动弹一次(记着弹过的频道,离开语音后清空)
 let blockedNoticeRoom = null;
@@ -647,6 +758,7 @@ function renderQueue(room, joined) {
 
 // 麦序倒计时:每秒刷新;重画之后立刻再填一次,不留空白(行的 HTML 里不带数字,才不会每秒重建麦序面板)
 function fillMicTime() {
+  if (rosterFeed?.items.length && rosterFeed.day !== new Date().toDateString()) renderRosterLogs();
   for (const node of document.querySelectorAll('[data-ends]')) {
     const left = Math.max(0, Math.round((Number(node.dataset.ends) - Date.now() - clockOffset) / 1000));
     node.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
@@ -673,6 +785,7 @@ function render() {
     document.documentElement.lang = lang;
     translatePage(document, lang, { term });
     renderLegend();
+    renderRosterLogs();
     if ($('#settings-dialog').open) renderSettings();
     if ($('#guild-dialog').open) $('#guild-intro-view').textContent = state.guild.intro || tr('app.guild.noIntro');
   }
@@ -1400,7 +1513,7 @@ new ResizeObserver(([entry]) => {
   positionProfile();
 }).observe($('.statusbar'));
 
-function accept(next, incremental = false) {
+function accept(next, incremental = false, reopenedStream = false) {
   // 已登录(含靠 Cookie 自动登录)时记下用户名,退出后登录页自动填好
   if (next.account?.username) localStorage.setItem(usernameKey, next.account.username);
   const room = next.member?.room;
@@ -1460,7 +1573,16 @@ function accept(next, incremental = false) {
   for (const [room, at] of [...sentReads, ...pendingReads]) {
     if (next.reads && at > (next.reads[room] || 0)) next = { ...next, reads: { ...next.reads, [room]: at } };
   }
+  const previous = state;
   state = next;
+  if (rosterFeed) {
+    // rooms / groups 已由服务端按本人权限裁剪，撤回可见权限后旧页也要清空。
+    const idsChanged = (a, b) => a !== b && (a?.length !== b?.length || a?.some((item, i) => item.id !== b[i].id));
+    if (reopenedStream || previous.guild?.id !== next.guild?.id || previousMember !== next.member?.id
+        || previous.member?.room !== next.member?.room || previous.member?.role !== next.member?.role || previous.superAdmin !== next.superAdmin
+        || idsChanged(previous.rooms, next.rooms) || idsChanged(previous.groups, next.groups)) loadRosterLogs();
+    else if (previous.rooms !== next.rooms || previous.guild?.roleNames !== next.guild?.roleNames) renderRosterLogs();
+  }
   if (enteredRoom) {
     const room = roomOf(next.member);
     const seenKey = `echo-notice-seen-${room.id}`;
@@ -1607,13 +1729,24 @@ function connectEvents() {
   events.addEventListener('state', message => {
     connected = true;
     retryCount = 0;
-    accept(JSON.parse(message.data));
+    accept(JSON.parse(message.data), false, true);
     if (state.member.room && navigator.userActivation?.hasBeenActive === false) {
       if ($('#notice').hidden) notify(tr('app.voice.unlockAudio'));
       window.addEventListener('pointerdown', resumeAudio, { once: true });
     }
   });
   events.addEventListener('patch', message => accept(applyPatch(state, JSON.parse(message.data)), true));
+  events.addEventListener('roster-log', message => {
+    const { guildId, item } = JSON.parse(message.data);
+    const feed = rosterFeed;
+    if (!feed || feed.scope === 'none' || guildId !== state.guild?.id || feed.items.some(row => row.id === item.id)) return;
+    feed.items = [item, ...feed.items].sort((a, b) => messageOrder(b, a));
+    if (feed.items.length > rosterLogLimit) {
+      feed.items.pop();
+      feed.more = true;
+    }
+    if (feed.scope) renderRosterLogs();
+  });
   events.addEventListener('dm', message => receiveDm(JSON.parse(message.data)));
   events.addEventListener('typing', message => receiveTyping(JSON.parse(message.data)));
   events.addEventListener('alert', message => receiveAlert(JSON.parse(message.data)));
@@ -2770,8 +2903,11 @@ function renderRail() {
   $('#guild-rail').hidden = !list;
   $('#admin-top').hidden = !(standalone() && state.superAdmin);
   setTip($('#admin-top'), tr('ui.adminTitle'));
-  $('.app').classList.toggle('has-rail', Boolean(list));
-  $('.app').classList.toggle('no-guild', Boolean(list && !list.length));
+  if (paneApp.classList.contains('has-rail') !== Boolean(list)) {
+    paneApp.classList.toggle('has-rail', Boolean(list));
+    fitPaneWidths();
+  }
+  paneApp.classList.toggle('no-guild', Boolean(list && !list.length));
   if (!list) return;
   setTip($('#guild-add-open'), tr('app.guilds.add'));
   // 站长入口:只有站长看得到
@@ -3306,24 +3442,95 @@ for (const button of [$('#lang-toggle'), ...document.querySelectorAll('[data-lan
   button.onclick = () => setLanguage(lang === 'en' ? 'zh-CN' : 'en');
 }
 
-// 成员列表显隐:宽屏为收起,窄屏为抽屉
+// 两侧各 200px、聊天区 360px、社区栏 56px 均放得下时，右栏占独立网格列。
+const paneApp = $('.app');
+const rosterDocked = matchMedia('(min-width: 816px)');
 const rosterWide = matchMedia('(min-width: 1081px)');
 const rosterOpen = $('#roster-open');
 const rosterToggle = $('#roster-toggle');
+const paneDefaults = { side: 248, roster: 232 };
+const paneWidths = { ...paneDefaults };
+const clampPane = (width, max = 420) => Math.max(200, Math.min(420, max, Math.round(width)));
+try {
+  const saved = JSON.parse(localStorage.getItem('echo-pane-widths'));
+  for (const pane of Object.keys(paneWidths)) {
+    if (Number.isFinite(saved?.[pane])) paneWidths[pane] = clampPane(saved[pane]);
+  }
+} catch { /* 本机记录损坏时使用默认栏宽 */ }
+
+const paneSpace = () => window.innerWidth - parseFloat(getComputedStyle(paneApp).getPropertyValue('--rail-w')) - 360;
+const bothPanesDocked = () => rosterDocked.matches && !paneApp.classList.contains('no-roster');
+function fitPaneWidths() {
+  if (window.innerWidth <= 680) return;
+  const space = paneSpace();
+  const both = bothPanesDocked();
+  // 空间不足时平分可用宽度；一侧用不满半数时，余量给另一侧。窗口变化保留本机偏好。
+  const roster = both ? clampPane(paneWidths.roster, space - Math.min(paneWidths.side, Math.floor(space / 2))) : paneWidths.roster;
+  const side = clampPane(paneWidths.side, space - (both ? roster : 0));
+  paneApp.style.setProperty('--side-w', `${side}px`);
+  paneApp.style.setProperty('--roster-w', `${roster}px`);
+}
+for (const handle of paneApp.querySelectorAll('.pane-resizer')) {
+  const pane = handle.dataset.pane;
+  const other = $(pane === 'side' ? '.roster' : '.sidebar');
+  let drag;
+  const resize = width => {
+    const max = bothPanesDocked() ? paneSpace() - other.getBoundingClientRect().width : pane === 'side' ? paneSpace() : 420;
+    const applied = clampPane(width, max);
+    paneApp.style.setProperty(`--${pane}-w`, `${applied}px`);
+    return applied;
+  };
+  const save = width => {
+    paneWidths[pane] = width;
+    localStorage.setItem('echo-pane-widths', JSON.stringify(paneWidths));
+  };
+  handle.onpointerdown = event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    handle.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, x: event.clientX, width: handle.parentElement.getBoundingClientRect().width };
+    handle.classList.add('resizing');
+    document.body.classList.add('col-resizing');
+    event.preventDefault();
+  };
+  handle.onpointermove = event => {
+    if (drag?.id !== event.pointerId) return;
+    const delta = (event.clientX - drag.x) * (pane === 'side' ? 1 : -1);
+    drag.applied = resize(drag.width + delta);
+  };
+  handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = event => {
+    if (drag?.id !== event.pointerId) return;
+    if (event.type === 'pointerup' && drag.applied !== undefined) {
+      // 另一栏可能也已夹紧；主动拖动时记住实际看到的两栏，刷新后保持同一布局。
+      if (bothPanesDocked()) paneWidths[pane === 'side' ? 'roster' : 'side'] = other.getBoundingClientRect().width;
+      save(drag.applied);
+    }
+    if (event.type !== 'pointerup') fitPaneWidths();
+    drag = null;
+    handle.classList.remove('resizing');
+    document.body.classList.remove('col-resizing');
+  };
+  handle.ondblclick = () => {
+    save(paneDefaults[pane]);
+    fitPaneWidths();
+  };
+}
+
 function setRoster(shown, remember = false) {
   const wide = rosterWide.matches;
-  const app = $('.app');
-  app.classList.toggle('no-roster', wide && !shown);
-  app.classList.toggle('show-roster', !wide && shown);
+  paneApp.classList.toggle('no-roster', rosterDocked.matches && !shown);
+  paneApp.classList.toggle('show-roster', !rosterDocked.matches && shown);
+  fitPaneWidths();
   rosterOpen.hidden = !wide || shown;
   for (const button of document.querySelectorAll('[aria-controls="roster"]')) button.setAttribute('aria-pressed', String(shown));
   if (wide && remember) localStorage.setItem('echo-roster', shown ? 'shown' : 'hidden');
 }
-const restoreRoster = () => setRoster(rosterWide.matches && localStorage.getItem('echo-roster') !== 'hidden');
+const restoreRoster = () => setRoster(rosterWide.matches ? localStorage.getItem('echo-roster') !== 'hidden' : rosterDocked.matches && rosterToggle.getAttribute('aria-pressed') === 'true');
 restoreRoster();
 rosterWide.addEventListener('change', restoreRoster);
+rosterDocked.addEventListener('change', restoreRoster);
+window.addEventListener('resize', fitPaneWidths);
 rosterToggle.onclick = () => setRoster(rosterToggle.getAttribute('aria-pressed') !== 'true', true);
-$('#roster-close').onclick = () => setRoster(false, true);
+$('#roster-close').onclick = () => isMobile() ? setTab('channels') : setRoster(false, true);
 rosterOpen.onclick = () => setRoster(true, true);
 
 $('#identity').onpointerdown = event => {
@@ -3542,7 +3749,7 @@ const ctx = {
     guildAction, openGuildMenu, switchGuild, away, applyTheme, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
 };
 const {
-  renderBans, renderLogs, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
+  renderBans, renderLogs, formatModLog, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog, openRoomSettings,
     positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups,
     micError,
 } = Object.assign(ctx, initDialogs(ctx));

@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canDmInGuild, canEnter, canManageRoom, canSeeRoom, canViewAudit, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -146,6 +146,39 @@ export const early = {
   'GET /api/dms': ({ res, member }) => {
     if (!member) reject(401, 'err.join', termParams());
     return reply(res, 200, { conversations: store.dmConversations(member.id) });
+  },
+  'GET /api/roster-logs': ({ res, member, self, g, requestedGuild, searchParams }) => {
+    if (!member) reject(401, 'err.join', termParams(g.settings));
+    if (!self || (requestedGuild && requestedGuild !== g.id)) reject(403, 'err.notGuildMember');
+    const view = rosterLogView(g, self, member.superAdmin);
+    const { scope, roomId } = view;
+    if (scope === 'none') return reply(res, 200, { scope, roomId, items: [], more: false });
+    const before = searchParams.get('before');
+    const cursor = before === null ? null : /^(\d{1,15}):([\w-]{1,64})$/.exec(before);
+    if (before !== null && !cursor) reject(400, 'err.params');
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(searchParams.get('limit') ?? 50))));
+    if (!Number.isFinite(limit)) reject(400, 'err.params');
+    const beforeAt = cursor && Number(cursor[1]);
+    const beforeId = cursor?.[2];
+    const query = { guildId: g.id, roomId, beforeAt, beforeId, limit: limit + 1 };
+    const items = [];
+    for (;;) {
+      const page = store.listVoiceLogs(query);
+      for (const entry of page) {
+        const item = view.viewVoiceLog(entry);
+        if (item) items.push(item);
+      }
+      if (items.length > limit || page.length < query.limit) break;
+      const last = page.at(-1);
+      Object.assign(query, { beforeAt: last.at, beforeId: last.id });
+    }
+    for (const log of g.logs) {
+      if (cursor && (log.at > beforeAt || (log.at === beforeAt && log.id >= beforeId))) continue;
+      const item = view.viewModLog(log);
+      if (item) items.push(item);
+    }
+    items.sort((a, b) => b.at - a.at || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+    return reply(res, 200, { scope, roomId, items: items.slice(0, limit), more: items.length > limit });
   },
   // ===== 审计(只给本社区 MA+ 或持「查看审计」能力的成员,按需拉取,不进实时推送)=====
   // 语音进出日志:member 按成员、room 按频道(进入或离开的频道)筛选;before 是上一页最后一条的「at:id」游标;limit 1–100,默认 50

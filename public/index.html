@@ -113,6 +113,7 @@
     </nav>
 
     <aside class="sidebar" data-i18n-aria-label="ui.guildChannels">
+      <div class="pane-resizer" data-pane="side" role="separator" aria-orientation="vertical" data-i18n-aria-label="ui.resizeChannelSidebar"></div>
       <!-- 社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号;没上传头图时显示默认头图(dialogs.js 的 renderGuild) -->
       <div class="guild-card" id="guild-card" hidden></div>
       <div class="side-head"><span data-i18n="ui.channels"></span><button id="channel-add" class="ghost-icon" data-i18n-aria-label="ui.newChannel" data-i18n-title="ui.newChannel" hidden><svg><use href="#i-plus"/></svg></button></div>
@@ -144,9 +145,23 @@
       </section>
     </main>
 
-    <aside class="roster" id="roster" data-i18n-aria-label="ui.guildMembers">
-      <div class="side-head"><span data-i18n="ui.members"></span><span class="count" id="member-count"></span><button id="bans-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.banList"><svg aria-hidden="true"><use href="#i-ban"/></svg></button><button id="logs-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.logs" data-i18n-title="ui.logs"><svg aria-hidden="true"><use href="#i-scroll-text"/></svg></button><button id="roster-close" class="ghost-icon" type="button" aria-controls="roster" data-i18n-aria-label="ui.collapseRoster" data-i18n-title="ui.collapseRoster"><svg><use href="#i-panel-close"/></svg></button></div>
-      <div id="members" class="members"></div>
+    <aside class="roster" id="roster" data-i18n-aria-label="ui.rosterPanels">
+      <div class="pane-resizer" data-pane="roster" role="separator" aria-orientation="vertical" data-i18n-aria-label="ui.resizeRightPanel"></div>
+      <div class="side-head">
+        <div class="roster-tabs" role="tablist" data-i18n-aria-label="ui.rosterPanels">
+          <button type="button" role="tab" id="roster-members-tab" data-roster-tab="members" aria-selected="true" aria-controls="members"><span data-i18n="ui.members"></span><span class="count truncate" id="member-count"></span></button>
+          <button type="button" role="tab" id="roster-logs-tab" data-roster-tab="logs" aria-selected="false" aria-controls="roster-logs-panel" tabindex="-1" data-i18n="ui.logs"></button>
+        </div>
+        <button id="bans-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.banList"><svg aria-hidden="true"><use href="#i-ban"/></svg></button>
+        <button id="logs-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.modLogs" data-i18n-title="ui.modLogs"><svg aria-hidden="true"><use href="#i-scroll-text"/></svg></button>
+        <button id="roster-close" class="ghost-icon" type="button" aria-controls="roster" data-i18n-aria-label="ui.collapseRoster" data-i18n-title="ui.collapseRoster"><svg><use href="#i-panel-close"/></svg></button>
+      </div>
+      <div id="members" class="members" role="tabpanel" aria-labelledby="roster-members-tab"></div>
+      <div id="roster-logs-panel" role="tabpanel" aria-labelledby="roster-logs-tab" hidden>
+        <p class="truncate" id="roster-logs-scope" hidden></p>
+        <div id="roster-logs" tabindex="0"></div>
+        <button class="button" id="roster-logs-more" type="button" data-i18n="ui.loadMore" hidden></button>
+      </div>
       <p class="roster-tip" data-i18n="ui.manageMemberHint"></p>
       <details class="legend"><summary><span class="chevron" aria-hidden="true"></span><span data-i18n="ui.rolesGuide"></span></summary><div id="legend-roles"></div></details>
     </aside>

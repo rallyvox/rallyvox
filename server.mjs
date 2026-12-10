@@ -26,9 +26,9 @@ const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/a
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
 const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal', '/api/recording']);
 // 临时访客只能用这些接口(白名单):进出绑定的频道、说话、闭麦 / 闭听状态、语音信令、频道聊天、麦序与退出;其余(私聊、作战通知、跨社区、账号、资料、上传、管理)一律 403。
-// GET 里放行频道历史与私聊列表(前端登录后自动拉取;临时访客收发不了私聊,列表恒为空)
+// GET 放行频道历史、右栏日志与私聊列表（临时访客的私聊列表恒为空）
 const tempRoutes = new Set(['/api/logout', '/api/room', '/api/talk', '/api/voice-state', '/api/voice/offer', '/api/signal', '/api/message', '/api/read', '/api/typing', '/api/react', '/api/message-delete', '/api/queue']);
-const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/setup/status', 'GET /api/auth/activate', 'POST /api/auth/activate']);
+const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/roster-logs', 'GET /api/setup/status', 'GET /api/auth/activate', 'POST /api/auth/activate']);
 
 // 全服同时在线上限(所有社区合计,临时访客也占名额):网状直连约 12 人到顶;配置转发服务后默认 500,可用 MAX_ONLINE 调整
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
@@ -184,8 +184,9 @@ async function handle(req, res) {
   if (early.has(`${req.method} ${path}`)) {
     // 请求体解析前分发的接口:g 为指定或默认的社区,self 为本人在其中的成员视图(不是成员为 undefined),member 为全局账号
     if (member?.temp && !tempEarly.has(`${req.method} ${path}`)) reject(403, 'err.tempDenied');
-    const g = guildData(requestGuild(req, searchParams)) || guildData(pickGuild(member));
-    return early.get(`${req.method} ${path}`)({ req, res, member, self: member && memberIn(g.id, member.id), g, searchParams, device });
+    const requestedGuild = requestGuild(req, searchParams);
+    const g = guildData(requestedGuild) || guildData(pickGuild(member));
+    return early.get(`${req.method} ${path}`)({ req, res, member, self: member && memberIn(g.id, member.id), g, requestedGuild, searchParams, device });
   }
   if (req.method === 'GET' && path.startsWith('/files/')) {
     // 聊天图片(chat- 开头)可能来自受限频道或私聊,须登录;头像、频道图、标志保持公开

@@ -269,6 +269,10 @@ export function persistGuild(view, next, write) {
     merged.memberships = [...memberships.values()];
   }
   persist(merged, write);
+  if (next.logs && next.logs !== view.logs) {
+    const previous = new Set(view.logs.map(log => log.id));
+    for (const log of next.logs) if (!previous.has(log.id)) pushRosterLog(id, 'mod', log);
+  }
 }
 // 只改全局账号字段(昵称、头像、会话…)
 export function persistUser(id, change, write) {
@@ -378,8 +382,10 @@ function dequeue(memberId) {
 // 只记成员名、动作、频道名与时间。频道名取此刻的名字;频道刚被删(删频道把人挪回接待频道时)用进入时记下的名字
 const spotRoomName = spot => data.rooms.find(room => room.id === spot.room)?.name ?? spot.roomName;
 function logVoice(guildId, userId, action, spot, from) {
-  store.addVoiceLog({ id: randomUUID(), guildId, userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
-    fromRoomId: from?.room, fromRoomName: from && spotRoomName(from), at: Date.now() });
+  const entry = { id: randomUUID(), userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
+    fromRoomId: from?.room ?? null, fromRoomName: from ? spotRoomName(from) : null, at: Date.now() };
+  store.addVoiceLog({ ...entry, guildId });
+  pushRosterLog(guildId, 'voice', entry);
 }
 // ===== 频道录音的透明告知:音频只在客户端本机混音录制,服务端只记 recording 状态。开始 / 停止各记一条 voice_logs(record_start / record_stop),
 // 并在该频道公屏写一条不可单条删除的系统事件(随频道消息的推送、准入与历史分页走;频道已被删时只记日志) =====
@@ -408,13 +414,13 @@ export function placeIn(id, room) {
   const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now(), selfMuted: prev ? prev.selfMuted : true, deafened: Boolean(prev?.deafened) };
   // 新位置永远不继承录音:原频道补写停止记录
   endRecording(id, prev);
+  presence.set(id, next);
   if (prev?.guildId === next.guildId) {
     if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
   } else {
     if (prev) logVoice(prev.guildId, id, 'leave', prev);
     logVoice(next.guildId, id, 'join', next);
   }
-  presence.set(id, next);
 }
 // 离开语音:清除在线位置与麦序,断开转发连接,记 leave。
 // staying=true 是换频道的前半步:保留转发连接和在线位置,调用方随后必须 placeIn(由它按前后位置记日志,一次换频道不拆成 leave + join)
@@ -677,15 +683,74 @@ export function logMeta(g, roomIds = [], groupIds = []) {
   return { ...(ids.length && { roomIds: ids }), ...(groupIds.length && { groupIds: [...new Set(groupIds)] }), ...(secret && { secret: true }) };
 }
 // 管理日志按查看者视角过滤(OW 与站长看全量):涉及看不到的频道或私密组(与 privacyView 同一口径)的整条剔除;没有 meta 的历史日志照常保留
-function visibleLogs(g, self, superAdmin) {
-  if (self.role === 'owner' || superAdmin || !g.logs.some(log => log.roomIds || log.groupIds)) return g.logs;
+function logVisibility(g, self, superAdmin) {
+  if (self.role === 'owner' || superAdmin) return { roomVisible: () => true, logVisible: () => true };
   const guild = guildView(g);
   const seen = g.rooms.filter(room => canSeeRoom(self, room, guild, g.rooms));
+  const visible = new Set(seen.map(room => room.id));
+  const rooms = new Set(g.rooms.map(room => room.id));
   const secret = new Set(g.rooms.filter(room => room.hidden).flatMap(ruleGroups));
-  const shown = new Set([...seen.flatMap(ruleGroups), ...self.groups]);
-  const roomOk = id => (g.rooms.some(room => room.id === id) ? seen.some(room => room.id === id) : null);
+  const shown = new Set([...seen.flatMap(ruleGroups), ...(self.groups || [])]);
+  const roomOk = id => (rooms.has(id) ? visible.has(id) : null);
   const groupOk = id => ((g.settings.groups || []).some(group => group.id === id) ? !secret.has(id) || shown.has(id) : null);
-  return g.logs.filter(log => [...(log.roomIds || []).map(roomOk), ...(log.groupIds || []).map(groupOk)].every(ok => ok ?? !log.secret));
+  return {
+    roomVisible: id => visible.has(id),
+    logVisible: log => (log.roomIds || []).every(id => roomOk(id) ?? !log.secret) && (log.groupIds || []).every(id => groupOk(id) ?? !log.secret),
+  };
+}
+function visibleLogs(g, self, superAdmin) {
+  if (self.role === 'owner' || superAdmin || !g.logs.some(log => log.roomIds || log.groupIds)) return g.logs;
+  return g.logs.filter(logVisibility(g, self, superAdmin).logVisible);
+}
+
+function rosterLogScope(g, self, superAdmin) {
+  if (isGlobal(self.role) || superAdmin) return { scope: 'all', roomId: null };
+  const spot = presence.get(self.id);
+  if (spot?.guildId === g.id && spot.room) return { scope: 'room', roomId: spot.room };
+  return { scope: 'none', roomId: null };
+}
+
+// 一次查询或推送只算一次频道可见性。只看本频道的人收到无关事件时不必扫描频道树。
+export function rosterLogView(g, self, superAdmin) {
+  const { scope, roomId } = rosterLogScope(g, self, superAdmin);
+  let visibility;
+  const access = () => visibility ??= logVisibility(g, self, superAdmin);
+  return {
+    scope, roomId,
+    viewVoiceLog(item) {
+      if (scope === 'none' || (scope === 'room' && item.roomId !== roomId && item.fromRoomId !== roomId)) return null;
+      // 语音历史没有删除时的私密标记。已删除频道也按不可见处理，避免历史名称泄露。
+      const { roomVisible } = access();
+      const toSeen = roomVisible(item.roomId);
+      const fromSeen = !item.fromRoomId || roomVisible(item.fromRoomId);
+      if (toSeen && fromSeen) return { ...item, kind: 'voice' };
+      if (scope === 'room' && item.action === 'move') {
+        const { fromRoomId, fromRoomName, ...rest } = item;
+        if (item.roomId === roomId && toSeen) return { ...rest, kind: 'voice', action: 'join' };
+        if (fromRoomId === roomId && fromSeen) return { ...rest, kind: 'voice', action: 'leave', roomId, roomName: fromRoomName };
+      }
+      return null;
+    },
+    viewModLog(log) {
+      if (scope === 'none' || (scope === 'room' && !(Array.isArray(log.roomIds) && log.roomIds.includes(roomId))) || !access().logVisible(log)) return null;
+      const { id, at, actorName, actionCode, actionParams, action, targetName, detail, details } = log;
+      return { kind: 'mod', id, at, actorName, actionCode, actionParams, action, targetName, detail, details };
+    },
+  };
+}
+
+function pushRosterLog(guildId, kind, rawItem) {
+  if (!streams.size) return;
+  const g = guildData(guildId);
+  for (const self of g.members) {
+    const connections = streams.get(self.id);
+    if (!connections) continue;
+    const browsing = [...connections].filter(stream => stream.guildId === guildId);
+    if (!browsing.length) continue;
+    const view = rosterLogView(g, self, self.superAdmin);
+    const item = kind === 'voice' ? view.viewVoiceLog(rawItem) : view.viewModLog(rawItem);
+    if (item) for (const stream of browsing) event(stream, 'roster-log', { guildId, item });
+  }
 }
 
 const banViews = new WeakMap();

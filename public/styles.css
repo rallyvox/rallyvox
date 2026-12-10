@@ -89,13 +89,15 @@ small { color: var(--muted); font-size: var(--fs-sm); }
 /* 最左一列是社区栏(登录后才有,.has-rail;未登录时这一列宽 0) */
 .app {
   --rail-w: 0px;
+  --side-w: 248px;
+  --roster-w: 232px;
   height: 100dvh;
   display: grid;
-  grid-template: 48px minmax(0, 1fr) / var(--rail-w) 248px minmax(0, 1fr) 232px;
+  grid-template: 48px minmax(0, 1fr) / var(--rail-w) var(--side-w) minmax(0, 1fr) var(--roster-w);
   grid-template-areas: 'bar bar bar bar' 'rail side main roster';
 }
 .app.has-rail { --rail-w: 56px; }
-.app.no-roster { grid-template-columns: var(--rail-w) 248px minmax(0, 1fr) 0; }
+.app.no-roster { grid-template-columns: var(--rail-w) var(--side-w) minmax(0, 1fr) 0; }
 .app.no-roster .roster { display: none; }
 
 /* ===== 标题栏 ===== */
@@ -195,8 +197,14 @@ a.button.block { display: flex; }
 .sb-home:hover .truncate { text-decoration: underline; }
 
 /* ===== 左侧:YY 式频道树 ===== */
-.sidebar, .roster { display: flex; flex-direction: column; min-height: 0; background: var(--side); }
+.sidebar, .roster { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--side); }
 .sidebar { grid-area: side; border-right: 1px solid var(--line); }
+.pane-resizer { position: absolute; inset-block: 0; width: 6px; z-index: 2; cursor: col-resize; }
+.sidebar > .pane-resizer { right: 0; }
+.roster > .pane-resizer { left: 0; }
+.pane-resizer:is(:hover, .resizing)::after { content: ''; display: block; width: 2px; height: 100%; margin: auto; background: var(--green); }
+.app.no-roster .roster > .pane-resizer, .app.no-guild .pane-resizer { display: none; }
+body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; }
 /* ===== 侧栏顶部的社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号,点一下打开社区资料。没上传头图时用下面的默认头图 ===== */
 .guild-card { flex: none; border-bottom: 1px solid var(--line); cursor: pointer; }
 .gc-banner { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
@@ -234,11 +242,20 @@ a.button.block { display: flex; }
 #sidebar-invite { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 10px 0; border-color: var(--green); color: var(--green-strong); }
 #sidebar-invite:hover { background: var(--green-soft); }
 #sidebar-invite svg { width: 16px; height: 16px; }
-.roster { grid-area: roster; border-left: 1px solid var(--line); }
+.roster { grid-area: roster; border-left: 1px solid var(--line); container-type: inline-size; }
 .side-head { height: 40px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 14px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
 .roster .side-head .ghost-icon { flex: none; }
-.roster .side-head { justify-content: flex-start; gap: 4px; white-space: nowrap; }
-.count { margin-right: auto; white-space: nowrap; font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.roster .side-head { justify-content: flex-start; gap: 4px; padding-inline: 6px; white-space: nowrap; }
+.roster-tabs { display: flex; align-self: stretch; flex: 1; min-width: 0; }
+.roster-tabs button { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 4px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); }
+.roster-tabs button:last-child { flex: none; }
+.roster-tabs button[aria-selected='true'] { border-bottom-color: var(--green); color: var(--text); }
+/* 最窄栏仍给人数和两个标签留位，三个图标按钮保持原点击面积。 */
+@container (width < 231px) {
+  .roster .side-head { gap: 0; padding-inline: 6px 2px; }
+  .roster-tabs button { gap: 2px; padding-inline: 2px; font-size: var(--fs-xs); }
+}
+.count { font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .channels { flex: 1; overflow: auto; padding: 6px 6px 12px; }
 /* 侧栏底部的多选工具条:已选人数 + 移至频道 + 清空 */
 .bulk-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); font-size: var(--fs-sm); }
@@ -258,7 +275,8 @@ a.button.block { display: flex; }
 .room-link.joined svg { color: var(--green); }
 .room-link .name { flex: 1; }
 .room-count { min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--panel-2); color: var(--muted); font-size: var(--fs-xs); text-align: center; font-variant-numeric: tabular-nums; }
-.tree-member { display: flex; align-items: center; gap: 7px; min-height: 26px; padding: 0 8px 0 calc(40px + var(--depth, 0) * 16px); color: var(--muted); font-size: var(--fs-sm); }
+.tree-member { --avatar-indent: calc(40px + var(--depth, 0) * 16px); position: relative; display: flex; align-items: center; gap: 7px; min-height: 26px; padding: 0 8px 0 var(--avatar-indent); color: var(--muted); font-size: var(--fs-sm); }
+.tree-member .voice-mark { position: absolute; left: calc(var(--avatar-indent) - 18px); top: 50%; transform: translateY(-50%); width: 13px; pointer-events: auto; }
 .tree-member .name { flex: 1; }
 .tree-member.self .name { color: var(--text); font-weight: 600; }
 .tree-member .avatar { --size: 18px; font-size: var(--fs-xs); }
@@ -417,6 +435,12 @@ kbd { flex: none; padding: 0 5px; border: 1px solid var(--line); border-bottom-w
 
 /* ===== 右侧成员列表(按马甲分组) ===== */
 .members { flex: 1; overflow: auto; padding: 4px 6px 12px; }
+#roster-logs-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+#roster-logs-scope { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
+#roster-logs { flex: 1; overflow: auto; padding: 0 12px; }
+.rl-row { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rl-time { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+#roster-logs-more { flex: none; margin: 8px 12px; }
 .role-group { margin: 12px 8px 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .04em; }
 .member-row { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
 button.member-row:hover { background: var(--hover); }
@@ -555,10 +579,11 @@ dialog:modal .modal-title { position: sticky; top: 0; z-index: 1; margin: 0 -20p
 audio { display: none; }
 
 /* ===== 响应式 ===== */
-@media (max-width: 1080px) {
-  .app, .app.no-roster { grid-template-columns: var(--rail-w) 220px minmax(0, 1fr) 0; }
+/* 两栏最小各 200px、社区栏 56px、主区 360px。并排放不下时右栏沿用抽屉。 */
+@media (680px < width < 816px) {
+  .app { grid-template-columns: var(--rail-w) var(--side-w) minmax(0, 1fr) 0; }
   .roster { display: none; }
-  .app.show-roster .roster { display: flex; position: fixed; z-index: 4; top: 48px; right: 0; bottom: var(--statusbar-height); width: 260px; box-shadow: -8px 0 24px #0003; }
+  .app.show-roster .roster { display: flex; position: fixed; z-index: 4; top: 48px; right: 0; bottom: var(--statusbar-height); width: var(--roster-w); box-shadow: -8px 0 24px #0003; }
 }
 
 
