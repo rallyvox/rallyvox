@@ -72,6 +72,7 @@ npm start
 
 [`desktop/`](desktop/) 是基于 Tauri 2 的轻量外壳（复用系统自带的 WebView2，不打包浏览器内核），加载服务器上的网页界面，另外提供全局按键说话、点击穿透的游戏内悬浮窗与系统托盘。
 
+- **Microsoft Store（官方签名·推荐）**：前往 [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) 直接安装，免 SmartScreen 提示并由商店自动更新。
 - **直接下载**：前往 [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) 下载 Windows 安装版（`.exe`）或免安装便携版（`.zip`），约 4.5 MB。
 - **从源码构建**（需 Rust MSVC 工具链与 Tauri CLI）：`cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`。
 

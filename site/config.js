@@ -12,8 +12,8 @@ export default {
   // 全平台客户端:换版本时只改 version 与下面各平台直链
   version: '0.8.6',
   releasesUrl: `${repo}/releases/latest`,
-  // Microsoft Store 上架审核通过后再填 https://apps.microsoft.com/detail/9ncqqzm07366,留空自动隐藏
-  msStoreUrl: '',
+  // Microsoft Store 官方签名分发入口(留空自动隐藏)
+  msStoreUrl: 'https://apps.microsoft.com/detail/9ncqqzm07366',
   winInstallerUrl: `${repo}/releases/download/v0.8.6/RallyVox-0.8.6-windows-x64-setup.exe`,
   winPortableUrl: `${repo}/releases/download/v0.8.6/RallyVox-0.8.6-windows-x64-portable.zip`,
   // macOS 与 Android:对应版本的 Release 附件实测上传成功后再填,留空则该平台不出现(iOS 只有 Safari 添加到主屏幕说明,始终显示)
