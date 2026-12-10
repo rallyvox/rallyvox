@@ -99,6 +99,8 @@ export class Voice {
     // 软闭麦:语音频道里点麦克风关掉时只停发、不放设备(见 muteMic);micOpening 为正在开麦(等授权与降噪加载,界面显示「正在开启」)
     this.micMuted = false;
     this.micOpening = false;
+    this.micDefaultKey = '';
+    this.onMicEnded = null;
     // 语音受阻:进了语音却一路都没连上(见 checkBlocked)
     this.voiceBlocked = false;
     // 语音期间保持屏幕常亮:keepAwake 为个人设置开关(首次 setKeepAwake 前为 undefined),wakeLock 为已申请的屏幕常亮锁(Promise,见 syncWakeLock)
@@ -525,6 +527,12 @@ export class Voice {
     return this.micPending;
   }
 
+  async defaultInputKey() {
+    const devices = await navigator.mediaDevices?.enumerateDevices?.();
+    const item = devices?.find(device => device.kind === 'audioinput' && device.deviceId === 'default');
+    return item?.groupId || item?.label ? `${item.groupId || ''}|${item.label || ''}` : '';
+  }
+
   async openMic(noise, deviceId) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error(t(currentLanguage(), 'voice.secureContext'));
     if (this.mic?.readyState === 'live') return;
@@ -542,17 +550,20 @@ export class Voice {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio });
       } catch (error) {
-        // 被拒绝:忘掉「本机授权过麦克风」(进语音频道不再自动开麦)
-        if (['NotAllowedError', 'PermissionDeniedError'].includes(error.name)) localStorage.removeItem('rv-mic-granted');
+        if (epoch !== this.micEpoch) return;
         // 选定的设备已拔出或失效:改用系统默认设备再试一次
         if (!deviceId || !['OverconstrainedError', 'NotFoundError'].includes(error.name)) throw error;
         stream = await navigator.mediaDevices.getUserMedia({ audio });
       }
-      localStorage.setItem('rv-mic-granted', '1');
       if (epoch !== this.micEpoch) return stream.getTracks().forEach(track => track.stop());
-      this.raw = stream.getAudioTracks()[0];
+      localStorage.setItem('rv-mic-granted', '1');
+      const raw = this.raw = stream.getAudioTracks()[0];
+      const key = deviceId ? '' : this.defaultInputKey().catch(error => {
+        console.warn('读取默认麦克风失败', error);
+        return '';
+      });
       // 处理链(降噪、自由说话门控)就绪后才算开麦:加载期间不能把原始轨道当作麦克风(界面会提前显示已开麦)
-      const { track: mic, chain } = await this.buildChain(this.raw, rnnoise, noiseSuppression);
+      const [{ track: mic, chain }, defaultKey] = await Promise.all([this.buildChain(raw, rnnoise, noiseSuppression), key]);
       if (epoch !== this.micEpoch) {
         // releaseMic() 已在等待期间执行过:此时才建好的处理链与轨道一并释放
         mic.stop();
@@ -561,19 +572,28 @@ export class Voice {
         return;
       }
       this.chain = chain;
+      this.micDefaultKey = defaultKey;
       this.mic = mic;
       this.mic.enabled = false;
       // 提示音用的上下文,开麦时确保已唤醒
       this.resumeAudio();
-      this.mic.addEventListener('ended', () => {
-        this.micMuted = false;
+      const onEnded = () => {
+        if (this.raw !== raw) return;
         this.gateClosed();
         this.update();
-      });
+        this.onMicEnded?.();
+      };
+      if (raw.readyState === 'ended') onEnded(); // 加载处理链期间设备已断开
+      else raw.addEventListener('ended', onEnded);
       // 实际生效的采集参数(浏览器可能不按请求给),以及这次是否走了强力降噪、有没有门控
       voiceDebug?.('mic', JSON.stringify({ ...Object.fromEntries(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'sampleRate'].map(key => [key, this.raw.getSettings()[key]])), rnnoise: Boolean(chain?.node), gate: Boolean(chain) }));
       this.playMicTest();
       this.route();
+    } catch (error) {
+      if (epoch !== this.micEpoch) return;
+      // 被拒绝:忘掉「本机授权过麦克风」(进语音频道不再自动开麦)
+      if (['NotAllowedError', 'PermissionDeniedError'].includes(error.name)) localStorage.removeItem('rv-mic-granted');
+      throw error;
     } finally {
       // 被 releaseMic 作废的那次不动:那边已复位,新的一次可能正在开
       if (epoch === this.micEpoch) {
@@ -935,8 +955,10 @@ export class Voice {
     this.micMuted = false;
     this.micOpening = false;
     this.gateOpen = false;
-    this.raw?.stop();
+    const raw = this.raw;
     this.raw = null;
+    this.micDefaultKey = '';
+    raw?.stop();
     this.dropChain(this.chain);
     this.chain = null;
     this.mic?.stop();

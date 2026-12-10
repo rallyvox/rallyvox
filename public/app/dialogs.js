@@ -975,13 +975,7 @@ export function initDialogs(ctx) {
     if (name === 'audioIn') settings.audioIn = value;
     if (Object.hasOwn(settings.noise, name) || name === 'audioIn') {
       if (name !== 'audioIn') settings.noise[name] = event.target.checked;
-      // 麦克风开着时按新设置重新采集(真正释放设备再开);软闭麦中重新采集,开好后仍是闭麦
-      if (voice.mic?.readyState === 'live') {
-        const muted = voice.micMuted;
-        stopTalk();
-        voice.releaseMic();
-        voice.enableMic(settings.noise, settings.audioIn).then(() => { if (muted) voice.muteMic(); }).catch(error => notify(error.message));
-      }
+      if (voice.mic || voice.micOpening) reacquireMic();
     }
     if (name === 'overlay') {
       settings.overlay = value;
@@ -1102,6 +1096,56 @@ export function initDialogs(ctx) {
     $('#mic-permission-fix').hidden = status.state !== 'denied';
   }
   $('#mic-permission-fix').onclick = () => openMicHelp(startMicTest);
+
+  async function reacquireMic() {
+    const muted = voice.micMuted;
+    stopTalk();
+    voice.releaseMic();
+    // 等待设备时仍记住闭麦意图,此时再手动换设备也会沿用它。
+    voice.micMuted = muted;
+    const pending = voice.enableMic(settings.noise, settings.audioIn);
+    const epoch = voice.micEpoch;
+    try {
+      await pending;
+    } catch (error) {
+      if (epoch !== voice.micEpoch) return;
+      voice.stopMicTest();
+      if (epoch === voice.micEpoch) voice.releaseMic();
+      return notify(error.message);
+    }
+    if (muted && epoch === voice.micEpoch) voice.muteMic();
+  }
+
+  // Windows 可能为同一次蓝牙切换同时报告断流和多次设备变化。
+  let micRecoveryTimer;
+  function scheduleMicRecovery() {
+    clearTimeout(micRecoveryTimer);
+    const raw = voice.raw;
+    if (!raw) return;
+    const timer = micRecoveryTimer = setTimeout(async () => {
+      if (voice.raw !== raw) return;
+      if (voice.micOpening) {
+        // 设备可能在加载降噪或默认签名期间切换。开麦失败由发起方提示。
+        try { await voice.micPending; } catch { return; }
+        if (timer !== micRecoveryTimer || voice.raw !== raw) return;
+      }
+      if (raw.readyState !== 'ended') {
+        if (settings.audioIn || voice.mic?.readyState !== 'live') return;
+        let key;
+        try {
+          key = await voice.defaultInputKey();
+        } catch (error) {
+          return notify(error.message);
+        }
+        if (!key || key === voice.micDefaultKey) return;
+      }
+      // 枚举期间可能又有设备事件,或用户已经离开、停试麦、手动换麦。
+      if (timer !== micRecoveryTimer || voice.raw !== raw) return;
+      if (voice.micTesting || (ctx.away() ? ctx.state.voice?.roomId : ctx.state.member?.room)) reacquireMic();
+    }, 300);
+  }
+  voice.onMicEnded = scheduleMicRecovery;
+
   // 输入 / 输出设备:未授权麦克风时浏览器可能不给设备名,按序号显示;不支持切换输出设备的浏览器隐藏扬声器选项
   const canPickOutput = 'setSinkId' in HTMLMediaElement.prototype;
   $('#audio-out-field').hidden = !canPickOutput;
@@ -1109,14 +1153,22 @@ export function initDialogs(ctx) {
     const devices = await navigator.mediaDevices?.enumerateDevices() || [];
     const fill = (select, kind, label, value) => {
       const list = devices.filter(item => item.kind === kind && item.deviceId && !['default', 'communications'].includes(item.deviceId));
-      select.replaceChildren(new Option(tr('app.voice.defaultDevice'), ''), ...list.map((item, index) => new Option(item.label || tr(label, { n: index + 1 }), item.deviceId)));
+      const def = devices.find(item => item.kind === kind && item.deviceId === 'default');
+      // Chromium 的默认别名可能带「默认 -」或「Default -」前缀。
+      const defaultName = (def?.groupId && list.find(item => item.groupId === def.groupId)?.label)
+        || def?.label.replace(/^(?:\u9ed8\u8ba4|Default)\s*[-–—]\s*/i, '').trim();
+      const defaultLabel = defaultName ? tr('app.voice.defaultDeviceNamed', { name: defaultName }) : tr('app.voice.defaultDevice');
+      select.replaceChildren(new Option(defaultLabel, ''), ...list.map((item, index) => new Option(item.label || tr(label, { n: index + 1 }), item.deviceId)));
       select.value = list.some(item => item.deviceId === value) ? value : '';
     };
     const form = $('#settings-form');
     fill(form.elements.audioIn, 'audioinput', 'app.voice.micN', settings.audioIn);
     if (canPickOutput) fill(form.elements.audioOut, 'audiooutput', 'app.voice.speakerN', settings.audioOut);
   }
-  navigator.mediaDevices?.addEventListener('devicechange', () => { if ($('#settings-dialog').open) renderDevices(); });
+  navigator.mediaDevices?.addEventListener('devicechange', () => {
+    if ($('#settings-dialog').open) renderDevices();
+    scheduleMicRecovery();
+  });
 
   // ===== 站长管理(社区栏「+」上方的盾牌进入,只有站长看得到):打开或切分区时拉取全服概览,不走实时推送;关闭或失去站长身份时清空 =====
   // 4 个分区:概览与运维 / 网络与发信 / 全服策略 / 全部社区。每次重新拉取或清空都让 adminRun 加一,之前还在路上的结果作废
