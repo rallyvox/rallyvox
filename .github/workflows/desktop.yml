@@ -2,6 +2,7 @@
 # 始终上传为 Workflow Artifacts;目标 Release 已存在时一并上传为附件。
 # 配了 Secrets TAURI_SIGNING_PRIVATE_KEY(/ _PASSWORD)时另产出应用内更新的 .sig、macOS .app.tar.gz 与汇总的 latest.json
 name: desktop
+run-name: ${{ inputs.run_title }}
 
 on:
   # 推 v* 标签时与 docker 镜像并行构建
@@ -10,6 +11,13 @@ on:
   # 手动触发:测试构建,或为已发布的版本补传桌面安装包
   workflow_dispatch:
     inputs:
+      run_title:
+        description: "按此前同类提交的格式填写本次改动说明"
+        required: true
+        type: string
+      rebuild_ref:
+        description: "补跑的原标签或提交；填写后产物仅保留在 Workflow Artifacts"
+        type: string
       release_tag:
         description: "上传到哪个 Release(如 v0.3.0);留空则只构建,产物保留在 Workflow Artifacts"
         required: false
@@ -18,9 +26,12 @@ on:
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || !inputs.rebuild_ref && inputs.release_tag || '' }}
+
 # 同一 ref 被新的构建取代时取消旧构建;标签(发版)的构建不取消
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ inputs.rebuild_ref || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -32,6 +43,8 @@ jobs:
         working-directory: desktop/src-tauri
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.rebuild_ref || github.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -101,7 +114,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
         run: |
           if (-not $env:TAG) {
             Write-Output "未指定 Release 标签,产物已保留在 Workflow Artifacts 中"
@@ -130,6 +142,8 @@ jobs:
         working-directory: desktop/src-tauri
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.rebuild_ref || github.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -191,7 +205,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
         run: |
           if [ -z "$TAG" ]; then
             echo "未指定 Release 标签,产物已保留在 Workflow Artifacts 中"
@@ -210,6 +223,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.rebuild_ref || github.sha }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -222,7 +237,6 @@ jobs:
         env:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           ARTIFACTS: ${{ runner.temp }}/artifacts
-          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
         run: |
           if [ "$HAS_KEY" != "true" ]; then
             echo "::notice::未配置 TAURI_SIGNING_PRIVATE_KEY,跳过 latest.json"
@@ -267,7 +281,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
         run: |
           if [ -z "$TAG" ]; then
             echo "未指定 Release 标签,latest.json 已保留在 Workflow Artifacts 中"
