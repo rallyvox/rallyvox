@@ -1,0 +1,577 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { createContext, runInContext } from 'node:vm';
+import * as model from '../public/model.js';
+import * as i18n from '../public/i18n.js';
+
+const read = name => readFileSync(new URL(`../public/${name}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const voiceSource = read('voice.js').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const appSource = read('app.js');
+const noop = () => {};
+const answer = { sdp: 'v=0', slots: ['answer-slot'] };
+const missing = { code: 'err.joinVoice' };
+const response = (data, status = 200) => new Response(JSON.stringify(data), { status });
+const snapshot = (roomId = 'squad') => ({
+  account: { id: 'member' }, member: { id: 'member', room: null },
+  guild: { id: 'browsed' }, guilds: [{ id: 'browsed' }, { id: 'voice-home' }],
+  voice: roomId ? { guildId: 'voice-home', roomId, canTalk: true } : null,
+  rooms: [], members: [], sfu: 1,
+});
+
+// 将墙钟与定时器回调分开推进，模拟休眠期间页面没有执行回调。
+function clock() {
+  let now = 100_000;
+  let id = 0;
+  const timers = new Map();
+  function schedule(callback, delay, repeat = false) {
+    timers.set(++id, { callback, delay, repeat, at: now + delay });
+    return id;
+  }
+  return {
+    globals: {
+      Date: class extends Date { static now() { return now; } },
+      setTimeout: schedule, setInterval: (callback, delay) => schedule(callback, delay, true),
+      clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
+    },
+    sleep(ms) { now += ms; },
+    async tick(ms) {
+      now += ms;
+      for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+        if (!timers.has(id) || timer.at > now) continue;
+        if (timer.repeat) timer.at = now + timer.delay;
+        else timers.delete(id);
+        timer.callback();
+      }
+      await setImmediate();
+    },
+  };
+}
+
+function browser() {
+  const time = clock();
+  const streams = [];
+  const peers = [];
+  class EventSource extends EventTarget {
+    static CLOSED = 2;
+    constructor(path) {
+      super();
+      this.url = new URL(path, 'http://localhost');
+      streams.push(this);
+    }
+    close() { this.readyState = EventSource.CLOSED; }
+    emit(type, data) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
+    fail() {
+      const event = new Event('error');
+      this.dispatchEvent(event);
+      this.onerror?.(event);
+    }
+  }
+  class RTCPeerConnection {
+    connectionState = 'new';
+    constructor() { peers.push(this); }
+    addTransceiver() { return { sender: { replaceTrack: async () => {} }, receiver: { track: {} } }; }
+    async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+    async setRemoteDescription(description) { this.remoteDescription = description; }
+    close() { this.connectionState = 'closed'; }
+  }
+  const window = new EventTarget();
+  const document = Object.assign(new EventTarget(), {
+    hidden: false, body: { append: noop }, createElement: () => ({ dataset: {}, remove: noop }),
+  });
+  const context = createContext({
+    ...model, ...i18n, ...time.globals, AbortController, AbortSignal, performance, URLSearchParams, crypto: { randomUUID },
+    navigator: {}, localStorage: { getItem: () => null }, console: { warn: noop }, document, window,
+    addEventListener: window.addEventListener.bind(window), EventSource, RTCPeerConnection,
+    MediaStream: class {},
+  });
+  const run = (source, filename) => runInContext(source, context, { filename });
+  run(voiceSource, 'public/voice.js');
+  return { time, context, run, streams, peers, window, document };
+}
+
+// 执行实际连接和输入处理代码，替换无关的 DOM 初始化。
+function section(start, end) {
+  const from = appSource.indexOf(start);
+  const to = appSource.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `找不到 app.js 片段 ${start}`);
+  return appSource.slice(from, to);
+}
+
+function app(fetch) {
+  const page = browser();
+  page.window.RallyVoxMobile = {};
+  Object.assign(page.context, {
+    fetch, snapshot, notify: noop, showAuth: noop,
+    render: noop, renderVoice: noop, syncGate: noop, micError: error => { throw error; },
+    $: () => ({ close: noop }), settings: { voiceSounds: false },
+  });
+  page.run(`
+    let state = snapshot();
+    let selected;
+    let micPressAt = 0;
+    const lang = 'en';
+    const tr = key => key;
+    const withRoleNames = params => params;
+    const rooms = () => state.rooms;
+    const roomOf = member => rooms().find(room => room.id === member?.room);
+    ${section('function accept(next,', '  // 已登录')}
+      state = next;
+      voice.sync(state);
+    }
+    ${section('const payloadText =', '\n')}
+    ${section('let connected =', 'let renderedMessageRoom')}
+    ${section('const guildHeader =', 'if (settings.audioOut)')}
+    ${section('const awayFrom =', 'const copyText =')}
+    ${section('async function enterRoom(', '// 根据权限生成成员菜单项')}
+    ${section('const onAction =', '// ===== 状态栏音量滑块')}
+    ${section('const keepOnBlur =', 'const talkButton =')}
+    voice.resumeAudio = () => {};
+  `, 'public/app.js');
+  return { ...page, voice: page.run('voice'), state: () => page.run('state') };
+}
+
+function assertResumed(page, guild = 'browsed') {
+  assert.equal(page.streams.length, 2);
+  const [first, resumed] = page.streams;
+  assert.equal(first.url.searchParams.get('resume'), null);
+  assert.ok(first.url.searchParams.get('client'));
+  assert.equal(resumed.url.searchParams.get('resume'), '1');
+  assert.equal(resumed.url.searchParams.get('client'), first.url.searchParams.get('client'));
+  assert.equal(resumed.url.searchParams.get('guild'), guild);
+  return resumed;
+}
+
+test('旧 offer 的 409 不影响新连接，也不校准', async () => {
+  const { run, peers, time } = browser();
+  const oldOffer = Promise.withResolvers();
+  const replacementOffer = Promise.withResolvers();
+  const offers = [oldOffer, replacementOffer];
+  let calibrations = 0;
+  const voice = new (run('Voice'))(() => offers.shift().promise, noop, () => calibrations++);
+  voice.sync(snapshot());
+  await setImmediate();
+  voice.leaveSfu();
+  voice.sync(snapshot());
+  await setImmediate();
+  const replacement = voice.sfu;
+  assert.equal(offers.length, 0);
+
+  oldOffer.reject({ status: 409, ...missing });
+  await setImmediate();
+  assert.equal(voice.sfu, replacement);
+  assert.equal(peers[0].connectionState, 'closed');
+  assert.notEqual(peers[1].connectionState, 'closed');
+  assert.equal(calibrations, 0);
+  replacementOffer.resolve(answer);
+  await time.tick(5000);
+  assert.equal(peers[1].remoteDescription.sdp, answer.sdp);
+  assert.equal(peers.length, 2);
+});
+
+for (const [status, code, calibrates] of [[409, missing.code, true], [503, missing.code, false], [409, 'err.other', false]]) {
+  test(`当前 offer 的 ${status} ${code} ${calibrates ? '触发校准' : '延时 5 秒重试'}`, async () => {
+    const { run, peers, time } = browser();
+    let calibrations = 0;
+    let calls = 0;
+    const voice = new (run('Voice'))(async () => {
+      if (++calls === 1) throw { status, code };
+      return answer;
+    }, noop, () => calibrations++);
+    voice.sync(snapshot());
+    await setImmediate();
+    assert.equal(voice.sfu, null);
+    assert.equal(peers[0].connectionState, 'closed');
+    assert.equal(calibrations, Number(calibrates));
+    await time.tick(4999);
+    assert.equal(calls, 1);
+    await time.tick(1);
+    assert.equal(calls, calibrates ? 1 : 2);
+  });
+}
+
+test('设置远端描述期间收到的新 SSE 槽位保留到旧 Answer 生效后', async () => {
+  const { run, peers } = browser();
+  const offer = Promise.withResolvers();
+  const remote = Promise.withResolvers();
+  const voice = new (run('Voice'))(() => offer.promise, noop);
+  voice.sync(snapshot());
+  peers[0].setRemoteDescription = description => {
+    peers[0].remoteDescription = description;
+    return remote.promise;
+  };
+  offer.resolve(answer);
+  await setImmediate();
+  assert.equal(peers[0].remoteDescription.sdp, answer.sdp);
+  voice.setSlots(['new-sse-slot']);
+  remote.resolve();
+  await setImmediate();
+  assert.deepEqual(voice.slots, ['new-sse-slot']);
+});
+
+test('SSE 心跳刷新看门狗时限，静默超时后续连', async () => {
+  const page = app(async () => response(snapshot(null)));
+  page.run('connectEvents()');
+  const [first] = page.streams;
+  await page.time.tick(30_000);
+  first.emit('ping', {});
+  await page.time.tick(44_999);
+  assert.notEqual(first.readyState, 2);
+  // 下一次 5 秒检查落在静默阈值之后。
+  await page.time.tick(5000);
+  assert.equal(first.readyState, 2);
+  assert.equal(page.run('connected'), false);
+  await page.time.tick(4200);
+  assertResumed(page);
+});
+
+for (const event of ['online', 'pageshow', 'visibilitychange']) {
+  test(`${event} 立即复检等待首帧超时的 SSE`, async () => {
+    const page = app(async () => response(snapshot(null)));
+    page.run('connectEvents()');
+    page.time.sleep(45_000);
+    const surface = event === 'visibilitychange' ? page.document : page.window;
+    surface.dispatchEvent(new Event(event));
+    assert.equal(page.streams[0].readyState, 2);
+    await page.time.tick(4200);
+    assertResumed(page);
+  });
+}
+
+test('offer 409 只发起一次校准，续连 SSE 后按恢复快照重建语音', async () => {
+  const calibration = Promise.withResolvers();
+  let stateCalls = 0;
+  let offers = 0;
+  const page = app(async (path, options) => {
+    if (path === '/api/voice/offer') return ++offers === 1 ? response(missing, 409) : response(answer);
+    assert.equal(path, '/api/state');
+    assert.equal(options.headers['X-Guild-Id'], 'browsed');
+    return ++stateCalls === 1 ? calibration.promise : response(snapshot(null));
+  });
+  page.run('connectEvents()');
+  const [old] = page.streams;
+  old.emit('state', snapshot());
+  await setImmediate();
+  assert.equal(stateCalls, 1);
+  assert.equal(page.voice.sfu, null);
+  page.run('void onVoiceMissing()');
+  assert.equal(stateCalls, 1);
+  calibration.resolve(response(snapshot(null)));
+  await setImmediate();
+  assert.equal(old.readyState, 2);
+  assert.equal(page.run('connected'), false);
+  await page.time.tick(4200);
+  const resumed = assertResumed(page);
+  resumed.emit('state', snapshot());
+  await setImmediate();
+  assert.equal(page.run('connected'), true);
+  assert.equal(page.state().voice.roomId, 'squad');
+  assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+  assert.equal(offers, 2);
+});
+
+test('校准确认仍在频道时保留 SSE，语音延时重试', async () => {
+  let offers = 0;
+  const page = app(async path => {
+    if (path === '/api/voice/offer') return ++offers === 1 ? response(missing, 409) : response(answer);
+    assert.equal(path, '/api/state');
+    return response(snapshot());
+  });
+  page.run('connectEvents()');
+  page.streams[0].emit('state', snapshot());
+  await setImmediate();
+  await page.time.tick(4999);
+  assert.equal(offers, 1);
+  assert.equal(page.run('connected'), true);
+  await page.time.tick(1);
+  assert.equal(page.streams.length, 1);
+  assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+  assert.equal(offers, 2);
+});
+
+test('续连使旧校准失效，新连接收到 409 时仍能校准', async () => {
+  const old = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  const requests = [];
+  const page = app(async (path, options) => {
+    if (path === '/api/voice/offer') return response(missing, 409);
+    assert.equal(path, '/api/state');
+    requests.push(options.signal);
+    return requests.length === 1 ? old.promise : current.promise;
+  });
+  page.run('connectEvents()');
+  page.streams[0].emit('state', snapshot());
+  await setImmediate();
+  assert.equal(requests.length, 1);
+
+  page.run('connectEvents(true)');
+  const resumed = assertResumed(page);
+  assert.equal(requests[0].aborted, true);
+  resumed.emit('state', snapshot());
+  await setImmediate();
+  assert.equal(requests.length, 2);
+
+  old.resolve(response(snapshot(null)));
+  await setImmediate();
+  assert.equal(page.run('connected'), true);
+  page.run('void onVoiceMissing()');
+  assert.equal(requests.length, 2);
+  current.resolve(response(snapshot(null)));
+  await setImmediate();
+  assert.equal(resumed.readyState, 2);
+});
+
+test('开口 HTTP 409 触发校准，随后停麦的 409 不触发', async () => {
+  const targets = [];
+  let stateCalls = 0;
+  const page = app(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    if (path === '/api/state') {
+      stateCalls++;
+      return response(snapshot(null));
+    }
+    assert.equal(path, '/api/talk');
+    targets.push(JSON.parse(options.body).target);
+    return response(missing, 409);
+  });
+  page.run('connectEvents()');
+  page.streams[0].emit('state', snapshot());
+  await setImmediate();
+  page.voice.mic = { readyState: 'live' };
+  page.run("speak('current', 'F7')");
+  await setImmediate();
+  assert.deepEqual(targets, ['current', null]);
+  assert.equal(stateCalls, 1);
+  assert.equal(page.streams[0].readyState, 2);
+  await page.time.tick(4200);
+  assertResumed(page);
+});
+
+const webHangup = `void onAction({ target: {
+  closest: selector => selector === '[data-action]' ? { dataset: { action: 'leave' } } : null,
+} })`;
+for (const [entry, source] of [
+  ['网页挂断', webHangup],
+  ['Android 通知栏挂断', "window.__rallyvoxMobileAction('leave')"],
+]) {
+  test(`${entry}使在途语音校准失效`, async () => {
+    const calibration = Promise.withResolvers();
+    const leave = Promise.withResolvers();
+    let stateCalls = 0;
+    let leaveCalls = 0;
+    const page = app(async (path, options) => {
+      if (path === '/api/voice/offer') return response(missing, 409);
+      if (path === '/api/state') {
+        stateCalls++;
+        return calibration.promise;
+      }
+      assert.equal(path, '/api/room');
+      assert.deepEqual(JSON.parse(options.body), { room: null });
+      leaveCalls++;
+      return leave.promise;
+    });
+    page.run('connectEvents()');
+    page.streams[0].emit('state', snapshot());
+    await setImmediate();
+    assert.equal(stateCalls, 1);
+
+    page.run(source);
+    assert.equal(page.state().voice, null);
+    await setImmediate();
+    assert.equal(leaveCalls, 1);
+    calibration.resolve(response(snapshot(null)));
+    await setImmediate();
+    assert.notEqual(page.streams[0].readyState, 2);
+    leave.resolve(response(snapshot(null)));
+    await page.time.tick(4200);
+    assert.equal(page.streams.length, 1);
+    assert.equal(stateCalls, 1);
+  });
+}
+
+test('主动挂断后只接纳晚于挂断回执的语音快照', async () => {
+  const leave = Promise.withResolvers();
+  let offers = 0;
+  const page = app(async path => {
+    if (path === '/api/voice/offer') {
+      offers++;
+      return response(answer);
+    }
+    assert.equal(path, '/api/room');
+    return leave.promise;
+  });
+  page.run('connectEvents()');
+  const [stream] = page.streams;
+  stream.emit('state', { ...snapshot(), now: 1000 });
+  await setImmediate();
+
+  page.run(webHangup);
+  stream.emit('state', { ...snapshot(), now: 1005 });
+  assert.equal(page.state().voice, null);
+  leave.resolve(response({ ...snapshot(null), now: 1020 }));
+  await setImmediate();
+  stream.emit('patch', { set: { voice: snapshot().voice }, lists: {}, now: 1010 });
+  assert.equal(page.state().voice, null);
+  assert.equal(offers, 1);
+
+  stream.emit('state', { ...snapshot(), now: 1030 });
+  await setImmediate();
+  assert.equal(page.state().voice.roomId, 'squad');
+  assert.equal(offers, 2);
+});
+
+for (const [entry, source] of [
+  ['频道菜单', "enterRoom('squad')"],
+  ['加入按钮', `selected = 'squad'; onAction({ target: {
+    closest: selector => selector === '[data-action]' ? { dataset: { action: 'connect' } } : null,
+  } })`],
+]) {
+  for (const leavePending of [true, false]) {
+    test(`${entry}在${leavePending ? '挂断请求在途' : '挂断回执同一毫秒'}时重新入房`, async () => {
+      const leave = Promise.withResolvers();
+      const roomCalls = [];
+      const initial = snapshot();
+      const member = { ...initial.member, room: 'squad' };
+      const voice = { ...initial.voice, guildId: 'browsed' };
+      const joined = { ...initial, member, voice, rooms: [{ id: 'squad' }] };
+      const page = app(async (path, options) => {
+        if (path === '/api/voice/offer') return response(answer);
+        assert.equal(path, '/api/room');
+        const { room } = JSON.parse(options.body);
+        roomCalls.push(room);
+        return room === null ? leave.promise : response(joined);
+      });
+      page.run('connectEvents()');
+      const [stream] = page.streams;
+      stream.emit('state', { ...joined, now: 1000 });
+      await setImmediate();
+
+      const left = page.run('leaveVoice()');
+      const leaveReply = () => leave.resolve(response({ ...snapshot(null), now: 1020 }));
+      if (!leavePending) {
+        leaveReply();
+        await left;
+      }
+      await page.run(source);
+      assert.deepEqual(roomCalls, [null, 'squad']);
+      if (leavePending) {
+        leaveReply();
+        await left;
+      }
+      stream.emit('patch', { set: { member, voice }, lists: {}, now: leavePending ? 1019 : 1020 });
+      await setImmediate();
+      assert.equal(page.state().member.room, 'squad');
+      assert.equal(page.state().voice?.roomId, 'squad');
+      assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+    });
+  }
+}
+
+test('跨社区语音位置跨多次断线保留，新流快照确认离房后清除', async () => {
+  const next = { ...snapshot(null), guild: { id: 'available' }, guilds: [{ id: 'available' }, { id: 'voice-home' }] };
+  const page = app(async path => response(path === '/api/voice/offer' ? answer : next));
+  page.run('connectEvents()');
+  const [first] = page.streams;
+  first.emit('state', snapshot());
+  await setImmediate();
+  first.fail();
+  await page.time.tick(4200);
+
+  const resumed = assertResumed(page, 'available');
+  assert.equal(page.state().voice, null);
+  assert.equal(resumed.url.searchParams.get('vg'), 'voice-home');
+  assert.equal(resumed.url.searchParams.get('vr'), 'squad');
+  resumed.fail();
+  await page.time.tick(6200);
+  assert.equal(page.streams.length, 3);
+  const replacement = page.streams[2];
+  assert.equal(replacement.url.searchParams.get('vg'), 'voice-home');
+  assert.equal(replacement.url.searchParams.get('vr'), 'squad');
+
+  replacement.emit('state', next);
+  replacement.fail();
+  await page.time.tick(4200);
+  assert.equal(page.streams.length, 4);
+  assert.equal(page.streams[3].url.searchParams.has('vg'), false);
+  assert.equal(page.streams[3].url.searchParams.has('vr'), false);
+});
+
+test('断线重试期间主动挂断会清除语音位置', async () => {
+  const page = app(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    if (path === '/api/room') assert.deepEqual(JSON.parse(options.body), { room: null });
+    return response({ ...snapshot(null), now: 1020 });
+  });
+  page.run('connectEvents()');
+  const [first] = page.streams;
+  first.emit('state', snapshot());
+  await setImmediate();
+  first.fail();
+  await page.run('leaveVoice()');
+  await page.time.tick(4200);
+  const resumed = assertResumed(page);
+  assert.equal(resumed.url.searchParams.has('vg'), false);
+  assert.equal(resumed.url.searchParams.has('vr'), false);
+});
+
+test('重试发现账号变化时清除原账号的语音位置', async () => {
+  const next = { ...snapshot(null), account: { id: 'other' }, member: { id: 'other', room: null } };
+  const page = app(async path => response(path === '/api/voice/offer' ? answer : next));
+  page.run('connectEvents()');
+  const [first] = page.streams;
+  first.emit('state', snapshot());
+  await setImmediate();
+  first.fail();
+  await page.time.tick(4200);
+  const resumed = assertResumed(page);
+  assert.equal(page.state().account.id, 'other');
+  assert.equal(resumed.url.searchParams.has('vg'), false);
+  assert.equal(resumed.url.searchParams.has('vr'), false);
+});
+
+test('EventSource 出错后关闭旧流，转到仍有权限的社区续连', async () => {
+  const next = { ...snapshot(null), guild: { id: 'available' }, guilds: [{ id: 'available' }] };
+  const page = app(async () => response(next));
+  page.run('connectEvents()');
+  page.streams[0].fail();
+  assert.equal(page.streams[0].readyState, 2);
+  await page.time.tick(4200);
+  assert.equal(page.state().guild.id, 'available');
+  assertResumed(page, 'available');
+});
+
+test('停止重试使在途状态查询失效，迟到回包不再建流', async () => {
+  const pending = Promise.withResolvers();
+  let stateCalls = 0;
+  const page = app(() => { stateCalls++; return pending.promise; });
+  page.run('connectEvents()');
+  page.streams[0].fail();
+  await page.time.tick(4200);
+  assert.equal(stateCalls, 1);
+  page.run('stopRetry()');
+  pending.resolve(response(snapshot(null)));
+  await page.time.tick(100_000);
+  assert.equal(page.streams.length, 1);
+  assert.equal(stateCalls, 1);
+});
+
+test('旧 SSE 迟到的 replaced 不能退出新流的登录态', async () => {
+  const page = app(async () => response(answer));
+  page.run('connectEvents()');
+  page.run('connectEvents(true)');
+  const resumed = assertResumed(page);
+  resumed.emit('state', snapshot());
+  await setImmediate();
+  page.streams[0].emit('replaced', { code: 'notice.replacedLogin' });
+  assert.equal(page.run('connected'), true);
+  assert.equal(page.state().account.id, 'member');
+  assert.notEqual(resumed.readyState, 2);
+  assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+  resumed.emit('replaced', { code: 'notice.replacedLogin' });
+  assert.equal(page.run('connected'), false);
+  assert.equal(page.state().account, undefined);
+  assert.equal(resumed.readyState, 2);
+});

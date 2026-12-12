@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { baseDomain, body, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, userById, validHost, voiceHooks, who } from './server/core.mjs';
+import { activeClients, baseDomain, body, clearClient, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, recentVoice, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, text, userById, validHost, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
@@ -221,7 +221,17 @@ async function handle(req, res) {
   }
   if (req.method === 'GET' && path === '/events') {
     if (!member) reject(401, 'err.join', termParams());
-    // 每条连接各自记着正在浏览的社区(多标签页可看不同社区,互不覆盖);指定的社区须已加入
+    const clientId = text(searchParams.get('client'), 64);
+    const resume = searchParams.get('resume') === '1';
+    const active = activeClients.get(member.id);
+    const headers = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' };
+    // 旧页面的自动续连不能替换当前页面,即使它们共用 Cookie。
+    if (resume && clientId && active && (active.clientId !== clientId || active.sessionHash !== key)) {
+      res.writeHead(200, headers);
+      event(res, 'replaced', notice('notice.replacedLogin'));
+      return res.end();
+    }
+    // 每条连接记着正在浏览的社区;指定的社区须已加入。
     const wanted = requestGuild(req, searchParams);
     if (wanted && !isMemberOf(wanted, member.id)) reject(403, 'err.notGuildMember');
     const viewId = wanted || pickGuild(member);
@@ -229,7 +239,11 @@ async function handle(req, res) {
     if (!streams.has(member.id) && streams.size >= maxOnline) reject(409, 'err.onlineLimit');
     const connections = streams.get(member.id) || new Set();
     res.session = member.sessions.find(session => session.hash === key);
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+    res.clientId = clientId;
+    const restarted = !activeClients.has(member.id);
+    activeClients.set(member.id, { clientId, sessionHash: key, expiresAt: res.session.expiresAt });
+    if (!resume) recentVoice.delete(member.id);
+    res.writeHead(200, headers);
     res.write(': connected\n\n');
     connections.add(res);
     streams.set(member.id, connections);
@@ -241,33 +255,49 @@ async function handle(req, res) {
     }
     for (const old of [...connections]) {
       if (old === res) continue;
-      event(old, 'replaced', notice('notice.replacedLogin'));
+      if (!resume || !clientId || old.clientId !== clientId) event(old, 'replaced', notice('notice.replacedLogin'));
       connections.delete(old);
       old.end();
     }
-    // 不在任何语音里时自动进入所浏览社区里上次进入的频道(频道记忆,见 rooms.mjs 的 rememberRoom),它被删、看不到、进不去或还在移出冷却期时回到接待频道;
-    // 已在别的社区语音里则不动(跨社区浏览不断语音)。临时访客打开即直接进入链接绑定的频道
-    const g = guildData(viewId);
-    const actor = memberIn(g.id, member.id);
-    const guild = guildView(g);
-    const ban = roomBans.get(member.id);
-    const canJoin = room => Boolean(room && canEnter(actor, room, guild, g.rooms) && !(ban?.room === room.id && ban.until > Date.now()));
-    const lastRoom = g.rooms.find(room => room.id === actor.lastRoomId);
-    const entry = actor.temp ? g.rooms.find(room => room.id === actor.temp.roomId) : canJoin(lastRoom) ? lastRoom : receptionRoom(g);
-    if (!presence.has(member.id) && canJoin(entry)) placeIn(member.id, entry);
+    // 续连只恢复此次断流前的频道;新开页面保留频道记忆和接待频道兜底。
+    if (!presence.has(member.id)) {
+      const record = recentVoice.get(member.id);
+      recentVoice.delete(member.id);
+      let recovery = record && record.clientId === clientId && record.until > Date.now() ? record : null;
+      // 仅在本进程还未登记该账号时,才用客户端提示补齐丢失的内存记录。
+      if (restarted && resume) {
+        const vg = text(searchParams.get('vg'), 64);
+        const vr = text(searchParams.get('vr'), 64);
+        recovery = vg && vr && isMemberOf(vg, member.id) ? { guildId: vg, roomId: vr } : null;
+      }
+      const g = guildData(resume ? recovery?.guildId : viewId);
+      const actor = g && memberIn(g.id, member.id);
+      if (actor) {
+        const guild = guildView(g);
+        const ban = roomBans.get(member.id);
+        const canJoin = room => Boolean(room && canEnter(actor, room, guild, g.rooms) && !(ban?.room === room.id && ban.until > Date.now()));
+        const roomId = resume ? recovery.roomId : actor.temp ? actor.temp.roomId : actor.lastRoomId;
+        const room = g.rooms.find(item => item.id === roomId);
+        const entry = resume || actor.temp || canJoin(room) ? room : receptionRoom(g);
+        if (canJoin(entry)) placeIn(member.id, entry);
+      }
+    }
     if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
     openView(res, member.id, viewId);
     notify();
-    const heartbeat = setInterval(() => {
-      if (res.session.expiresAt <= Date.now()) res.end();
-      else res.write(': ping\n\n');
-    }, 15_000);
+    const heartbeat = setInterval(() => event(res, 'ping', {}), 15_000);
     res.on('close', () => {
       clearInterval(heartbeat);
       sent.delete(res);
       connections.delete(res);
       if (!connections.size && streams.get(member.id) === connections) {
         streams.delete(member.id);
+        const current = presence.get(member.id);
+        const now = Date.now();
+        if (res.session.expiresAt <= now) clearClient(member.id);
+        else if (current && res.clientId && activeClients.get(member.id)?.sessionHash === key) {
+          recentVoice.set(member.id, { clientId: res.clientId, guildId: current.guildId, roomId: current.room, until: now + 600_000 });
+        }
         leaveRoom(member.id);
         notify();
       }
@@ -291,9 +321,11 @@ async function handle(req, res) {
   const wanted = voiceRoutes.has(path) && current ? current.guildId : browsing;
   const g = guildData(wanted);
   const self = g && memberIn(g.id, user.id);
-  if (!self && !globalRoutes.has(path)) reject(g ? 403 : 404, g ? 'err.notGuildMember' : 'err.guildMissing');
+  const hangingUp = path === '/api/room' && input.room === null;
+  if (!self && !hangingUp && !globalRoutes.has(path)) reject(g ? 403 : 404, g ? 'err.notGuildMember' : 'err.guildMissing');
   // 回传快照默认按正在浏览的社区:语音类接口作用于语音所在社区,但不能把正在看别的社区的前端切回去
   const view = { guildId: guildData(browsing) ? browsing : g?.id };
+  if (path === '/api/logout') clearClient(user.id);
   await route({ req, res, input, actor: self || user, user, g, key, current, device, view });
   if (res.headersSent) return;
   notify();

@@ -9,7 +9,7 @@ import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, r
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { listenMax, memberMax, roomMax } from './core.mjs';
-import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearClient, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, recentVoice, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
@@ -97,7 +97,7 @@ export function dropGroupShout(g, groupId) {
   for (const spot of presence.values()) if (spot.guildId === g.id && spot.talking === `group:${groupId}`) clearTalk(spot);
 }
 export const groupNames = (g, ids) =>ids.map(id => g.settings.groups.find(group => group.id === id).name).join('、');
-// 频道记忆:记下本人在本社区上次进入的语音频道(刷新、重开、断线重连时回到这里,见 server.mjs 的 /events)。
+// 频道记忆:记下本人在本社区上次进入的语音频道(刷新、重开时回到这里,见 server.mjs 的 /events)。
 // 临时访客不记;开着的挂机频道不记(挂机自动移入后,下次仍回挂机前的频道)
 function rememberRoom(g, member, room) {
   const { afkEnabled, afkRoomId } = afkConfig(g);
@@ -120,26 +120,29 @@ export const routes = {
     persistUser(actor.id, { name, bio: text(input.bio, 120), tags, nameColor });
   },
   '/api/room': ({ input, actor, g }) => {
+    recentVoice.delete(actor.id);
+    if (input.room === null) {
+      if (streams.has(actor.id) || presence.has(actor.id)) leaveRoom(actor.id);
+      return;
+    }
     if (!streams.has(actor.id)) reject(409, 'err.connection');
-    const room = input.room === null ? null : g.rooms.find(item => item.id === input.room);
-    if (input.room !== null && !room) reject(404, 'err.roomMissing');
+    const room = g.rooms.find(item => item.id === input.room);
+    if (!room) reject(404, 'err.roomMissing');
     const guild = guildView(g);
     // 看不到的隐藏频道按不存在处理(与不存在的 id 同回 404),免得猜 id 探出密室
-    if (room && !canSeeRoom(actor, room, guild, g.rooms)) reject(404, 'err.roomMissing');
-    if (room && !canEnter(actor, room, guild, g.rooms)) {
+    if (!canSeeRoom(actor, room, guild, g.rooms)) reject(404, 'err.roomMissing');
+    if (!canEnter(actor, room, guild, g.rooms)) {
       if (guild.guestsReceptionOnly && actor.role === 'guest' && room.id !== guild.reception) reject(403, 'err.guestReception');
       // 没设最低身份或身份已够:卡在频道权限组上(只设了权限组的频道原先会按不存在的最低身份取名而抛错 500)
       if (!room.minRole || rank(actor.role) <= rank(room.minRole)) reject(403, 'err.roomGroup', { room: room.name });
       reject(403, 'err.roomRole', { room: room.name, role: { code: roles[room.minRole].name } });
     }
     const ban = roomBans.get(actor.id);
-    if (room && ban?.room === room.id && ban.until > Date.now()) reject(403, 'err.roomCooldown', { room: room.name, minutes: Math.ceil((ban.until - Date.now()) / 60_000) });
+    if (ban?.room === room.id && ban.until > Date.now()) reject(403, 'err.roomCooldown', { room: room.name, minutes: Math.ceil((ban.until - Date.now()) / 60_000) });
     // 进本社区的语音:人若在别的社区语音里,先离开那边(语音、麦序;转发连接保留,随后按新社区重算路由)
-    leaveRoom(actor.id, Boolean(room));
-    if (room) {
-      placeIn(actor.id, room);
-      rememberRoom(g, actor, room);
-    }
+    leaveRoom(actor.id, true);
+    placeIn(actor.id, room);
+    rememberRoom(g, actor, room);
   },
   '/api/talk': ({ input, actor, user, current, g }) => {
     if (!current) reject(409, 'err.joinVoice');
@@ -750,6 +753,7 @@ export const routes = {
       if (!active) reject(409, 'err.notInVoice');
       persistGuild(g, withLog(g, actor, 'log.kickRoom', subject, subjectRoom.name, {}, logMeta(g, [subjectRoom.id])));
       roomBans.set(subject.id, { room: active.room, until: Date.now() + roomBanMs });
+      recentVoice.delete(subject.id);
       leaveRoom(subject.id);
       tell(subject.id, 'notice', notice('notice.kickedRoom', { name: actor.name }));
     } else if (input.action === 'kick-guild') {
@@ -819,17 +823,17 @@ export const routes = {
     notify();
     return reply(res, 200, { moved: moved.length, skipped });
   },
-  '/api/voice/offer': async ({ req, res, input, actor, current, g }) => {
+  '/api/voice/offer': async ({ req, res, input, actor, current }) => {
     if (!sfuBin) reject(404, 'err.action');
     if (!current) reject(409, 'err.joinVoice');
     if (typeof input.sdp !== 'string' || !input.sdp.startsWith('v=0')) reject(400, 'err.signal');
     limitMember(voiceOfferAttempts, actor.id, 60_000, 20, 'err.signalRate');
     const answer = await sfuOffer(actor.id, input.sdp);
-    if (answer?.op !== 'answer') reject(503, 'err.voiceServer');
-    if (!presence.has(actor.id)) {
-      sfuSend({ op: 'drop', peer: actor.id });
+    if (presence.get(actor.id) !== current) {
+      if (!presence.has(actor.id)) sfuSend({ op: 'drop', peer: actor.id });
       reject(409, 'err.joinVoice');
     }
+    if (answer?.op !== 'answer') reject(503, 'err.voiceServer');
     // 新连接从空槽位开始,按当前说话者重新分配
     voiceSlots.delete(actor.id);
     voiceRouteKeys.delete(actor.id);
@@ -900,9 +904,11 @@ export const routes = {
     if (!self) reject(403, 'err.notGuildMember');
     if (self.role === 'owner') reject(403, 'err.ownerCannotLeave');
     // 正在该社区语音里就先离开(语音、麦序、转发连接);该社区的禁入记录一并清掉
+    recentVoice.delete(user.id);
     if (presence.get(user.id)?.guildId === g.id) leaveRoom(user.id);
     if (g.rooms.some(room => room.id === roomBans.get(user.id)?.room)) roomBans.delete(user.id);
     persistGuild(g, { ...g, members: g.members.filter(item => item.id !== user.id) });
+    if (!guildIdsOf(user.id).length) clearClient(user.id);
   },
   '/api/guilds/delete': ({ input, user, actor }) => {
     const g = guildData(text(input.guild, 64));
@@ -932,7 +938,11 @@ export const routes = {
       store.dropUnusedFiles(next, [g.settings.logo, g.settings.banner, ...g.rooms.map(room => room.image)]);
     });
     // 正在看该社区的连接在随后的推送里改看本人的其他社区(一个都不剩则断开)
-    for (const member of g.members) if (member.id !== actor.id && guildIdsOf(member.id).length) tell(member.id, 'notice', notice('notice.guildDeleted', { guild: name }));
+    for (const member of g.members) {
+      if (recentVoice.get(member.id)?.guildId === g.id) recentVoice.delete(member.id);
+      if (!guildIdsOf(member.id).length) clearClient(member.id);
+      else if (member.id !== actor.id) tell(member.id, 'notice', notice('notice.guildDeleted', { guild: name }));
+    }
   },
   '/api/guilds/view': ({ input, user, view }) => {
     // 切换浏览的社区(不重连):只换看的内容,不动语音。单端顶号下每个账号只有一条实时连接,直接切它

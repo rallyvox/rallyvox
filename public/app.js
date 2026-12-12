@@ -58,6 +58,7 @@ let selected = 'lobby';
 let target = 'team-b';
 let connected = false;
 let events;
+const clientId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let noticeTimer;
 let held;
 let talkRequests = Promise.resolve();
@@ -98,17 +99,17 @@ const actionFor = code => Object.keys(settings.keys).find(key => settings.keys[k
 
 // 正在浏览的社区:请求都带上 X-Guild-Id(服务端据此决定作用于哪个社区、回哪个社区的快照);还不是任何社区的成员时不带,由服务端挑默认
 const guildHeader = () => (state.member && state.guild?.id ? { 'X-Guild-Id': state.guild.id } : {});
-async function api(path, payload) {
-  const options = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...guildHeader() }, body: JSON.stringify(payload) } : { headers: guildHeader() };
-  const response = await fetch(path, options);
+async function api(path, payload, { headers = guildHeader(), signal } = {}) {
+  const options = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(payload) } : { headers };
+  const response = await fetch(path, { ...options, signal });
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(payloadText(result) || tr('app.request.failed')), { code: result.code });
+  if (!response.ok) throw Object.assign(new Error(payloadText(result) || tr('app.request.failed')), { status: response.status, code: result.code, params: result.params });
   return result;
 }
 
 // 手机专属界面(public/app/mobile.js)的入口;初始化之前先用空实现占位
 let isMobile = () => false, setTab = () => {}, renderMobile = () => {};
-const voice = new Voice(api, () => renderVoice());
+const voice = new Voice(api, () => renderVoice(), onVoiceMissing);
 if (settings.audioOut) voice.setOutput(settings.audioOut);
 // 麦克风音量、输出音量在设置里按百分比存
 voice.setMicGain(settings.micGain / 100);
@@ -1514,6 +1515,10 @@ new ResizeObserver(([entry]) => {
 }).observe($('.statusbar'));
 
 function accept(next, incremental = false, reopenedStream = false) {
+  // 换人登录 / 退出以账号为准(一个社区都没加入的账号 member 为空,不算退出)
+  const accountChanged = state.account?.id !== next.account?.id;
+  if (accountChanged || reopenedStream) resumeVoice = null;
+  next = acceptVoice(next, accountChanged);
   // 已登录(含靠 Cookie 自动登录)时记下用户名,退出后登录页自动填好
   if (next.account?.username) localStorage.setItem(usernameKey, next.account.username);
   const room = next.member?.room;
@@ -1554,8 +1559,6 @@ function accept(next, incremental = false, reopenedStream = false) {
     selected = next.voice?.guildId === next.guild.id ? next.voice.roomId : next.guild.reception;
   }
   const previousMember = state.member?.id;
-  // 换人登录 / 退出以账号为准(一个社区都没加入的账号 member 为空,不算退出)
-  const accountChanged = state.account?.id !== next.account?.id;
   const enteredRoom = next.member?.room && (state.member?.room !== next.member.room || previousMember !== next.member.id);
   // 所在语音频道变了(右键「进入频道」、被管理员调动、权限变更后被移回接待频道、断线重连):界面跟到新的所在频道。
   // 否则人在 A、界面停在 B,按键说话会被拦下,看起来像功能被锁住。直达链接正等着自动进入时不动(那边自己会选中)
@@ -1688,55 +1691,187 @@ function applyPatch(state, patch) {
   return next;
 }
 
-// 实时连接被彻底关闭(反向代理返回 502、在线人数已满等,浏览器不会自己重试)时带退避重连:
+// 实时连接中断时带退避重连:
 // 2s → 4s → 8s → 15s 封顶,另加 0~2 秒随机抖动,避免服务重启后所有人同时涌回
 let retryTimer = null;
 let retryCount = 0;
+let eventsEpoch = 0;
+let eventWatchdog;
+let lastEventAt;
+let voiceEpoch = 0;
+let leavingVoice = false;
+let leftVoiceAt = 0;
+let resumeVoice = null;
+let voiceCheck;
+
+const voicePosition = view => view.voice?.roomId ? `${view.voice.guildId}:${view.voice.roomId}` : view.member?.room ? `${view.guild?.id}:${view.member.room}` : '';
+const inVoice = () => Boolean(voicePosition(state));
+const withoutVoice = view => ({ ...view, voice: null, member: view.member && { ...view.member, room: null, talking: null } });
+
+function checkState(headers, check = new AbortController()) {
+  const timeout = setTimeout(() => check.abort(), 15_000);
+  return api('/api/state', undefined, { headers, signal: check.signal }).finally(() => clearTimeout(timeout));
+}
+
+function cancelVoiceCheck() {
+  voiceCheck?.abort();
+  voiceCheck = null;
+}
+
+function clearLeaveVoice() {
+  voiceEpoch++;
+  leavingVoice = false;
+  leftVoiceAt = 0;
+  resumeVoice = null;
+}
+
+function acceptVoice(next, accountChanged) {
+  // 挂断结果与 SSE 先后到达的顺序不定,挂断前生成的快照不能恢复本地语音
+  if (!accountChanged && (leavingVoice || next.now <= leftVoiceAt)) next = withoutVoice(next);
+  if (accountChanged || (!leavingVoice && voicePosition(next) !== voicePosition(state))) {
+    voiceEpoch++;
+    cancelVoiceCheck();
+  }
+  if (accountChanged) {
+    leavingVoice = false;
+    leftVoiceAt = 0;
+  }
+  return next;
+}
+
+function closeEvents() {
+  const source = events;
+  events = null;
+  connected = false;
+  source?.close();
+  clearInterval(eventWatchdog);
+  eventWatchdog = null;
+  cancelVoiceCheck();
+}
+
 function stopRetry() {
+  eventsEpoch++;
+  closeEvents();
   clearTimeout(retryTimer);
   retryTimer = null;
   retryCount = 0;
 }
-function retryEvents() {
+
+function acceptEndedSession(next) {
+  resumeVoice = null;
+  stopRetry();
+  stopTalk();
+  voice.sync(withoutVoice(state));
+  voice.releaseMic();
+  accept(next);
+  if (!next.account) showAuth('login');
+}
+
+function retryEvents(resume = false) {
   if (retryTimer) return;
   if (!retryCount) notify(tr('app.status.lost'));
+  const epoch = eventsEpoch;
   retryTimer = setTimeout(async () => {
     retryTimer = null;
     let next;
     try {
-      next = await api('/api/state');
+      next = await checkState();
+      if (epoch !== eventsEpoch) return;
+      if (!next.member && next.guilds?.length) {
+        const guild = next.guilds.find(item => item.id === state.guild?.id) || next.guilds[0];
+        next = await checkState({ 'X-Guild-Id': guild.id });
+      }
     } catch {
-      return retryEvents();
+      if (epoch === eventsEpoch) retryEvents(resume);
+      return;
     }
+    if (epoch !== eventsEpoch) return;
     // 会话已失效(过期):停止重试,回到登录页;账号还在但一个社区都不剩:停止重试,显示零社区引导页
-    if (!next.account || !next.guilds?.length) {
-      stopRetry();
-      accept(next);
-      return next.account ? undefined : showAuth('login');
-    }
-    // 正在看的社区已不是自己的了(被移出、社区被解散):换成服务端挑的社区再连
-    if (!next.member) accept(next);
-    connectEvents();
+    if (!next.account || !next.guilds?.length) return acceptEndedSession(next);
+    // 账号已变化或失去当前社区的访问权:先接纳新的快照再连
+    const guildId = state.guild?.id;
+    if (next.account.id !== state.account?.id || !next.member
+        || (guildId !== next.guild?.id && !next.guilds.some(item => item.id === guildId))) accept(next);
+    connectEvents(resume);
   }, Math.min(15_000, 2000 * 2 ** retryCount++) + Math.random() * 2000);
 }
 
-function connectEvents() {
-  events?.close();
+function recoverEvents() {
+  if (!events || !state.account) return;
+  closeEvents();
+  stopTalk();
+  if (!leavingVoice) {
+    if (state.voice?.roomId) resumeVoice = { guildId: state.voice.guildId, roomId: state.voice.roomId };
+    else if (state.member?.room && state.guild?.id) resumeVoice = { guildId: state.guild.id, roomId: state.member.room };
+  }
+  voice.sync(withoutVoice(state));
+  render();
+  retryEvents(true);
+}
+
+function checkEventWatchdog() {
+  if (events && state.account && Date.now() - lastEventAt >= 45_000) recoverEvents();
+}
+window.addEventListener('online', checkEventWatchdog);
+window.addEventListener('pageshow', checkEventWatchdog);
+
+async function onVoiceMissing() {
+  const epoch = eventsEpoch;
+  const operation = voiceEpoch;
+  const current = () => epoch === eventsEpoch && operation === voiceEpoch && connected && state.account && !leavingVoice && inVoice();
+  if (voiceCheck || !current()) return;
+  const check = voiceCheck = new AbortController();
+  try {
+    const next = await checkState(undefined, check).catch(() => null);
+    if (voiceCheck !== check || !current()) return;
+    if (!next) return recoverEvents();
+    if (!next.account || !next.guilds?.length) return acceptEndedSession(next);
+    if (!next.voice || !next.member || next.guild?.id !== state.guild?.id) return recoverEvents();
+    // 快照仍确认在房,给重新协商留出间隔,避免连续拒绝时紧循环
+    if (next.sfu && !voice.sfu) voice.retrySfu(5000);
+    accept(next);
+  } finally {
+    if (voiceCheck === check) voiceCheck = null;
+  }
+}
+
+function connectEvents(resume = false) {
+  const epoch = ++eventsEpoch;
+  closeEvents();
   clearTimeout(retryTimer);
   retryTimer = null;
   // 带上正在浏览的社区(重连后仍看这个社区);还不是任何社区的成员时由服务端挑
-  events = new EventSource(state.member && state.guild?.id ? `/events?guild=${encodeURIComponent(state.guild.id)}` : '/events');
-  events.addEventListener('state', message => {
+  const query = new URLSearchParams({ client: clientId });
+  if (state.member && state.guild?.id) query.set('guild', state.guild.id);
+  if (resume) {
+    query.set('resume', '1');
+    if (resumeVoice) {
+      query.set('vg', resumeVoice.guildId);
+      query.set('vr', resumeVoice.roomId);
+    }
+  }
+  const source = events = new EventSource(`/events?${query}`);
+  lastEventAt = Date.now();
+  eventWatchdog = setInterval(checkEventWatchdog, 5000);
+  const current = () => epoch === eventsEpoch && events === source;
+  const listen = (name, run) => source.addEventListener(name, message => {
+    if (!current()) return;
+    lastEventAt = Date.now();
+    run?.(message);
+  });
+  listen('ping');
+  listen('message');
+  listen('state', message => {
     connected = true;
     retryCount = 0;
     accept(JSON.parse(message.data), false, true);
-    if (state.member.room && navigator.userActivation?.hasBeenActive === false) {
+    if (state.member?.room && navigator.userActivation?.hasBeenActive === false) {
       if ($('#notice').hidden) notify(tr('app.voice.unlockAudio'));
       window.addEventListener('pointerdown', resumeAudio, { once: true });
     }
   });
-  events.addEventListener('patch', message => accept(applyPatch(state, JSON.parse(message.data)), true));
-  events.addEventListener('roster-log', message => {
+  listen('patch', message => accept(applyPatch(state, JSON.parse(message.data)), true));
+  listen('roster-log', message => {
     const { guildId, item } = JSON.parse(message.data);
     const feed = rosterFeed;
     if (!feed || feed.scope === 'none' || guildId !== state.guild?.id || feed.items.some(row => row.id === item.id)) return;
@@ -1747,56 +1882,68 @@ function connectEvents() {
     }
     if (feed.scope) renderRosterLogs();
   });
-  events.addEventListener('dm', message => receiveDm(JSON.parse(message.data)));
-  events.addEventListener('typing', message => receiveTyping(JSON.parse(message.data)));
-  events.addEventListener('alert', message => receiveAlert(JSON.parse(message.data)));
-  events.addEventListener('alert-response', message => receiveAlertResponse(JSON.parse(message.data)));
-  events.addEventListener('message-update', message => updateMessage(JSON.parse(message.data).message));
-  events.addEventListener('message-delete', message => removeMessage(JSON.parse(message.data).id));
-  events.addEventListener('signal', message => voice.receive(JSON.parse(message.data)));
-  events.addEventListener('voice-slots', message => voice.setSlots(JSON.parse(message.data).slots));
-  events.addEventListener('voice-reset', () => voice.resetSfu());
+  listen('dm', message => receiveDm(JSON.parse(message.data)));
+  listen('typing', message => receiveTyping(JSON.parse(message.data)));
+  listen('alert', message => receiveAlert(JSON.parse(message.data)));
+  listen('alert-response', message => receiveAlertResponse(JSON.parse(message.data)));
+  listen('message-update', message => updateMessage(JSON.parse(message.data).message));
+  listen('message-delete', message => removeMessage(JSON.parse(message.data).id));
+  listen('signal', message => voice.receive(JSON.parse(message.data)));
+  listen('voice-slots', message => voice.setSlots(JSON.parse(message.data).slots));
+  listen('voice-reset', () => voice.resetSfu());
   // 失去录音权限(社区改了录音策略、被降为游客、身份组撤掉「频道录音」):服务端已补写停止记录,本机立即停录并保存已录片段
-  events.addEventListener('recording-stop', () => {
+  listen('recording-stop', () => {
     voice.stopRecording().catch(error => console.warn('停止录音失败', error));
     notify(tr('app.record.stoppedPermission'));
   });
-  events.addEventListener('notice', message => {
+  listen('notice', message => {
     const notice = JSON.parse(message.data);
     if (notice.code !== 'notice.kickedGuild') notify(payloadText(notice));
   });
-  events.addEventListener('replaced', message => {
+  listen('replaced', message => {
     // 单端顶号:账号已在其他地方登录 / 打开,本页断开实时连接与语音并回到登录页(不注销,以免影响新页面)
-    events.close();
-    stopRetry();
-    stopTalk();
-    voice.releaseMic();
-    voice.leaveSfu();
-    accept({ label: state.label, guild: state.guild, member: null });
-    showAuth('login');
+    acceptEndedSession({ label: state.label, guild: state.guild, member: null });
     notify(payloadText(JSON.parse(message.data)));
   });
-  events.addEventListener('kicked', async message => {
+  listen('kicked', async message => {
     // 被移出最后一个社区(或社区被解散):断开实时连接与语音。账号还在(登录态不变),换成零社区快照,显示引导页;取不到再回访客状态
     // 临时访客被清退:账号已删除,回到访客入口并提示通行已结束
     const wasTemp = Boolean(state.account?.temp);
-    events.close();
+    resumeVoice = null;
     stopRetry();
+    const epoch = eventsEpoch;
     stopTalk();
+    voice.sync(withoutVoice(state));
     voice.releaseMic();
-    connected = false;
     notify(payloadText(JSON.parse(message.data)));
-    const next = await api('/api/state').catch(() => null);
+    const next = await checkState().catch(() => null);
+    if (epoch !== eventsEpoch) return;
     accept(next?.account ? next : { label: state.label, guild: state.guild, member: null });
     if (wasTemp) showTemp(null);
   });
-  events.onerror = () => {
-    connected = false;
-    stopTalk();
-    voice.sync({ ...state, voice: null, member: { ...state.member, room: null, talking: null } });
-    render();
-    if (events.readyState === EventSource.CLOSED) retryEvents();
-  };
+  source.onerror = () => { if (current()) recoverEvents(); };
+}
+
+async function leaveVoice() {
+  resumeVoice = null;
+  if (leavingVoice || !state.account || !inVoice()) return;
+  const operation = ++voiceEpoch;
+  leavingVoice = true;
+  cancelVoiceCheck();
+  const recording = voice.stopRecording().catch(error => console.warn('停止录音失败', error));
+  stopTalk();
+  voice.releaseMic();
+  accept(withoutVoice(state));
+  try {
+    const next = await api('/api/room', { room: null });
+    if (operation === voiceEpoch) leftVoiceAt = next.now;
+  } catch (error) {
+    if (operation === voiceEpoch && leavingVoice) recoverEvents();
+    throw error;
+  } finally {
+    if (operation === voiceEpoch) leavingVoice = false;
+  }
+  await recording;
 }
 
 function needMember() {
@@ -1864,7 +2011,7 @@ function speak(mode, trigger, auto = false) {
   }
   if (!destination) return;
   // cue:这一下开口与真正停麦时响提示音。自由说话不响;按着状态栏麦克风按钮(按下 250 毫秒内分不出是长按说话还是点击开关麦)不响,免得与开关麦的提示音叠响
-  const press = { mode, trigger, destination, cue: allowed && trigger !== 'vad' && Date.now() - micPressAt > 250 };
+  const press = { mode, trigger, destination, eventsEpoch, voiceEpoch, cue: allowed && trigger !== 'vad' && Date.now() - micPressAt > 250 };
   held = press;
   syncGate();
   // 本地校验能说话(按键与自由说话都一样):立即开麦防吞字;转发服务在 /api/talk 生效前不会转发给任何人
@@ -1891,6 +2038,8 @@ function speak(mode, trigger, auto = false) {
     // 自由说话被拒绝后停 2 秒再触发,免得阈值为 0(常开)时不停重试、不停弹提示
     if (trigger === 'vad') vadPausedUntil = Date.now() + 2000;
     notify(error.message);
+    if (destination !== null && error?.status === 409 && error?.code === 'err.joinVoice'
+        && press.eventsEpoch === eventsEpoch && press.voiceEpoch === voiceEpoch) onVoiceMissing();
   });
 }
 
@@ -1926,7 +2075,9 @@ function stopTalk(trigger, hold = false) {
   voice.holdSend(hold);
   voice.route();
   renderVoice();
+  const epoch = eventsEpoch;
   talkRequests = talkRequests.then(async () => {
+    if (!connected || epoch !== eventsEpoch) return;
     const sentAt = voiceDebug && performance.now();
     await api('/api/talk', hold ? { target: null, hold: true } : { target: null });
     voiceDebug?.('stop', trigger ?? 'any', hold ? 'hold' : 'release', `${Math.round(performance.now() - sentAt)}ms`);
@@ -2197,14 +2348,15 @@ function fillAccount() {
 }
 // 退出登录:资料卡与「账号与安全」分区共用
 async function logout() {
+  resumeVoice = null;
+  stopRetry();
+  stopTalk();
   // 先停录并保存到本机
   await voice.stopRecording();
   await api('/api/logout', {}).catch(() => {});
-  events?.close();
-  stopRetry();
-  stopTalk();
   voice.stopMicTest();
   voice.releaseMic();
+  voice.sync(withoutVoice(state));
   $('#settings-dialog').close();
   accept({ label: state.label, guild: state.guild, member: null });
   showAuth('login');
@@ -2711,6 +2863,7 @@ async function enterRoom(id) {
   try {
     stopTalk();
     voice.resumeAudio();
+    clearLeaveVoice();
     await api('/api/room', { room: id });
     return true;
   } catch (error) {
@@ -3325,16 +3478,17 @@ const onAction = async event => {
       return { action: `pick-target-${id}`, label: `<span class="truncate" title="${name}">${name}</span>`, checked: id === target };
     }));
   }
+  if (action === 'leave') return leaveVoice().catch(error => micError(error));
   if (!action || !needMember()) return;
   if (action === 'record') return toggleRecord().catch(error => notify(error.message));
   try {
-    if (action === 'connect' || action === 'leave') {
-      // 换频道 / 挂断前先停录并保存(服务端随换频道 / 离开自动补写停止记录)
+    if (action === 'connect') {
+      // 换频道前先停录并保存(服务端随换频道自动补写停止记录)
       await voice.stopRecording();
       stopTalk();
-      if (action === 'leave') voice.releaseMic();
       voice.resumeAudio();
-      await api('/api/room', { room: action === 'connect' ? selected : null });
+      clearLeaveVoice();
+      await api('/api/room', { room: selected });
     }
     if (action === 'mic') {
       // 长按是在讲话,松开时不切换麦克风
@@ -3365,15 +3519,13 @@ const onAction = async event => {
 for (const id of ['#voice-card', '#identity', '#voice-link', '#stage']) $(id).onclick = onAction;
 // Android App 通知栏按钮(原生经 evaluateJavascript 调用):toggle-mute 开关麦克风,leave 离开语音;与状态栏的麦克风、挂断按钮同一套处理
 if (window.RallyVoxMobile) window.__rallyvoxMobileAction = action => {
+  if (action === 'leave') return leaveVoice().catch(error => notify(error.message));
   if (!state.member || !(away() ? state.voice.roomId : state.member.room)) return;
   stopTalk();
-  if (action === 'leave') {
-    voice.releaseMic();
-    api('/api/room', { room: null }).catch(error => notify(error.message));
-  } else if (voice.micActive) voice.muteMic();
+  if (voice.micActive) voice.muteMic();
   else if (voice.mic?.readyState === 'live') voice.unmuteMic();
   else voice.enableMic(settings.noise, settings.audioIn).then(micSound).catch(error => notify(error.name === 'NotAllowedError' ? tr('app.voice.micDenied') : error.message));
-  // 开关麦的提示音;离开语音(设备已释放)与开麦中(设备还没好)此处不响
+  // 开关麦的提示音;开麦中(设备还没好)此处不响
   micSound();
 };
 
@@ -3572,7 +3724,10 @@ window.addEventListener('pointerup', event => stopTalk(event.pointerId));
 window.addEventListener('pointercancel', event => stopTalk(event.pointerId));
 // 切到游戏等其他窗口时立即松开按键说话(不走语音保持);自由说话、桌面端全局热键(本来就在游戏里按)不受影响
 const keepOnBlur = () => held?.trigger === 'vad' || held?.trigger === 'desktop';
-document.addEventListener('visibilitychange', () => { if (document.hidden && !keepOnBlur()) stopTalk(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) checkEventWatchdog();
+  else if (!keepOnBlur()) stopTalk();
+});
 // 鼠标中键(滚轮按下 1)与侧键(后退 3 / 前进 4)也可绑定为按键说话;绑定了的中键拦下自动滚动与中键开链接(没绑定时不拦,保留浏览器习惯)
 const talkButton = button => button === 1 || button >= 3;
 // 按键说话的键盘与鼠标键监听:主窗口与浏览器置顶浮窗(光标停在 / 焦点落在浮窗上时)共用一套

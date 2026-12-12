@@ -71,9 +71,10 @@ export async function probeVoice(post, config = {}) {
 }
 
 export class Voice {
-  constructor(send, update) {
+  constructor(send, update, onVoiceMissing) {
     this.send = send;
     this.update = update;
+    this.onVoiceMissing = onVoiceMissing;
     this.peers = new Map();
     // 转发模式:一个连接到转发服务的 PeerConnection,接收槽位 i 播放 slots[i] 这位成员
     this.sfu = null;
@@ -1015,13 +1016,17 @@ export class Voice {
   syncSfu() {
     const want = Boolean(this.state?.voice?.roomId || this.state?.member?.room);
     if (want && !this.sfu && !this.retryTimer) {
-      this.joinSfu().catch(error => {
+      const joining = this.joinSfu();
+      const sfu = this.sfu;
+      joining.catch(error => {
+        if (this.sfu !== sfu) return;
         console.warn('语音服务器连接失败', error);
         this.leaveSfu();
-        this.retrySfu(5000);
+        if (error?.status === 409 && error?.code === 'err.joinVoice') this.onVoiceMissing?.();
+        else this.retrySfu(5000);
       });
     }
-    if (!want && this.sfu) this.leaveSfu();
+    if (!want && (this.sfu || this.retryTimer)) this.leaveSfu();
   }
 
   // 延迟后重新接入;同一时间只保留一个重连定时器
@@ -1058,11 +1063,13 @@ export class Voice {
       this.update();
     };
     await pc.setLocalDescription(await pc.createOffer());
+    if (this.sfu !== sfu) return;
     const { sdp, slots } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp });
     if (this.sfu !== sfu) return;
     // 服务端答复里加上 FEC、DTX、码率上限,浏览器发送时据此编码
     await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
-    this.slots = slots;
+    if (this.sfu !== sfu) return;
+    if (!sfu.slotsReceived) this.slots = slots;
     this.route();
     this.update();
   }
@@ -1088,6 +1095,7 @@ export class Voice {
   }
 
   setSlots(slots) {
+    if (this.sfu) this.sfu.slotsReceived = true;
     this.slots = slots;
     this.route();
   }

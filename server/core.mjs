@@ -336,6 +336,17 @@ export const voiceHooks = { route() {}, drop() {} };
 export const streams = new Map();
 export const sent = new Map();
 export const presence = new Map();
+export const activeClients = new Map(); // userId -> { clientId, sessionHash, expiresAt }
+export const recentVoice = new Map(); // userId -> { clientId, guildId, roomId, until }
+export function clearClient(id) {
+  activeClients.delete(id);
+  recentVoice.delete(id);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, client] of activeClients) if (client.expiresAt <= now) clearClient(id);
+  for (const [id, record] of recentVoice) if (record.until <= now) recentVoice.delete(id);
+}, 60_000).unref();
 // 被移出频道的成员短时间内不能回到该频道:memberId -> { room, until }
 export const roomBans = new Map();
 export const roomBanMs = 5 * 60_000;
@@ -532,6 +543,8 @@ export function who(key) {
 }
 
 export function closeRevokedStreams(account, payload) {
+  const active = activeClients.get(account.id);
+  if (active && !account.sessions.some(session => session.hash === active.sessionHash)) clearClient(account.id);
   const connections = streams.get(account.id);
   for (const stream of connections || []) {
     if (account.sessions.some(session => session.hash === stream.session.hash)) continue;
@@ -1052,6 +1065,7 @@ export function openView(stream, id, guildId) {
 function rehome(stream, id, connections) {
   const user = userById(id);
   if (user && guildIdsOf(id).length) return openView(stream, id, pickGuild(user));
+  clearClient(id);
   event(stream, 'kicked', notice('notice.noGuild'));
   connections.delete(stream);
   stream.end();
@@ -1213,12 +1227,14 @@ export function kickMember(g, member, actor, code = 'log.eveKick') {
 // 已从社区 g 移除后的善后:离开该社区的语音、清该社区的禁入记录;
 // 还有别的社区就只提示(正在看 g 的连接随后的推送里改看别的社区),一个都不剩则按原来的「被踢出」断开
 export function finishKick(g, member, actor, payload = notice('notice.kickedGuild', { name: actor.name, ...termParams(g.settings) })) {
+  recentVoice.delete(member.id);
   if (presence.get(member.id)?.guildId === g.id) leaveRoom(member.id);
   if (g.rooms.some(room => room.id === roomBans.get(member.id)?.room)) roomBans.delete(member.id);
   if (guildIdsOf(member.id).length) {
     tell(member.id, 'notice', notice('notice.removedFromGuild', { name: actor.name, guild: guildView(g).name }));
     return;
   }
+  clearClient(member.id);
   tell(member.id, 'notice', payload);
   tell(member.id, 'kicked', payload);
   for (const stream of [...(streams.get(member.id) || []), ...(overlays.get(member.id) || [])]) stream.end();
@@ -1235,6 +1251,7 @@ export function purgeTemps(ids, code) {
   const gone = new Set(ids);
   if (!gone.size) return 0;
   for (const id of gone) {
+    clearClient(id);
     if (presence.has(id)) leaveRoom(id);
     roomBans.delete(id);
     tempIdle.delete(id);
