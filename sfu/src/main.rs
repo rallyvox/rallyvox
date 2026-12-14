@@ -9,6 +9,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
@@ -154,19 +156,21 @@ impl Mailbox {
     }
 
     /// 投递语音;对方通道满时返回 false(由发送线程计入 droppedMedia)
-    fn media(&self, media: Media, socket: &UdpSocket) -> bool {
+    fn media(&self, media: Media, socket: &UdpSocket, stats: &mut Stats) -> bool {
         let sent = self.media.try_send(media).is_ok();
-        if sent {
-            self.wake(socket);
+        if sent && self.wake(socket) {
+            stats.tx_calls += 1;
         }
         sent
     }
 
-    fn wake(&self, socket: &UdpSocket) {
+    fn wake(&self, socket: &UdpSocket) -> bool {
         // 同一批消息只唤醒一次
         if !self.pending.swap(true, Ordering::AcqRel) {
             let _ = socket.send_to(&[0], self.wake);
+            return true;
         }
+        false
     }
 }
 
@@ -176,6 +180,16 @@ const WAKE_LIMIT: usize = 256;
 
 #[derive(Default)]
 struct Stats {
+    rx_calls: u64,
+    tx_calls: u64,
+    media_out: u64,
+    stage_ctl: Duration,
+    stage_rx: Duration,
+    idle_rx: Duration,
+    stage_media: Duration,
+    stage_rank: Duration,
+    stage_poll: Duration,
+    stage_flush: Duration,
     packets_in: u64,
     packets_out: u64,
     udp_in: u64,
@@ -201,6 +215,15 @@ struct Stats {
 }
 
 impl Stats {
+    fn sent_media(&mut self, pkt: &TxMedia, priority: bool, finished: Instant) {
+        let us = finished.duration_since(pkt.enqueued_at).as_micros();
+        let bucket = u128::BITS - us.saturating_sub(1).leading_zeros();
+        self.tx_wait[bucket.min(31) as usize] += 1;
+        self.tx_wait_max_us = self.tx_wait_max_us.max(us);
+        self.prio_out += u64::from(priority);
+        self.media_out += 1;
+    }
+
     fn tx_wait_p95_us(&self) -> u128 {
         let count: u64 = self.tx_wait.iter().sum();
         if count == 0 {
@@ -235,7 +258,96 @@ struct WriteTiming {
     next: usize,
 }
 
+const MAX_BATCH: usize = 64;
+
+#[derive(Clone, Copy)]
+struct BatchConfig {
+    enabled: bool,
+    rx: usize,
+    tx: usize,
+}
+
+impl BatchConfig {
+    fn parse(enabled: Option<&str>, rx: Option<&str>, tx: Option<&str>) -> Self {
+        let size = |v: Option<&str>| v.and_then(|v| v.parse::<i64>().ok()).unwrap_or(32).clamp(1, MAX_BATCH as i64) as usize;
+        Self { enabled: cfg!(target_os = "linux") && enabled != Some("0"), rx: size(rx), tx: size(tx) }
+    }
+}
+
+// 仅在工作线程内创建和使用。每次调用前重填所有活跃指针，内核返回后不再解引用。
+#[cfg(target_os = "linux")]
+struct Messages {
+    limit: usize,
+    msgs: [libc::mmsghdr; MAX_BATCH],
+    iov: [libc::iovec; MAX_BATCH],
+    names: [socket2::SockAddrStorage; MAX_BATCH],
+}
+
+#[cfg(target_os = "linux")]
+impl Messages {
+    fn new(limit: usize) -> Box<Self> {
+        // SAFETY: C 消息头、指针、长度和地址存储均可全零，包含 musl 的私有填充。
+        let mut batch: Box<Self> = Box::new(unsafe { std::mem::zeroed() });
+        batch.limit = limit;
+        batch
+    }
+
+    // 只借用当前槽位，后续组包不再可变借用已挂入消息头的地址和 iovec。
+    fn prepare(hdr: &mut libc::msghdr, iov: &mut libc::iovec, name: &mut socket2::SockAddrStorage, base: *mut u8, len: usize) {
+        iov.iov_base = base.cast();
+        iov.iov_len = len;
+        hdr.msg_iov = iov;
+        hdr.msg_iovlen = 1;
+        hdr.msg_name = std::ptr::from_mut(name).cast();
+        hdr.msg_flags = 0;
+    }
+
+    fn recv(&mut self, socket: &UdpSocket, ring: &mut [RxPacket], tail: usize, remaining: usize) -> std::io::Result<usize> {
+        let count = remaining.min(self.limit).min(ring.len());
+        let (left, right) = ring.split_at_mut(tail);
+        for (i, pkt) in right.iter_mut().chain(left).take(count).enumerate() {
+            let hdr = &mut self.msgs[i].msg_hdr;
+            hdr.msg_namelen = self.names[i].size_of();
+            Self::prepare(hdr, &mut self.iov[i], &mut self.names[i], pkt.bytes.as_mut_ptr(), pkt.bytes.len());
+        }
+        // SAFETY: count 不超过空槽和数组容量。各 iovec 独占一个环槽，地址和头分开存放。
+        let n = unsafe { libc::recvmmsg(socket.as_raw_fd(), self.msgs.as_mut_ptr(), count as _, libc::MSG_DONTWAIT as _, std::ptr::null_mut()) };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for i in 0..n as usize {
+            let pkt = &mut ring[(tail + i) % ring.len()];
+            let name = std::mem::replace(&mut self.names[i], socket2::SockAddrStorage::zeroed());
+            // SAFETY: 只读取成功返回的 UDP 源地址和实际长度。socket2 按 AF_INET/AF_INET6 转换。
+            let addr = unsafe { socket2::SockAddr::new(name, self.msgs[i].msg_hdr.msg_namelen) };
+            pkt.source = addr.as_socket().expect("UDP 来源地址族错误");
+            pkt.size = self.msgs[i].msg_len as usize;
+        }
+        Ok(n as usize)
+    }
+
+    fn send(&mut self, socket: &UdpSocket, queue: &VecDeque<TxMedia>, count: usize, stats: &mut Stats) -> (Instant, std::io::Result<usize>) {
+        for (i, pkt) in queue.iter().take(count).enumerate() {
+            let addr = socket2::SockAddr::from(pkt.dest);
+            let hdr = &mut self.msgs[i].msg_hdr;
+            hdr.msg_namelen = addr.len();
+            self.names[i] = addr.as_storage();
+            Self::prepare(hdr, &mut self.iov[i], &mut self.names[i], pkt.data.as_ptr().cast_mut(), pkt.data.len());
+        }
+        stats.tx_calls += 1;
+        let started = Instant::now();
+        // SAFETY: count 个队头包与地址在同步调用期间保持有效；内核只读载荷，回写消息头。
+        let n = unsafe { libc::sendmmsg(socket.as_raw_fd(), self.msgs.as_mut_ptr(), count as _, libc::MSG_DONTWAIT as _) };
+        let result = if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) };
+        let finished = Instant::now();
+        stats.send_max_us = stats.send_max_us.max(finished.duration_since(started).as_micros());
+        (finished, result)
+    }
+}
+
 struct TxQueues {
+    #[cfg(target_os = "linux")]
+    batch: Option<Box<Messages>>,
     ctl: VecDeque<(SocketAddr, Vec<u8>)>,
     priority: VecDeque<TxMedia>,
     normal: VecDeque<TxMedia>,
@@ -251,6 +363,8 @@ struct TxQueues {
 impl TxQueues {
     fn new(norm_cap: usize, prio_cap: usize) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            batch: None,
             ctl: VecDeque::new(), priority: VecDeque::with_capacity(prio_cap), normal: VecDeque::with_capacity(norm_cap),
             prio_cap, norm_cap, pruned_at: None, written_normal: 0, written_priority: 0, timings: Vec::with_capacity(norm_cap + prio_cap),
         }
@@ -360,8 +474,7 @@ impl TxQueues {
         let start = Instant::now();
         // 队列不会在发送阶段增长，扫描上限就是本轮已有的队列长度。
         for (queue, priority) in [(&mut self.priority, true), (&mut self.normal, false)] {
-            for _ in 0..queue.len() {
-                let pkt = queue.front().unwrap();
+            while let Some(pkt) = queue.front() {
                 let now = Instant::now();
                 if now.duration_since(start) >= TX_SLICE {
                     return;
@@ -373,14 +486,41 @@ impl TxQueues {
                 if budget == 0 {
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                if let Some(batch) = &mut self.batch {
+                    // 先剔除失效项再取指针，避免 VecDeque 移动元素使批内地址失效。
+                    let mut count = 1;
+                    while count < batch.limit.min(budget).min(queue.len()) {
+                        if queue[count].discarded(peers, now, stats) {
+                            queue.remove(count);
+                        } else {
+                            count += 1;
+                        }
+                    }
+                    let (finished, result) = batch.send(socket, queue, count, stats);
+                    match result {
+                        Ok(sent) => {
+                            for pkt in queue.drain(..sent) {
+                                stats.sent_media(&pkt, priority, finished);
+                            }
+                            stats.packets_out += sent as u64;
+                            budget -= sent;
+                            if sent < count {
+                                return;
+                            }
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                        Err(e) => {
+                            eprintln!("UDP 发送到 {} 失败:{e}", queue.front().unwrap().dest);
+                            queue.pop_front();
+                        }
+                    }
+                    continue;
+                }
                 budget -= 1;
                 let Some((finished, sent)) = send(socket, pkt.dest, &pkt.data, stats) else { return };
                 if sent {
-                    let us = finished.duration_since(pkt.enqueued_at).as_micros();
-                    let bucket = u128::BITS - us.saturating_sub(1).leading_zeros();
-                    stats.tx_wait[bucket.min(31) as usize] += 1;
-                    stats.tx_wait_max_us = stats.tx_wait_max_us.max(us);
-                    stats.prio_out += u64::from(priority);
+                    stats.sent_media(pkt, priority, finished);
                 }
                 queue.pop_front();
             }
@@ -405,6 +545,7 @@ impl TxMedia {
 }
 
 fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) -> Option<(Instant, bool)> {
+    stats.tx_calls += 1;
     let started = Instant::now();
     let result = socket.send_to(data, dest);
     let finished = Instant::now();
@@ -711,7 +852,7 @@ impl Sfu {
                 continue;
             }
             let shared = shared.get_or_insert_with(|| Arc::<[Pkt]>::from(packets));
-            if !other.media((now, speaker.clone(), shared.clone()), &self.socket) {
+            if !other.media((now, speaker.clone(), shared.clone()), &self.socket, &mut self.stats) {
                 self.stats.dropped_media += 1;
             }
         }
@@ -953,13 +1094,15 @@ fn positive_env(key: &str, default: usize) -> usize {
 }
 
 /// 绑定 UDP 端口并加大接收缓冲区(默认缓冲区在转发线程忙时会溢出丢包)
-fn bind_socket(addr: &str, rcvbuf: usize) -> UdpSocket {
+fn bind_socket(addr: &str, rcvbuf: usize) -> (UdpSocket, usize, usize) {
     use socket2::{Domain, Socket, Type};
     let addr: SocketAddr = addr.parse().expect("SFU_BIND 格式错误");
     let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, None).expect("创建 UDP 套接字失败");
     let _ = socket.set_recv_buffer_size(rcvbuf);
     socket.bind(&addr.into()).expect("绑定 UDP 端口失败");
-    socket.into()
+    let rcv = socket.recv_buffer_size().expect("读取 UDP 接收缓冲失败");
+    let snd = socket.send_buffer_size().expect("读取 UDP 发送缓冲失败");
+    (socket.into(), rcv, snd)
 }
 
 fn is_handshake(buf: &[u8]) -> bool {
@@ -993,6 +1136,8 @@ struct RxPacket {
 }
 
 struct RxBatch {
+    #[cfg(target_os = "linux")]
+    batch: Option<Box<Messages>>,
     ring: Vec<RxPacket>,
     head: usize,
     len: usize,
@@ -1005,7 +1150,11 @@ impl RxBatch {
     fn new(budget: usize, addr: SocketAddr) -> Self {
         // 至多带一轮的媒体暂存进入下一轮,握手包始终直接处理。
         let ring = vec![RxPacket { bytes: [0; 2000], size: 0, source: addr, received_at: Instant::now() }; 2 * budget];
-        Self { ring, head: 0, len: 0, budget, blocking: true, saturated: false }
+        Self {
+            #[cfg(target_os = "linux")]
+            batch: None,
+            ring, head: 0, len: 0, budget, blocking: true, saturated: false,
+        }
     }
 
     fn set_blocking(&mut self, socket: &UdpSocket, blocking: bool) {
@@ -1015,6 +1164,19 @@ impl RxBatch {
         }
     }
 
+    fn receive_into_ring(&mut self, socket: &UdpSocket, tail: usize, _remaining: usize) -> std::io::Result<usize> {
+        #[cfg(target_os = "linux")]
+        if !self.blocking {
+            if let Some(batch) = &mut self.batch {
+                let free = self.ring.len() - self.len;
+                return batch.recv(socket, &mut self.ring, tail, _remaining.min(free));
+            }
+        }
+        let pkt = &mut self.ring[tail];
+        (pkt.size, pkt.source) = socket.recv_from(&mut pkt.bytes)?;
+        Ok(1)
+    }
+
     fn read(&mut self, sfu: &mut Sfu, idle: bool) -> bool {
         self.set_blocking(&sfu.socket, idle && self.len == 0);
         let mut slice_at = Instant::now();
@@ -1022,44 +1184,52 @@ impl RxBatch {
         let mut wakes = 0;
         let mut reset = 0;
         while read < self.budget && wakes + reset < WAKE_LIMIT && slice_at.elapsed() < RX_SLICE {
-            let index = (self.head + self.len) % self.ring.len();
-            let pkt = &mut self.ring[index];
-            match sfu.socket.recv_from(&mut pkt.bytes) {
-                Ok((size, source)) => {
-                    let received_at = Instant::now();
-                    if self.blocking {
-                        self.set_blocking(&sfu.socket, false);
-                        // 阻塞等待不占收到首包后的处理时间片。
-                        slice_at = received_at;
-                    }
-                    if size == 1 {
-                        wakes += 1;
-                        continue;
-                    }
-                    read += 1;
-                    sfu.stats.udp_in += 1;
-                    let pkt = &mut self.ring[index];
-                    let bytes = &pkt.bytes[..size];
-                    if size > 12 && bytes[0] >> 6 == 2 && bytes[1] & 0x7f == 111 {
-                        sfu.stats.rtp_raw += 1;
-                    }
-                    if is_handshake(bytes) {
-                        sfu.receive(bytes, source, received_at, received_at);
-                    } else {
-                        pkt.size = size;
-                        pkt.source = source;
-                        pkt.received_at = received_at;
-                        self.len += 1;
-                    }
-                }
+            let tail = (self.head + self.len) % self.ring.len();
+            sfu.stats.rx_calls += 1;
+            let remaining = (self.budget - read).min(WAKE_LIMIT - wakes - reset);
+            let result = self.receive_into_ring(&sfu.socket, tail, remaining);
+            let received_at = Instant::now();
+            if self.blocking {
+                sfu.stats.idle_rx += received_at.duration_since(slice_at);
+                slice_at = received_at;
+            }
+            let count = match result {
+                Ok(n) => n,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
                 // Windows 对端端口关闭可以返回 ConnectionReset。
                 Err(e) if e.kind() == ErrorKind::ConnectionReset => {
                     reset += 1;
+                    continue;
                 }
                 Err(e) => {
                     eprintln!("UDP 读取失败:{e} {:?}", e.kind());
                     break;
+                }
+            };
+            self.set_blocking(&sfu.socket, false);
+            for i in 0..count {
+                let index = (tail + i) % self.ring.len();
+                let pkt = &self.ring[index];
+                if pkt.size == 1 {
+                    wakes += 1;
+                    continue;
+                }
+                read += 1;
+                sfu.stats.udp_in += 1;
+                let bytes = &pkt.bytes[..pkt.size];
+                if pkt.size > 12 && bytes[0] >> 6 == 2 && bytes[1] & 0x7f == 111 {
+                    sfu.stats.rtp_raw += 1;
+                }
+                if is_handshake(bytes) {
+                    sfu.receive(bytes, pkt.source, received_at, received_at);
+                } else {
+                    // 唤醒与握手在批内留下空位，只向前紧凑已收到的媒体。
+                    let dst = (self.head + self.len) % self.ring.len();
+                    if dst != index {
+                        self.ring.swap(dst, index);
+                    }
+                    self.ring[dst].received_at = received_at;
+                    self.len += 1;
                 }
             }
         }
@@ -1108,8 +1278,13 @@ fn drain_media(sfu: &mut Sfu, media: &Receiver<Media>, budgets: Budgets, now: In
 }
 
 /// 工作线程每轮 A 控制 → B 有界收包 → C 集中写入 → D 定时器 → E 统一取输出、分级发包。
-fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending: Arc<AtomicBool>, budgets: Budgets) {
+fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending: Arc<AtomicBool>, budgets: Budgets, _batch: BatchConfig) {
     let mut rx = RxBatch::new(budgets.rx, sfu.host);
+    #[cfg(target_os = "linux")]
+    if _batch.enabled {
+        rx.batch = Some(Messages::new(_batch.rx));
+        sfu.tx.batch = Some(Messages::new(_batch.tx));
+    }
     let mut stats_at = Instant::now();
     let mut ranked_at = stats_at;
     let mut scanned_at = stats_at;
@@ -1122,13 +1297,15 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
         let ctl_work = drain_control(&mut sfu, &ctl);
 
         // B. 忙时一直非阻塞;只有空闲轮结束后才恢复阻塞等待。
+        let rx_at = Instant::now();
         let rx_work = rx.read(&mut sfu, idle && !ctl_work);
 
         // C. 同一个本地说话者每轮只发一个跨线程批次,统一写所有听众。
         let round_at = Instant::now();
         let media_work = drain_media(&mut sfu, &media, budgets, round_at);
-        if ranked_at.elapsed() >= Duration::from_millis(100) {
-            ranked_at = Instant::now();
+        let rank_at = Instant::now();
+        if rank_at.duration_since(ranked_at) >= Duration::from_millis(100) {
+            ranked_at = rank_at;
             sfu.rank_loudest(ranked_at);
         }
 
@@ -1159,9 +1336,17 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
         sfu.tx.timings.clear();
         sfu.tx.written_normal = 0;
         sfu.tx.written_priority = 0;
+        let flush_at = Instant::now();
         sfu.tx.flush(&sfu.socket, &sfu.peers, budgets.tx, &mut sfu.stats);
         idle = !(ctl_work || rx_work || media_work || had_output || sfu.tx.waiting());
-        sfu.stats.loop_max_us = sfu.stats.loop_max_us.max(started.elapsed().as_micros());
+        let end = Instant::now();
+        sfu.stats.stage_ctl += rx_at - started;
+        sfu.stats.stage_rx += round_at - rx_at;
+        sfu.stats.stage_media += rank_at - round_at;
+        sfu.stats.stage_rank += now - rank_at;
+        sfu.stats.stage_poll += flush_at - now;
+        sfu.stats.stage_flush += end - flush_at;
+        sfu.stats.loop_max_us = sfu.stats.loop_max_us.max((end - started).as_micros());
 
         if stats_at.elapsed() >= Duration::from_secs(5) {
             let seconds = stats_at.elapsed().as_secs_f64();
@@ -1179,7 +1364,12 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
                 "txPrioMax": st.tx_prio_max, "txNormMax": st.tx_norm_max,
                 "rxToEncMaxUs": st.rx_to_enc_max_us, "txWaitP95Us": st.tx_wait_p95_us(),
                 "txWaitMaxUs": st.tx_wait_max_us, "sendMaxUs": st.send_max_us,
-                "prioOutPps": (st.prio_out as f64 / seconds).round()
+                "prioOutPps": (st.prio_out as f64 / seconds).round(),
+                "rxCalls": st.rx_calls, "txCalls": st.tx_calls,
+                "stageCtlUs": st.stage_ctl.as_micros(), "stageRxUs": st.stage_rx.as_micros(), "idleRxUs": st.idle_rx.as_micros(),
+                "stageMediaUs": st.stage_media.as_micros(), "stageRankUs": st.stage_rank.as_micros(),
+                "stagePollUs": st.stage_poll.as_micros(), "stageFlushUs": st.stage_flush.as_micros(),
+                "rtpIn": st.packets_in, "rtpWritten": st.written, "rtpOut": st.media_out, "prioOut": st.prio_out
             }));
             stats_at = Instant::now();
         }
@@ -1202,12 +1392,15 @@ fn main() {
     let tx_cap = positive_env("SFU_TX_CAP", 2048);
     let tx_prio_cap = positive_env("SFU_TX_PRIO_CAP", 2048);
     let rcvbuf = positive_env("SFU_RCVBUF_KB", 8192).checked_mul(1024).expect("SFU_RCVBUF_KB 溢出");
+    let batch = BatchConfig::parse(std::env::var("SFU_BATCH_IO").ok().as_deref(),
+        std::env::var("SFU_RX_BATCH").ok().as_deref(), std::env::var("SFU_TX_BATCH").ok().as_deref());
 
     // 先绑定全部端口、建好邮箱,再启动线程
-    let sockets: Vec<UdpSocket> = (0..workers).map(|i| bind_socket(&format!("{bind}:{}", port + i as u16), rcvbuf)).collect();
+    let sockets: Vec<_> = (0..workers).map(|i| bind_socket(&format!("{bind}:{}", port + i as u16), rcvbuf)).collect();
+    let (_, rcv, snd) = sockets[0];
     let mut inboxes = vec![];
     let mut mailboxes = vec![];
-    for (index, socket) in sockets.iter().enumerate() {
+    for (index, (socket, _, _)) in sockets.iter().enumerate() {
         let (ctl, ctl_rx) = mpsc::channel();
         let (media, media_rx) = mpsc::sync_channel(MEDIA_CAP);
         let mut wake = socket.local_addr().unwrap();
@@ -1222,13 +1415,17 @@ fn main() {
     let family = if bind.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
     let control = UdpSocket::bind(family).expect("绑定控制套接字");
     let (main_tx, main_rx) = mpsc::channel();
-    for (index, (socket, (ctl, media, pending))) in sockets.into_iter().zip(inboxes).enumerate() {
+    for (index, ((socket, _, _), (ctl, media, pending))) in sockets.into_iter().zip(inboxes).enumerate() {
         let host: SocketAddr = format!("{public}:{}", port + index as u16).parse().expect("SFU_PUBLIC_IP 格式错误");
         let others = mailboxes.iter().filter(|m| m.index != index).cloned().collect();
-        let sfu = Sfu::new(index, others, main_tx.clone(), socket, host, loudest, debug, TxQueues::new(tx_cap, tx_prio_cap));
-        std::thread::spawn(move || run_worker(sfu, ctl, media, pending, budgets));
+        let main = main_tx.clone();
+        std::thread::spawn(move || {
+            let sfu = Sfu::new(index, others, main, socket, host, loudest, debug, TxQueues::new(tx_cap, tx_prio_cap));
+            run_worker(sfu, ctl, media, pending, budgets, batch);
+        });
     }
-    emit(json!({ "op": "ready", "port": port, "workers": workers }));
+    emit(json!({ "op": "ready", "port": port, "workers": workers, "rcvBuf": rcv, "sndBuf": snd,
+        "batchIo": u8::from(batch.enabled), "rxBatch": batch.rx, "txBatch": batch.tx }));
 
     // stdin 读线程和 gone 共享事件通道:没有 Node 新命令时也立即更新分派与订阅掩码。
     std::thread::spawn(move || {
@@ -1869,6 +2066,130 @@ mod tests {
         assert!(rx.read(&mut s, false));
         assert_eq!(s.stats.udp_in, 3);
     }
+
+    #[test]
+    fn 批量开关与上下限() {
+        let default = BatchConfig::parse(None, None, None);
+        assert_eq!(default.enabled, cfg!(target_os = "linux"));
+        assert_eq!((default.rx, default.tx), (32, 32));
+        let off = BatchConfig::parse(Some("0"), Some("0"), Some("65"));
+        assert!(!off.enabled);
+        assert_eq!((off.rx, off.tx), (1, 64));
+        let on = BatchConfig::parse(Some("1"), Some("17"), Some("bad"));
+        assert_eq!(on.enabled, cfg!(target_os = "linux"));
+        assert_eq!((on.rx, on.tx), (17, 32));
+    }
+
+    #[test]
+    fn 套接字实读缓冲与逐包调用计数() {
+        let (socket, rcv, snd) = bind_socket("127.0.0.1:0", 8 << 20);
+        let check = socket2::SockRef::from(&socket);
+        assert_eq!(rcv, check.recv_buffer_size().unwrap());
+        assert_eq!(snd, check.send_buffer_size().unwrap());
+        assert!(rcv > 0 && snd > 0);
+        let mut s = sfu(6);
+        let mut rx = RxBatch::new(4, s.host);
+        for _ in 0..2 {
+            assert!(send(&socket, s.host, &[128, 111], &mut s.stats).unwrap().1);
+        }
+        assert!(rx.read(&mut s, false));
+        assert_eq!((s.stats.tx_calls, s.stats.rx_calls, s.stats.udp_in), (2, 3, 2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 批收混合唤醒握手与媒体跨环尾保序() {
+        for addr in ["127.0.0.1:0", "[::1]:0"] {
+            let mut s = sfu(6);
+            s.socket = UdpSocket::bind(addr).unwrap();
+            s.host = s.socket.local_addr().unwrap();
+            let tx = UdpSocket::bind(addr).unwrap();
+            let mut rx = RxBatch::new(8, s.host);
+            rx.batch = Some(Messages::new(8));
+            rx.head = 15;
+            let mut stun = [0; 20];
+            stun[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
+            for data in [&[0][..], &rtp_header(0, 1), &stun, &rtp_header(0, 2)] {
+                tx.send_to(data, s.host).unwrap();
+            }
+            assert!(rx.read(&mut s, false));
+            assert_eq!((s.stats.rx_calls, s.stats.udp_in), (2, 3)); // 一批 + EAGAIN
+            assert_eq!((rx.head, rx.len), (1, 0)); // 仅两个媒体包经过环
+            for (index, seq) in [(15, 1), (0, 2)] {
+                assert_eq!(rx.ring[index].source, tx.local_addr().unwrap());
+                assert_eq!(rx.ring[index].bytes[..12], rtp_header(0, seq));
+            }
+            tx.send_to(&[0], s.host).unwrap();
+            tx.send_to(&stun, s.host).unwrap();
+            assert!(rx.read(&mut s, true));
+            assert_eq!((s.stats.rx_calls, s.stats.udp_in, rx.head), (5, 4, 1));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 多目标批发与逐包同序_撤权不入批_控制先于指挥() {
+        for enabled in [false, true] {
+            let mut s = sfu(6);
+            s.tx.batch = enabled.then(|| Messages::new(32));
+            let id = listen(&mut s, &["A", "P", "B"], &["P"]);
+            let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let b = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let dest = a.local_addr().unwrap();
+            let now = Instant::now();
+            for (slot, seq) in [(0, 1), (2, 2), (0, 3), (1, 4)] {
+                tx_rtp(&mut s, id, dest, slot, seq, now);
+            }
+            tx_rtp(&mut s, id, b.local_addr().unwrap(), 0, 5, now);
+            s.peers[id].as_mut().unwrap().slots[2].revoke_gen += 1;
+            s.tx.ctl.push_back((dest, vec![22, 0]));
+            s.tx.flush(&s.socket, &s.peers, 4, &mut s.stats);
+            assert_eq!((s.stats.packets_out, s.stats.prio_out, s.stats.dropped_revoked), (5, 1, 1));
+            assert_eq!(s.stats.tx_calls, if enabled { 3 } else { 5 });
+            assert!(!s.tx.waiting());
+            for (socket, expected) in [(&a, vec![0, 4, 1, 3]), (&b, vec![5])] {
+                socket.set_nonblocking(true).unwrap();
+                let mut buf = [0; 12];
+                for seq in expected {
+                    let n = socket.recv(&mut buf).unwrap();
+                    if seq == 0 {
+                        assert_eq!(&buf[..n], &[22, 0]);
+                    } else {
+                        assert_eq!((n, buf[3]), (12, seq));
+                    }
+                }
+                assert_eq!(socket.recv(&mut buf).unwrap_err().kind(), ErrorKind::WouldBlock);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 短提交原序保留_下轮只弹坏地址() {
+        let mut s = sfu(6);
+        s.tx.batch = Some(Messages::new(32));
+        let id = listen(&mut s, &["A"], &[]);
+        let sink = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dest = sink.local_addr().unwrap();
+        let bad = "127.0.0.1:0".parse().unwrap();
+        for (i, target) in [dest, bad, dest, dest].into_iter().enumerate() {
+            tx_rtp(&mut s, id, target, 0, i as u16 + 1, Instant::now());
+        }
+        s.tx.flush(&s.socket, &s.peers, 4, &mut s.stats);
+        assert_eq!((s.stats.tx_calls, s.stats.packets_out), (1, 1));
+        assert_eq!(s.tx.normal.iter().map(|p| p.data[3]).collect::<Vec<_>>(), [2, 3, 4]);
+        s.tx.flush(&s.socket, &s.peers, 2, &mut s.stats);
+        assert_eq!((s.stats.tx_calls, s.stats.packets_out), (3, 3));
+        assert_eq!(s.stats.tx_wait.iter().sum::<u64>(), 3);
+        assert!(!s.tx.waiting());
+        sink.set_nonblocking(true).unwrap();
+        for seq in [1, 3, 4] {
+            let mut buf = [0; 12];
+            assert_eq!(sink.recv(&mut buf).unwrap(), 12);
+            assert_eq!(buf[3], seq);
+        }
+    }
+
     #[test]
     fn 非法_sdp_在分派前被拒() {
         assert!(SdpOffer::from_sdp_string("v=0\r\nbroken").is_err());
