@@ -60,9 +60,15 @@ impl Slot {
 #[derive(Default)]
 struct Gate {
     /// 固定转发:指挥、喊话、广播
-    pinned: HashSet<Name>,
+    pinned_mask: u32,
     /// 当前按音量入选的说话者
-    active: HashSet<Name>,
+    active_mask: u32,
+}
+
+#[derive(Default)]
+struct Listeners {
+    targets: Vec<(PeerId, usize)>,
+    blocked: bool,
 }
 
 struct Peer {
@@ -189,6 +195,10 @@ struct Stats {
     stage_media: Duration,
     stage_rank: Duration,
     stage_poll: Duration,
+    poll_due: Duration,
+    poll_timeout: Duration,
+    poll_output: Duration,
+    poll_enqueue: Duration,
     stage_flush: Duration,
     packets_in: u64,
     packets_out: u64,
@@ -268,6 +278,10 @@ struct BatchConfig {
 }
 
 impl BatchConfig {
+    fn tx_budget(self, value: Option<&str>) -> usize {
+        value.and_then(|v| v.parse().ok()).filter(|&v| v > 0).unwrap_or(if self.enabled { 768 } else { 384 })
+    }
+
     fn parse(enabled: Option<&str>, rx: Option<&str>, tx: Option<&str>) -> Self {
         let size = |v: Option<&str>| v.and_then(|v| v.parse::<i64>().ok()).unwrap_or(32).clamp(1, MAX_BATCH as i64) as usize;
         Self { enabled: cfg!(target_os = "linux") && enabled != Some("0"), rx: size(rx), tx: size(tx) }
@@ -407,7 +421,7 @@ impl TxQueues {
         }
     }
 
-    fn enqueue(&mut self, dest: SocketAddr, data: Vec<u8>, id: PeerId, peers: &mut [Option<Peer>], round_at: Option<Instant>, stats: &mut Stats) {
+    fn enqueue(&mut self, dest: SocketAddr, data: Vec<u8>, id: PeerId, peers: &mut [Option<Peer>], now: Instant, round_at: Option<Instant>, stats: &mut Stats) {
         if is_handshake(&data) || is_rtcp(&data) {
             self.ctl.push_back((dest, data));
             return;
@@ -420,7 +434,6 @@ impl TxQueues {
             stats.dropped_revoked += 1;
             return;
         }
-        let now = Instant::now();
         if now.duration_since(slot.last_written_at) > MEDIA_TTL {
             stats.dropped_tx_ttl += 1;
             return;
@@ -582,12 +595,12 @@ struct Sfu {
     /// 远端地址 → 本地连接槽位
     addrs: HashMap<SocketAddr, PeerId>,
     /// 说话者 → [(收听者槽位, 接收流序号)]
-    listeners: HashMap<Name, Vec<(PeerId, usize)>>,
+    listeners: HashMap<Name, Listeners>,
     sub_masks: HashMap<Name, u64>,
     levels: HashMap<Name, (f32, Instant)>,
     loudest: usize,
     written_buf: Vec<PeerId>,
-    due_buf: Vec<PeerId>,
+    next_due_at: Option<Instant>,
     received_buf: Vec<PeerId>,
     candidates: Vec<(f32, usize)>,
     tx: TxQueues,
@@ -608,7 +621,7 @@ impl Sfu {
             levels: HashMap::new(),
             loudest,
             written_buf: Vec::new(),
-            due_buf: Vec::new(),
+            next_due_at: None,
             received_buf: Vec::new(),
             candidates: Vec::new(),
             tx,
@@ -671,10 +684,11 @@ impl Sfu {
         });
         self.generation += 1;
         self.ids.insert(name.clone(), id);
+        self.next_due_at = Some(self.next_due_at.map_or(now, |t| t.min(now)));
         self.peers[id] = Some(Peer {
             name, session, rtc, slots, pt, timeout: now, connected: false,
             peer_gen: self.generation,
-            gate: Gate { pinned: HashSet::new(), active: HashSet::with_capacity(self.loudest) },
+            gate: Gate::default(),
             dirty: false, last_spoke_at: None, opening_batches: 0, received: Vec::new(),
         });
         id
@@ -698,12 +712,26 @@ impl Sfu {
         let Some(&id) = self.ids.get(name) else { return };
         let peer = self.peers[id].as_mut().unwrap();
         unlisten(&mut self.listeners, id, &peer.slots);
+        // 迟滞跟随说话者迁移，不让新占用旧槽位的人继承。
+        let mut active_mask = 0;
+        let mut old = peer.gate.active_mask;
+        while old != 0 {
+            let slot = &peer.slots[old.trailing_zeros() as usize];
+            if let Some(i) = speakers.iter().take(peer.slots.len()).position(|s| s == &slot.speaker) {
+                active_mask |= 1 << i;
+            }
+            old &= old - 1;
+        }
         assign_slots(&mut peer.slots, speakers);
-        peer.gate.pinned = pinned;
-        peer.gate.active.retain(|speaker| peer.slots.iter().any(|slot| slot.speaker.as_ref() == Some(speaker)));
+        peer.gate = Gate { pinned_mask: 0, active_mask };
         for (i, slot) in peer.slots.iter().enumerate() {
             if let Some(speaker) = &slot.speaker {
-                self.listeners.entry(speaker.clone()).or_default().push((id, i));
+                if pinned.contains(speaker) {
+                    peer.gate.pinned_mask |= 1 << i;
+                }
+                let list = self.listeners.entry(speaker.clone()).or_default();
+                list.targets.push((id, i));
+                list.blocked = false;
             }
         }
     }
@@ -715,19 +743,38 @@ impl Sfu {
             let gate = &mut peer.gate;
             self.candidates.clear();
             for (i, speaker) in peer.slots.iter().enumerate().filter_map(|(i, slot)| slot.speaker.as_ref().map(|s| (i, s))) {
-                if gate.pinned.contains(speaker) {
+                if gate.pinned_mask & (1 << i) != 0 {
                     continue;
                 }
                 if let Some((level, seen)) = self.levels.get(speaker) {
                     if now.duration_since(*seen) < Duration::from_millis(300) {
-                        self.candidates.push((*level + if gate.active.contains(speaker) { 3.0 } else { 0.0 }, i));
+                        self.candidates.push((*level + if gate.active_mask & (1 << i) != 0 { 3.0 } else { 0.0 }, i));
                     }
                 }
             }
             self.candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            gate.active.clear();
+            gate.active_mask = 0;
             for &(_, i) in self.candidates.iter().take(self.loudest) {
-                gate.active.insert(peer.slots[i].speaker.as_ref().unwrap().clone());
+                gate.active_mask |= 1 << i;
+            }
+        }
+        for list in self.listeners.values_mut() {
+            list.blocked = !list.targets.iter().any(|&(id, i)| self.peers[id].as_ref().unwrap().gate.allows(i, self.loudest));
+        }
+    }
+
+    // 改期或断开可留下偏早的下界。命中时重建，写入过的连接仍由 E 无条件推进。
+    fn mark_due(&mut self, now: Instant) {
+        if !self.next_due_at.is_some_and(|t| t <= now) {
+            return;
+        }
+        self.next_due_at = None;
+        for (id, peer) in self.peers.iter_mut().enumerate() {
+            let Some(peer) = peer else { continue };
+            if peer.timeout <= now {
+                mark_dirty(peer, id, &mut self.written_buf);
+            } else {
+                self.next_due_at = Some(self.next_due_at.map_or(peer.timeout, |t| t.min(peer.timeout)));
             }
         }
     }
@@ -740,10 +787,24 @@ impl Sfu {
             if !peer.rtc.is_alive() {
                 break;
             }
-            match peer.rtc.poll_output() {
-                Ok(Output::Transmit(t)) => self.tx.enqueue(t.destination, t.contents.into(), id, &mut self.peers, round_at, &mut self.stats),
+            // 只拆分 E，接收阶段的 poll 仍全部计入 stageRxUs。
+            let start = round_at.map(|_| Instant::now());
+            let output = peer.rtc.poll_output();
+            let enqueue_at = start.map(|start| {
+                let end = Instant::now();
+                self.stats.poll_output += end - start;
+                end
+            });
+            match output {
+                Ok(Output::Transmit(t)) => {
+                    self.tx.enqueue(t.destination, t.contents.into(), id, &mut self.peers, received_at, round_at, &mut self.stats);
+                    if let Some(at) = enqueue_at {
+                        self.stats.poll_enqueue += at.elapsed();
+                    }
+                }
                 Ok(Output::Timeout(t)) => {
                     peer.timeout = t;
+                    self.next_due_at = Some(self.next_due_at.map_or(t, |due| due.min(t)));
                     return;
                 }
                 Ok(Output::Event(Event::RtpPacket(p))) => {
@@ -774,16 +835,22 @@ impl Sfu {
     }
 
     fn forward(&mut self, speaker: &Name, packets: &[Pkt], now: Instant, budgets: Budgets) {
-        let Some(targets) = self.listeners.get(speaker) else { return };
+        let Some(list) = self.listeners.get_mut(speaker) else { return };
         // 浏览器的 ssrc-audio-level 中 0 最响,约 -30 为正常讲话。
         note_level(&mut self.levels, speaker, packets.iter().rev().find_map(|p| p.level), now);
-        for &(id, index) in targets {
+        if list.blocked {
+            return;
+        }
+        // 两次排名之间 admit 只能填空位。首次全拒后可跳过，路由变化立即失效。
+        list.blocked = true;
+        for &(id, index) in &list.targets {
             let peer = self.peers[id].as_mut().unwrap();
-            if !peer.gate.admit(speaker, self.loudest) {
+            if !peer.gate.admit(index, self.loudest) {
                 continue;
             }
+            list.blocked = false;
             let (Some(pt), true) = (peer.pt, peer.connected) else { continue };
-            let pinned = peer.gate.pinned.contains(speaker);
+            let pinned = peer.gate.pinned_mask & (1 << index) != 0;
             let mut remaining = packets;
             while !remaining.is_empty() {
                 if !pinned && !self.tx.can_write_normal(budgets, &self.peers, now, &mut self.stats) {
@@ -923,16 +990,17 @@ impl Peer {
 }
 
 impl Gate {
+    fn allows(&self, index: usize, loudest: usize) -> bool {
+        (self.pinned_mask | self.active_mask) & (1 << index) != 0 || (self.active_mask.count_ones() as usize) < loudest
+    }
+
     /// 固定转发总是放行;空名额直接给新开口的人,不等下一轮音量排序。
-    fn admit(&mut self, speaker: &Name, loudest: usize) -> bool {
-        if self.pinned.contains(speaker) || self.active.contains(speaker) {
-            return true;
+    fn admit(&mut self, index: usize, loudest: usize) -> bool {
+        if !self.allows(index, loudest) {
+            return false;
         }
-        if self.active.len() < loudest {
-            self.active.insert(speaker.clone());
-            return true;
-        }
-        false
+        self.active_mask |= (1 << index) & !self.pinned_mask;
+        true
     }
 }
 
@@ -943,11 +1011,12 @@ fn mark_dirty(peer: &mut Peer, id: PeerId, dirty: &mut Vec<PeerId>) {
     }
 }
 
-fn unlisten(listeners: &mut HashMap<Name, Vec<(PeerId, usize)>>, id: PeerId, slots: &[Slot]) {
+fn unlisten(listeners: &mut HashMap<Name, Listeners>, id: PeerId, slots: &[Slot]) {
     for speaker in slots.iter().filter_map(|slot| slot.speaker.as_ref()) {
         if let Some(list) = listeners.get_mut(speaker) {
-            list.retain(|&(listener, _)| listener != id);
-            if list.is_empty() {
+            list.targets.retain(|&(listener, _)| listener != id);
+            list.blocked = false;
+            if list.targets.is_empty() {
                 listeners.remove(speaker);
             }
         }
@@ -1287,7 +1356,6 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
     }
     let mut stats_at = Instant::now();
     let mut ranked_at = stats_at;
-    let mut scanned_at = stats_at;
     let mut idle = true;
     sfu.socket.set_read_timeout(Some(Duration::from_millis(2))).expect("设置 UDP 读超时失败");
     loop {
@@ -1309,25 +1377,19 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
             sfu.rank_loudest(ranked_at);
         }
 
-        // D. 每毫秒最多全量扫一次定时器，和真正写过 RTP 的连接合并去重。
+        // D. 仅在最早定时器到期时扫描，和真正写过 RTP 的连接合并去重。
         let now = Instant::now();
-        if now.duration_since(scanned_at) >= Duration::from_millis(1) {
-            scanned_at = now;
-            sfu.due_buf.extend(sfu.peers.iter().enumerate().filter_map(|(id, p)| p.as_ref().filter(|p| p.timeout <= now).map(|_| id)));
-            for i in 0..sfu.due_buf.len() {
-                let id = sfu.due_buf[i];
-                let peer = sfu.peers[id].as_mut().unwrap();
-                mark_dirty(peer, id, &mut sfu.written_buf);
-            }
-            sfu.due_buf.clear();
-        }
+        sfu.mark_due(now);
+        sfu.stats.poll_due += now.elapsed();
         // E. 脏连接逐个取到 Timeout;先发尽控制包,再在额度内发媒体。
         for i in 0..sfu.written_buf.len() {
             let id = sfu.written_buf[i];
             if let Some(peer) = sfu.peers[id].as_mut() {
                 peer.dirty = false;
                 // str0m 0.26 直写后只报告到期计时器，需推进时钟才释放 SRTP。
+                let at = Instant::now();
                 sfu.input(id, Input::Timeout(now));
+                sfu.stats.poll_timeout += at.elapsed();
                 sfu.poll_peer(id, now, Some(round_at));
             }
         }
@@ -1352,7 +1414,7 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
             let seconds = stats_at.elapsed().as_secs_f64();
             let st = std::mem::take(&mut sfu.stats);
             sfu.tx.note_depth(&mut sfu.stats);
-            emit(json!({
+            let mut stats = json!({
                 "op": "stats", "worker": sfu.index, "peers": sfu.ids.len(),
                 "inPps": (st.packets_in as f64 / seconds).round(), "outPps": (st.packets_out as f64 / seconds).round(),
                 "udpIn": (st.udp_in as f64 / seconds).round(), "rtpRaw": (st.rtp_raw as f64 / seconds).round(),
@@ -1370,7 +1432,12 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
                 "stageMediaUs": st.stage_media.as_micros(), "stageRankUs": st.stage_rank.as_micros(),
                 "stagePollUs": st.stage_poll.as_micros(), "stageFlushUs": st.stage_flush.as_micros(),
                 "rtpIn": st.packets_in, "rtpWritten": st.written, "rtpOut": st.media_out, "prioOut": st.prio_out
-            }));
+            });
+            stats["pollDueUs"] = json!(st.poll_due.as_micros());
+            stats["pollTimeoutUs"] = json!(st.poll_timeout.as_micros());
+            stats["pollOutputUs"] = json!(st.poll_output.as_micros());
+            stats["pollEnqueueUs"] = json!(st.poll_enqueue.as_micros());
+            emit(stats);
             stats_at = Instant::now();
         }
     }
@@ -1385,16 +1452,15 @@ fn main() {
     let debug = std::env::var("SFU_DEBUG").is_ok();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let workers = positive_env("SFU_WORKERS", cores.min(8)).min(64);
+    let batch = BatchConfig::parse(std::env::var("SFU_BATCH_IO").ok().as_deref(),
+        std::env::var("SFU_RX_BATCH").ok().as_deref(), std::env::var("SFU_TX_BATCH").ok().as_deref());
     let budgets = Budgets {
         rx: positive_env("SFU_RX_BUDGET", 64), inbox: positive_env("SFU_INBOX_BUDGET", 32),
-        tx: positive_env("SFU_TX_BUDGET", 384), write: positive_env("SFU_WRITE_BUDGET", 1024),
+        tx: batch.tx_budget(std::env::var("SFU_TX_BUDGET").ok().as_deref()), write: positive_env("SFU_WRITE_BUDGET", 1024),
     };
     let tx_cap = positive_env("SFU_TX_CAP", 2048);
     let tx_prio_cap = positive_env("SFU_TX_PRIO_CAP", 2048);
     let rcvbuf = positive_env("SFU_RCVBUF_KB", 8192).checked_mul(1024).expect("SFU_RCVBUF_KB 溢出");
-    let batch = BatchConfig::parse(std::env::var("SFU_BATCH_IO").ok().as_deref(),
-        std::env::var("SFU_RX_BATCH").ok().as_deref(), std::env::var("SFU_TX_BATCH").ok().as_deref());
-
     // 先绑定全部端口、建好邮箱,再启动线程
     let sockets: Vec<_> = (0..workers).map(|i| bind_socket(&format!("{bind}:{}", port + i as u16), rcvbuf)).collect();
     let (_, rcv, snd) = sockets[0];
@@ -1566,7 +1632,9 @@ mod tests {
     }
 
     fn active(sfu: &Sfu, id: PeerId) -> Vec<String> {
-        let mut list: Vec<_> = sfu.peers[id].as_ref().unwrap().gate.active.iter().map(|speaker| speaker.to_string()).collect();
+        let peer = sfu.peers[id].as_ref().unwrap();
+        let mut list: Vec<_> = peer.slots.iter().enumerate().filter(|(i, _)| peer.gate.active_mask & (1 << i) != 0)
+            .map(|(_, slot)| slot.speaker.as_ref().unwrap().to_string()).collect();
         list.sort();
         list
     }
@@ -1596,8 +1664,8 @@ mod tests {
         slot.ssrc = Some(index as u32 + 1);
         slot.seq = seq as u64;
         slot.last_written_at = now;
-        slot.is_pinned = peer.gate.pinned.contains(slot.speaker.as_ref().unwrap());
-        s.tx.enqueue(dest, rtp_header(index, seq), id, &mut s.peers, None, &mut s.stats);
+        slot.is_pinned = peer.gate.pinned_mask & (1 << index) != 0;
+        s.tx.enqueue(dest, rtp_header(index, seq), id, &mut s.peers, now, None, &mut s.stats);
     }
 
     #[test]
@@ -1635,8 +1703,8 @@ mod tests {
         }
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "B"], "取最响 2 路,P 固定转发不参与");
-        assert!(s.peers[id].as_mut().unwrap().gate.admit(&"P".into(), 2), "固定转发者总是放行");
-        assert!(!s.peers[id].as_mut().unwrap().gate.admit(&"C".into(), 2), "名额已满时其他人不放行");
+        assert!(s.peers[id].as_mut().unwrap().gate.admit(3, 2), "固定转发者总是放行");
+        assert!(!s.peers[id].as_mut().unwrap().gate.admit(2, 2), "名额已满时其他人不放行");
         // C 比 B 只响 2dB:B 有 3dB 余量,不切换
         s.levels.insert("C".into(), (-28.0, now));
         s.rank_loudest(now);
@@ -1645,6 +1713,70 @@ mod tests {
         s.levels.insert("C".into(), (-25.0, now));
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "C"]);
+    }
+
+    #[test]
+    fn 位图换槽保留原说话者迟滞_撤槽清位并立即补位() {
+        let mut s = sfu(1);
+        let id = peer(&mut s, "L", 32);
+        let now = Instant::now();
+        let mut slots = vec![None; 32];
+        slots[0] = Some("A".into());
+        slots[1] = Some("B".into());
+        slots[31] = Some("P".into());
+        s.route("L", &slots, HashSet::from(["P".into()]));
+        let gate = &mut s.peers[id].as_mut().unwrap().gate;
+        assert_eq!(gate.pinned_mask, 1 << 31);
+        assert!(gate.admit(31, 1) && gate.admit(0, 1) && !gate.admit(1, 1));
+        assert_eq!(gate.active_mask, 1);
+        slots.swap(0, 31);
+        s.route("L", &slots, HashSet::from(["P".into()]));
+        let gate = &s.peers[id].as_ref().unwrap().gate;
+        assert_eq!((gate.pinned_mask, gate.active_mask), (1, 1 << 31));
+        s.levels.insert("A".into(), (-30.0, now));
+        s.levels.insert("B".into(), (-28.0, now));
+        s.rank_loudest(now);
+        assert_eq!(active(&s, id), ["A"]);
+        s.route("L", &[None, Some("B".into())], HashSet::new());
+        let gate = &mut s.peers[id].as_mut().unwrap().gate;
+        assert_eq!((gate.pinned_mask, gate.active_mask), (0, 0));
+        assert!(gate.admit(1, 1));
+        assert_eq!(gate.active_mask, 2);
+    }
+
+    #[test]
+    fn 到期才扫描_新接入提前唤醒_脏连接合并去重() {
+        let mut s = sfu(1);
+        let id = peer(&mut s, "L", 1);
+        let due = s.next_due_at.unwrap();
+        s.mark_due(due - Duration::from_micros(1));
+        assert!(s.written_buf.is_empty());
+        assert_eq!(s.next_due_at, Some(due));
+        s.mark_due(due);
+        assert_eq!(s.written_buf, [id]);
+        s.input(id, Input::Timeout(due));
+        s.poll_peer(id, due, Some(due));
+        let next = s.peers[id].as_ref().unwrap().timeout;
+        assert_eq!(s.next_due_at, Some(next));
+        let early = next - Duration::from_micros(1);
+        let other = s.insert("M".into(), 2, Rtc::builder().build(early), vec![], None, early);
+        assert_eq!(s.next_due_at, Some(early));
+        s.mark_due(early);
+        assert_eq!(s.written_buf, [id, other]);
+        assert_eq!(s.next_due_at, Some(next));
+        s.mark_due(next);
+        assert_eq!(s.written_buf, [id, other]);
+    }
+
+    #[test]
+    fn 批量发送预算与环境覆盖() {
+        let batch = BatchConfig::parse(None, None, None);
+        let single = BatchConfig::parse(Some("0"), None, None);
+        assert_eq!(batch.tx_budget(None), if cfg!(target_os = "linux") { 768 } else { 384 });
+        assert_eq!(single.tx_budget(None), 384);
+        assert_eq!(batch.tx_budget(Some("0")), batch.tx_budget(None));
+        assert_eq!(batch.tx_budget(Some("512")), 512);
+        assert_eq!(single.tx_budget(Some("1024")), 1024);
     }
 
     #[test]
@@ -1769,7 +1901,7 @@ mod tests {
         tx_rtp(&mut s, id, dest, 1, 2, now);
         let controls: Vec<_> = (0..=3).chain(20..=63).map(|byte| vec![byte, 0]).chain((200..=206).map(|byte| vec![128, byte])).collect();
         for data in &controls {
-            s.tx.enqueue(dest, data.clone(), id, &mut s.peers, None, &mut s.stats);
+            s.tx.enqueue(dest, data.clone(), id, &mut s.peers, now, None, &mut s.stats);
         }
         assert_eq!(s.tx.normal.len(), 1);
         assert_eq!(s.tx.priority.len(), 1);
@@ -1882,9 +2014,9 @@ mod tests {
         // 模拟撤权前尚留在 str0m 发送队列、撤权后才加密的包。
         s.peers[id].as_mut().unwrap().slots[0].seq = 3;
         s.route("L", &[None, Some("B".into())], HashSet::new());
-        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, None, &mut s.stats);
+        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, now, None, &mut s.stats);
         s.route("L", &[Some("C".into()), Some("B".into())], HashSet::new());
-        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, None, &mut s.stats);
+        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, now, None, &mut s.stats);
         assert_eq!(s.tx.normal.len(), 2, "str0m 在途旧包不会以新代际入队");
         s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
         assert_eq!(socket.recv(&mut buf).unwrap(), 12);
@@ -1955,18 +2087,15 @@ mod tests {
         tx_rtp(&mut s, id, dest, 0, 0xffff, now);
         s.route("L", &[Some("B".into())], HashSet::new());
         assert_eq!(s.peers[id].as_ref().unwrap().slots[0].valid_from_seq, 0);
-        s.tx.enqueue(dest, rtp_header(0, 0xffff), id, &mut s.peers, None, &mut s.stats);
+        s.tx.enqueue(dest, rtp_header(0, 0xffff), id, &mut s.peers, now, None, &mut s.stats);
         tx_rtp(&mut s, id, dest, 0, 0, now);
         s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
         assert_eq!(s.stats.dropped_revoked, 2);
         assert_eq!(s.stats.packets_out, 1);
     }
 
-    #[test]
-    fn 直写需要到期输入_有界普通写入与指挥真实srtp() {
+    fn connected_listener(s: &mut Sfu) -> (PeerId, Instant, UdpSocket, Rtc) {
         init_crypto();
-        let mut s = sfu(6);
-        s.tx = TxQueues::new(1, 2);
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let remote = socket.local_addr().unwrap();
@@ -2010,6 +2139,53 @@ mod tests {
         let now = start + Duration::from_millis(400);
         let id = s.insert("L".into(), 1, server, mids.map(|mid| Slot::new(mid, 0, start)).into(), Some(pt), now);
         s.peers[id].as_mut().unwrap().connected = true;
+        (id, now, socket, client)
+    }
+
+    #[test]
+    fn 满额剪枝仍更新音量_晋升固定补位与新听众均首帧直写() {
+        let mut s = sfu(1);
+        let (id, now, _socket, _client) = connected_listener(&mut s);
+        let slots = [Some("A".into()), Some("B".into())];
+        s.route("L", &slots, HashSet::new());
+        s.levels.insert("A".into(), (-40.0, now));
+        s.levels.insert("B".into(), (-41.0, now));
+        s.rank_loudest(now);
+        assert!(s.listeners["B"].blocked);
+        let b: Name = "B".into();
+        let at = now + Duration::from_millis(20);
+        s.forward(&b, &[Pkt { level: Some(0), ..packet() }], at, BUDGETS);
+        assert_eq!(s.stats.written, 0);
+        assert_eq!(s.levels["B"].1, at);
+        assert!(s.levels["B"].0 > -37.0);
+        let later = now + Duration::from_millis(100);
+        s.rank_loudest(later);
+        assert_eq!(active(&s, id), ["B"]);
+        s.forward(&b, &[packet()], later, BUDGETS);
+        assert_eq!(s.tx.written_normal, 1);
+        assert!(s.listeners["A"].blocked);
+        let other = peer(&mut s, "M", 1);
+        s.route("M", &slots[..1], HashSet::new());
+        s.forward(&"A".into(), &[packet()], later, BUDGETS);
+        assert_eq!(active(&s, other), ["A"]);
+        s.remove(other, false);
+        s.forward(&"A".into(), &[packet()], later, BUDGETS);
+        assert!(s.listeners["A"].blocked);
+        s.route("L", &slots, HashSet::from(["A".into()]));
+        s.forward(&"A".into(), &[packet()], later, BUDGETS);
+        assert_eq!(s.tx.written_priority, 1);
+        s.route("L", &slots[..1], HashSet::new());
+        s.forward(&"A".into(), &[packet()], later, BUDGETS);
+        assert_eq!(s.tx.written_normal, 2);
+        assert_eq!(active(&s, id), ["A"]);
+    }
+
+    #[test]
+    fn 直写需要到期输入_有界普通写入与指挥真实srtp() {
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(1, 2);
+        let (id, now, socket, mut client) = connected_listener(&mut s);
+        let remote = socket.local_addr().unwrap();
         s.route("L", &[Some("A".into()), Some("P".into())], HashSet::from(["P".into()]));
         let budgets = Budgets { tx: 4, write: 1, ..BUDGETS };
         s.forward(&"A".into(), &[packet(), packet(), packet()], now, budgets);
@@ -2017,6 +2193,8 @@ mod tests {
         assert_eq!(s.stats.written, 3);
         assert_eq!(s.stats.dropped_backpressure, 2);
         assert_eq!(s.peers[id].as_ref().unwrap().slots[0].seq, 1, "拒绝的普通包未调用 write_rtp");
+        s.mark_due(now - Duration::from_micros(1));
+        assert_eq!(s.written_buf, [id], "跳扫也要推进新写入的连接");
         s.poll_peer(id, now, Some(now));
         assert!(s.tx.normal.is_empty() && s.tx.priority.is_empty(), "直写后不会立即获得 SRTP");
         assert!(s.peers[id].as_ref().unwrap().timeout <= now, "str0m 要求推进到期计时器");
@@ -2024,6 +2202,7 @@ mod tests {
         s.poll_peer(id, now, Some(now));
         assert_eq!(s.tx.normal.len(), 1);
         assert_eq!(s.tx.priority.len(), 2);
+        assert_eq!(s.tx.normal[0].enqueued_at, now);
         assert_eq!(s.stats.dropped_tx_cap + s.stats.dropped_tx_ttl + s.stats.dropped_revoked, 0);
         s.tx.flush(&s.socket, &s.peers, 3, &mut s.stats);
         assert_eq!(s.stats.prio_out, 2);
