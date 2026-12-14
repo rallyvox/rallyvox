@@ -232,7 +232,7 @@ export function routeVoice(withNotify = false) {
     voiceRouteKeys.set(id, key);
     voiceSlots.set(id, slots);
     pendingVoiceSlots.set(id, slots);
-    batch += JSON.stringify({ op: 'route', peer: id, slots, pinned }) + '\n';
+    batch += JSON.stringify({ op: 'route', peer: id, slots, pinned, room: spot.room }) + '\n';
   }
   if (!batch) return;
   sfuProcess?.stdin.write(batch);

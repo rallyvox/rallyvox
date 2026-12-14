@@ -160,7 +160,7 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
     presence.get('a').talking = target;
     notify();
     assert.equal(writes.length, index + 1);
-    assert.deepEqual(writes.at(-1), ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [] })));
+    assert.deepEqual(writes.at(-1), ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [], room: 'lobby' })));
     assert.deepEqual(slots(), []);
   }
   flushPendingNotify();
