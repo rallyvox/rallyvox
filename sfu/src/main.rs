@@ -4,9 +4,9 @@
 //!   SFU→Node:{op:"answer",req,sdp} / {op:"error",req,message} / {op:"state",peer,connected} / {op:"stats",…}
 //! 每个收听者固定若干接收槽位,Node 决定槽位里放谁;切换说话者时序号连续、时间戳接上,无需重新协商。
 //! 多工作线程:SFU_WORKERS 个线程(默认 CPU 核数,最多 8),各占一个 UDP 端口(SFU_PORT 起连续);
-//! 新连接分给连接最少的线程;说话者的包经通道广播给其他线程,各线程只转发给自己负责的收听者。
+//! 新连接分给连接最少的线程;稳态语音只投递给拥有订阅者的线程,各线程只负责本地收听者。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,33 +22,61 @@ use str0m::net::{Protocol, Receive};
 use str0m::rtp::{RtpWrite, SeqNo};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
+type PeerId = usize;
+type Name = Arc<str>;
+
 /// 一个接收槽位:固定 SSRC 的发送流,轮流承载不同说话者
 struct Slot {
     mid: Mid,
-    speaker: Option<String>,
+    speaker: Option<Name>,
     /// 当前说话者到本槽位的时间戳偏移
     offset: u32,
     /// 偏移对应的说话者(切换后需重新计算)
-    offset_for: Option<String>,
+    offset_for: Option<Name>,
     seq: u64,
     last_time: u32,
+    ssrc: Option<u32>,
+    revoke_gen: u64,
+    valid_from_seq: u16,
+    last_written_at: Instant,
+    is_pinned: bool,
+    timing_head: usize,
+    timing_tail: usize,
+}
+
+impl Slot {
+    fn new(mid: Mid, seq: u64, now: Instant) -> Self {
+        Self {
+            mid, speaker: None, offset: 0, offset_for: None, seq, last_time: 0,
+            ssrc: None, revoke_gen: 0, valid_from_seq: seq.wrapping_add(1) as u16,
+            last_written_at: now, is_pinned: false, timing_head: 0, timing_tail: 0,
+        }
+    }
 }
 
 /// 收听者的转发名单
 #[derive(Default)]
 struct Gate {
     /// 固定转发:指挥、喊话、广播
-    pinned: HashSet<String>,
+    pinned: HashSet<Name>,
     /// 当前按音量入选的说话者
-    active: HashSet<String>,
+    active: HashSet<Name>,
 }
 
 struct Peer {
+    name: Name,
+    session: u64,
     rtc: Rtc,
     slots: Vec<Slot>,
+    gate: Gate,
     pt: Option<Pt>,
     timeout: Instant,
     connected: bool,
+    peer_gen: u64,
+    dirty: bool,
+    last_spoke_at: Option<Instant>,
+    opening_batches: u8,
+    received: Vec<Pkt>,
 }
 
 /// 写一行 JSON 到 stdout(给 Node)
@@ -85,6 +113,7 @@ struct Pkt {
     marker: bool,
     level: Option<i8>,
     payload: Arc<[u8]>,
+    received_at: Instant,
 }
 
 /// 跨线程媒体通道容量(批):满了就丢新来的,宁丢 20ms 也不积压
@@ -92,20 +121,34 @@ const MEDIA_CAP: usize = 512;
 /// 跨线程媒体批次的时效:排队超过它的旧包直接丢弃
 const MEDIA_TTL: Duration = Duration::from_millis(80);
 
-/// 跨线程转来的一批语音:(入队时刻, 说话者, 包)
-type Media = (Instant, String, Vec<Pkt>);
+/// 跨线程转来的一批语音:(入队时刻, 说话者, 各目标工作线程共享的包)
+type Media = (Instant, Name, Arc<[Pkt]>);
+
+enum Ctl {
+    Command(Value),
+    Offer(Value, u64),
+    Release(Name),
+    SubMask(Name, u64),
+}
+
+enum MainEvent {
+    Line(String),
+    Gone(Name, usize, u64),
+    Eof,
+}
 
 /// 工作线程的邮箱:控制命令走无界通道(永不丢)、语音走有界通道,外加唤醒地址(往该线程端口发 1 字节,打断它的 recv 等待)
 #[derive(Clone)]
 struct Mailbox {
-    ctl: Sender<Value>,
+    index: usize,
+    ctl: Sender<Ctl>,
     media: SyncSender<Media>,
     wake: SocketAddr,
     pending: Arc<AtomicBool>,
 }
 
 impl Mailbox {
-    fn command(&self, cmd: Value, socket: &UdpSocket) {
+    fn command(&self, cmd: Ctl, socket: &UdpSocket) {
         let _ = self.ctl.send(cmd);
         self.wake(socket);
     }
@@ -113,7 +156,9 @@ impl Mailbox {
     /// 投递语音;对方通道满时返回 false(由发送线程计入 droppedMedia)
     fn media(&self, media: Media, socket: &UdpSocket) -> bool {
         let sent = self.media.try_send(media).is_ok();
-        self.wake(socket);
+        if sent {
+            self.wake(socket);
+        }
         sent
     }
 
@@ -125,56 +170,330 @@ impl Mailbox {
     }
 }
 
-struct Sfu {
-    index: usize,
-    /// 其他工作线程的邮箱(不含自己)
-    others: Vec<Mailbox>,
-    /// 连接没了(断开 / 接入失败)时告诉主线程:(成员, 本线程序号)
-    gone: Sender<(String, usize)>,
-    socket: UdpSocket,
-    host: SocketAddr,
-    peers: HashMap<String, Peer>,
-    /// 远端地址 → 成员 id,收到第一个被接受的包后缓存
-    addrs: HashMap<SocketAddr, String>,
-    /// 说话者 → [(收听者, 槽位序号)]
-    listeners: HashMap<String, Vec<(String, usize)>>,
-    routes: HashMap<String, (Vec<Option<String>>, Vec<String>)>,
-    /// 最响优先(参考 Jitsi / LiveKit 的 loudest-N):每个收听者实际转发的槽位
-    gates: HashMap<String, Gate>,
-    /// 说话者 → (平滑后的音量 dB,最后收包时间)
-    levels: HashMap<String, (f32, Instant)>,
-    /// 每个收听者同时转发的最多路数(固定转发者不占名额)
-    loudest: usize,
+const RX_SLICE: Duration = Duration::from_millis(6);
+const TX_SLICE: Duration = Duration::from_millis(4);
+const WAKE_LIMIT: usize = 256;
+
+#[derive(Default)]
+struct Stats {
     packets_in: u64,
     packets_out: u64,
     udp_in: u64,
     rtp_raw: u64,
     written: u64,
-    /// 丢掉的跨线程语音批次:发往别的线程时对方通道已满,或本线程取出时已过时效
     dropped_media: u64,
+    dropped_ingress: u64,
+    dropped_backpressure: u64,
+    dropped_tx_cap: u64,
+    dropped_tx_ttl: u64,
+    dropped_revoked: u64,
+    tx_queue_max: usize,
+    tx_prio_max: usize,
+    tx_norm_max: usize,
+    rx_to_enc_max_us: u128,
+    tx_wait_max_us: u128,
+    // 1, 2, 4, … 微秒上界。固定桶，不分配、不排序。
+    tx_wait: [u64; 32],
+    send_max_us: u128,
+    prio_out: u64,
+    loop_max_us: u128,
+    skipped_fanout: u64,
+}
+
+impl Stats {
+    fn tx_wait_p95_us(&self) -> u128 {
+        let count: u64 = self.tx_wait.iter().sum();
+        if count == 0 {
+            return 0;
+        }
+        let target = (count * 95).div_ceil(100);
+        let mut seen = 0;
+        for (i, n) in self.tx_wait.iter().enumerate() {
+            seen += n;
+            if seen >= target {
+                return (1u128 << i).min(self.tx_wait_max_us);
+            }
+        }
+        unreachable!()
+    }
+}
+
+struct TxMedia {
+    dest: SocketAddr,
+    data: Vec<u8>,
+    peer_id: PeerId,
+    peer_gen: u64,
+    slot_idx: usize,
+    revoke_gen: u64,
+    enqueued_at: Instant,
+    written_at: Instant,
+}
+
+struct WriteTiming {
+    seq: u16,
+    received_at: Instant,
+    next: usize,
+}
+
+struct TxQueues {
+    ctl: VecDeque<(SocketAddr, Vec<u8>)>,
+    priority: VecDeque<TxMedia>,
+    normal: VecDeque<TxMedia>,
+    prio_cap: usize,
+    norm_cap: usize,
+    pruned_at: Option<Instant>,
+    written_normal: usize,
+    written_priority: usize,
+    // 一轮共用的顺序表，仅为逐包计时；授权与优先级不依赖它。
+    timings: Vec<WriteTiming>,
+}
+
+impl TxQueues {
+    fn new(norm_cap: usize, prio_cap: usize) -> Self {
+        Self {
+            ctl: VecDeque::new(), priority: VecDeque::with_capacity(prio_cap), normal: VecDeque::with_capacity(norm_cap),
+            prio_cap, norm_cap, pruned_at: None, written_normal: 0, written_priority: 0, timings: Vec::with_capacity(norm_cap + prio_cap),
+        }
+    }
+
+    fn has_normal_room(&self, budgets: Budgets) -> bool {
+        let normal = self.normal.len() + self.written_normal;
+        normal < self.norm_cap && self.written_normal < budgets.write
+            && normal + self.priority.len() + self.written_priority < budgets.tx
+    }
+
+    fn can_write_normal(&mut self, budgets: Budgets, peers: &[Option<Peer>], now: Instant, stats: &mut Stats) -> bool {
+        if self.has_normal_room(budgets) {
+            return true;
+        }
+        // 同轮共享时间与授权状态，触顶时只需为所有听众清理一次。
+        if self.pruned_at == Some(now) || (self.priority.is_empty() && self.normal.is_empty()) {
+            return false;
+        }
+        self.priority.retain(|pkt| !pkt.discarded(peers, now, stats));
+        self.normal.retain(|pkt| !pkt.discarded(peers, now, stats));
+        self.pruned_at = Some(now);
+        self.has_normal_room(budgets)
+    }
+
+    fn note_write(&mut self, slot: &mut Slot, received_at: Instant, now: Instant, pinned: bool) {
+        if slot.last_written_at != now || slot.timing_tail == 0 {
+            slot.timing_head = self.timings.len() + 1;
+        } else {
+            self.timings[slot.timing_tail - 1].next = self.timings.len() + 1;
+        }
+        slot.timing_tail = self.timings.len() + 1;
+        self.timings.push(WriteTiming { seq: slot.seq as u16, received_at, next: 0 });
+        slot.last_written_at = now;
+        slot.is_pinned = pinned;
+        if pinned {
+            self.written_priority += 1;
+        } else {
+            self.written_normal += 1;
+        }
+    }
+
+    fn enqueue(&mut self, dest: SocketAddr, data: Vec<u8>, id: PeerId, peers: &mut [Option<Peer>], round_at: Option<Instant>, stats: &mut Stats) {
+        if is_handshake(&data) || is_rtcp(&data) {
+            self.ctl.push_back((dest, data));
+            return;
+        }
+        // 本服务仅发送非 nackable 的音频 RTP。SSRC 与序号仍在 SRTP 明文头中。
+        let Some((ssrc, seq)) = rtp_key(&data) else { return };
+        let peer = peers[id].as_mut().unwrap();
+        let Some((slot_idx, slot)) = peer.slots.iter_mut().enumerate().find(|(_, slot)| slot.ssrc == Some(ssrc)) else { return };
+        if slot.speaker.is_none() || seq.wrapping_sub(slot.valid_from_seq) >= 0x8000 {
+            stats.dropped_revoked += 1;
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(slot.last_written_at) > MEDIA_TTL {
+            stats.dropped_tx_ttl += 1;
+            return;
+        }
+        if Some(slot.last_written_at) == round_at {
+            while slot.timing_head != 0 {
+                let timing = &self.timings[slot.timing_head - 1];
+                let delta = seq.wrapping_sub(timing.seq);
+                if delta >= 0x8000 {
+                    break;
+                }
+                slot.timing_head = timing.next;
+                if delta == 0 {
+                    stats.rx_to_enc_max_us = stats.rx_to_enc_max_us.max(now.duration_since(timing.received_at).as_micros());
+                    break;
+                }
+            }
+        }
+        let pkt = TxMedia {
+            dest, data, peer_id: id, peer_gen: peer.peer_gen, slot_idx, revoke_gen: slot.revoke_gen,
+            enqueued_at: now, written_at: slot.last_written_at,
+        };
+        let (queue, cap) = if slot.is_pinned { (&mut self.priority, self.prio_cap) } else { (&mut self.normal, self.norm_cap) };
+        if queue.len() == cap {
+            let old = queue.pop_front().unwrap();
+            if !old.discarded(peers, now, stats) {
+                stats.dropped_tx_cap += 1;
+            }
+        }
+        queue.push_back(pkt);
+        self.note_depth(stats);
+    }
+
+    fn note_depth(&self, stats: &mut Stats) {
+        stats.tx_prio_max = stats.tx_prio_max.max(self.priority.len());
+        stats.tx_norm_max = stats.tx_norm_max.max(self.normal.len());
+        stats.tx_queue_max = stats.tx_queue_max.max(self.priority.len() + self.normal.len());
+    }
+
+    fn waiting(&self) -> bool {
+        !self.ctl.is_empty() || !self.priority.is_empty() || !self.normal.is_empty()
+    }
+
+    fn flush(&mut self, socket: &UdpSocket, peers: &[Option<Peer>], mut budget: usize, stats: &mut Stats) {
+        while let Some((dest, data)) = self.ctl.front() {
+            if send(socket, *dest, data, stats).is_none() {
+                return;
+            }
+            self.ctl.pop_front();
+        }
+        let start = Instant::now();
+        // 队列不会在发送阶段增长，扫描上限就是本轮已有的队列长度。
+        for (queue, priority) in [(&mut self.priority, true), (&mut self.normal, false)] {
+            for _ in 0..queue.len() {
+                let pkt = queue.front().unwrap();
+                let now = Instant::now();
+                if now.duration_since(start) >= TX_SLICE {
+                    return;
+                }
+                if pkt.discarded(peers, now, stats) {
+                    queue.pop_front();
+                    continue;
+                }
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
+                let Some((finished, sent)) = send(socket, pkt.dest, &pkt.data, stats) else { return };
+                if sent {
+                    let us = finished.duration_since(pkt.enqueued_at).as_micros();
+                    let bucket = u128::BITS - us.saturating_sub(1).leading_zeros();
+                    stats.tx_wait[bucket.min(31) as usize] += 1;
+                    stats.tx_wait_max_us = stats.tx_wait_max_us.max(us);
+                    stats.prio_out += u64::from(priority);
+                }
+                queue.pop_front();
+            }
+        }
+    }
+}
+
+impl TxMedia {
+    fn discarded(&self, peers: &[Option<Peer>], now: Instant, stats: &mut Stats) -> bool {
+        // 撤权优先于过期统计；peer ID 与槽位下标都可复用。
+        if !peers[self.peer_id].as_ref().is_some_and(|peer| {
+            peer.peer_gen == self.peer_gen && peer.slots[self.slot_idx].revoke_gen == self.revoke_gen
+        }) {
+            stats.dropped_revoked += 1;
+        } else if now.duration_since(self.written_at) > MEDIA_TTL {
+            stats.dropped_tx_ttl += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) -> Option<(Instant, bool)> {
+    let started = Instant::now();
+    let result = socket.send_to(data, dest);
+    let finished = Instant::now();
+    stats.send_max_us = stats.send_max_us.max(finished.duration_since(started).as_micros());
+    if let Err(ref e) = result {
+        if e.kind() == ErrorKind::WouldBlock {
+            return None;
+        }
+        eprintln!("UDP 发送到 {dest} 失败:{e}");
+    }
+    stats.packets_out += 1;
+    Some((finished, result.is_ok()))
+}
+
+fn rtp_key(data: &[u8]) -> Option<(u32, u16)> {
+    let hdr = data.get(..12)?;
+    Some((
+        u32::from_be_bytes(hdr[8..12].try_into().unwrap()),
+        u16::from_be_bytes(hdr[2..4].try_into().unwrap()),
+    ))
+}
+
+struct Sfu {
+    index: usize,
+    others: Vec<Mailbox>,
+    main: Sender<MainEvent>,
+    socket: UdpSocket,
+    host: SocketAddr,
+    debug: bool,
+    peers: Vec<Option<Peer>>,
+    ids: HashMap<Name, PeerId>,
+    free_peers: Vec<PeerId>,
+    generation: u64,
+    /// 远端地址 → 本地连接槽位
+    addrs: HashMap<SocketAddr, PeerId>,
+    /// 说话者 → [(收听者槽位, 接收流序号)]
+    listeners: HashMap<Name, Vec<(PeerId, usize)>>,
+    sub_masks: HashMap<Name, u64>,
+    levels: HashMap<Name, (f32, Instant)>,
+    loudest: usize,
+    written_buf: Vec<PeerId>,
+    due_buf: Vec<PeerId>,
+    received_buf: Vec<PeerId>,
+    candidates: Vec<(f32, usize)>,
+    tx: TxQueues,
+    stats: Stats,
 }
 
 impl Sfu {
-    fn offer(&mut self, req: &Value, peer: &str, sdp: &str) {
+    fn new(index: usize, others: Vec<Mailbox>, main: Sender<MainEvent>, socket: UdpSocket, host: SocketAddr, loudest: usize, debug: bool, tx: TxQueues) -> Self {
+        Self {
+            index, others, main, socket, host, debug,
+            peers: Vec::new(),
+            ids: HashMap::new(),
+            free_peers: Vec::new(),
+            generation: 0,
+            addrs: HashMap::new(),
+            listeners: HashMap::new(),
+            sub_masks: HashMap::new(),
+            levels: HashMap::new(),
+            loudest,
+            written_buf: Vec::new(),
+            due_buf: Vec::new(),
+            received_buf: Vec::new(),
+            candidates: Vec::new(),
+            tx,
+            stats: Stats::default(),
+        }
+    }
+
+    fn offer(&mut self, req: &Value, name: &str, sdp: &str, session: u64) {
         // 仅测试用:延迟答复,用于复现"等待期间已离开语音"的竞态
         if let Some(ms) = std::env::var("SFU_ANSWER_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
             std::thread::sleep(Duration::from_millis(ms));
         }
-        // 接入失败:若本线程没有该成员的旧连接,通知主线程扣减负载
-        let gone = (!self.peers.contains_key(peer)).then(|| self.gone.clone());
-        let index = self.index;
-        let reply = |result: Result<String, String>| match result {
-            Ok(sdp) => emit(json!({ "op": "answer", "req": req, "sdp": sdp })),
-            Err(message) => {
-                emit(json!({ "op": "error", "req": req, "message": message }));
-                if let Some(gone) = &gone {
-                    let _ = gone.send((peer.to_string(), index));
-                }
+        let old = self.ids.get(name).copied();
+        if let Some(id) = old {
+            // 协商失败时旧连接仍在,后续 gone 也必须对应主线程的最新分派。
+            self.peers[id].as_mut().unwrap().session = session;
+        }
+        let reply_error = |message: String| {
+            emit(json!({ "op": "error", "req": req, "message": message }));
+            if old.is_none() {
+                let _ = self.main.send(MainEvent::Gone(name.into(), self.index, session));
             }
         };
         let offer = match SdpOffer::from_sdp_string(sdp) {
             Ok(offer) => offer,
-            Err(e) => return reply(Err(format!("offer: {e:?}"))),
+            Err(e) => return reply_error(format!("offer: {e:?}")),
         };
         let now = Instant::now();
         let mut rtc = Rtc::builder()
@@ -186,282 +505,440 @@ impl Sfu {
         rtc.add_local_candidate(Candidate::host(self.host, "udp").expect("host 候选"));
         let answer = match rtc.sdp_api().accept_offer(offer) {
             Ok(answer) => answer,
-            Err(e) => return reply(Err(format!("accept: {e:?}"))),
+            Err(e) => return reply_error(format!("accept: {e:?}")),
         };
         // 浏览器的 recvonly 段即本服务的接收槽位(按出现顺序)
         let slots = sections(sdp)
             .into_iter()
             .filter(|(_, dir)| dir == "recvonly")
-            .map(|(mid, _)| Slot { mid: Mid::from(mid.as_str()), speaker: None, offset: 0, offset_for: None, seq: rand_seq(), last_time: 0 })
+            .take(32)
+            .map(|(mid, _)| Slot::new(Mid::from(mid.as_str()), rand_seq(), now))
             .collect();
         let pt = rtc.codec_config().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt());
-        // 同一成员重新接入:替换旧连接,沿用路由
-        self.remove(peer, false);
-        self.peers.insert(peer.to_string(), Peer { rtc, slots, pt, timeout: now, connected: false });
-        if let Some((slots, pinned)) = self.routes.get(peer).cloned() {
-            self.route(peer, slots, pinned);
+        // 同一成员重新接入:替换旧连接,主线程随 offer 补发原路由。
+        if let Some(id) = old {
+            self.remove(id, false);
         }
-        reply(Ok(answer.to_sdp_string()));
+        self.insert(name.into(), session, rtc, slots, pt, now);
+        emit(json!({ "op": "answer", "req": req, "sdp": answer.to_sdp_string() }));
     }
 
-    fn remove(&mut self, peer: &str, report: bool) {
-        if let Some(mut old) = self.peers.remove(peer) {
-            old.rtc.disconnect();
-            self.addrs.retain(|_, id| id != peer);
-            for list in self.listeners.values_mut() {
-                list.retain(|(listener, _)| listener != peer);
-            }
-            self.gates.remove(peer);
-            if report {
-                emit(json!({ "op": "state", "peer": peer, "connected": false }));
-                let _ = self.gone.send((peer.to_string(), self.index));
+    fn insert(&mut self, name: Name, session: u64, rtc: Rtc, slots: Vec<Slot>, pt: Option<Pt>, now: Instant) -> PeerId {
+        let id = self.free_peers.pop().unwrap_or_else(|| {
+            self.peers.push(None);
+            self.peers.len() - 1
+        });
+        self.generation += 1;
+        self.ids.insert(name.clone(), id);
+        self.peers[id] = Some(Peer {
+            name, session, rtc, slots, pt, timeout: now, connected: false,
+            peer_gen: self.generation,
+            gate: Gate { pinned: HashSet::new(), active: HashSet::with_capacity(self.loudest) },
+            dirty: false, last_spoke_at: None, opening_batches: 0, received: Vec::new(),
+        });
+        id
+    }
+
+    fn remove(&mut self, id: PeerId, report: bool) {
+        let mut peer = self.peers[id].take().unwrap();
+        peer.rtc.disconnect();
+        self.ids.remove(peer.name.as_ref());
+        self.addrs.retain(|_, owner| *owner != id);
+        unlisten(&mut self.listeners, id, &peer.slots);
+        self.free_peers.push(id);
+        if report {
+            emit(json!({ "op": "state", "peer": peer.name.as_ref(), "connected": false }));
+            let _ = self.main.send(MainEvent::Gone(peer.name, self.index, peer.session));
+        }
+    }
+
+    fn route(&mut self, name: &str, speakers: &[Option<Name>], pinned: HashSet<Name>) {
+        // 已迁走/接入失败的连接不留路由,重连由主线程补发。
+        let Some(&id) = self.ids.get(name) else { return };
+        let peer = self.peers[id].as_mut().unwrap();
+        unlisten(&mut self.listeners, id, &peer.slots);
+        assign_slots(&mut peer.slots, speakers);
+        peer.gate.pinned = pinned;
+        peer.gate.active.retain(|speaker| peer.slots.iter().any(|slot| slot.speaker.as_ref() == Some(speaker)));
+        for (i, slot) in peer.slots.iter().enumerate() {
+            if let Some(speaker) = &slot.speaker {
+                self.listeners.entry(speaker.clone()).or_default().push((id, i));
             }
         }
     }
 
-    fn route(&mut self, peer: &str, slots: Vec<Option<String>>, pinned: Vec<String>) {
-        // 主线程只把路由定向投给连接所在的线程;不是本线程的连接(已迁走 / 接入失败)直接忽略,不留路由条目,
-        // 重新接入时主线程会在 offer 之后补发缓存的路由
-        let Some(p) = self.peers.get_mut(peer) else { return };
-        assign_slots(&mut p.slots, &slots);
-        for list in self.listeners.values_mut() {
-            list.retain(|(listener, _)| listener != peer);
-        }
-        self.listeners.retain(|_, list| !list.is_empty());
-        let gate = self.gates.entry(peer.to_string()).or_default();
-        gate.pinned = pinned.iter().cloned().collect();
-        gate.active.retain(|speaker| slots.iter().flatten().any(|s| s == speaker));
-        for (i, speaker) in slots.iter().enumerate() {
-            if let Some(speaker) = speaker {
-                self.listeners.entry(speaker.clone()).or_default().push((peer.to_string(), i));
-            }
-        }
-        self.routes.insert(peer.to_string(), (slots, pinned));
-    }
-
-    /// 每 100ms 重算各收听者的转发名单:固定转发者之外,取最近仍在发声的最响 N 路;
-    /// 已在名单里的加 3dB 余量,避免两人音量接近时来回切换
+    /// 每 100ms 重算名单:除固定转发外取最响 N 路,已入选者加 3dB 迟滞。
     fn rank_loudest(&mut self, now: Instant) {
         self.levels.retain(|_, (_, seen)| now.duration_since(*seen) < Duration::from_secs(2));
-        for (listener, (slots, _)) in &self.routes {
-            let Some(gate) = self.gates.get_mut(listener) else { continue };
-            let mut candidates: Vec<(f32, &String)> = slots
-                .iter()
-                .flatten()
-                .filter(|s| !gate.pinned.contains(*s))
-                .filter_map(|s| self.levels.get(s).filter(|(_, seen)| now.duration_since(*seen) < Duration::from_millis(300)).map(|(level, _)| (*level + if gate.active.contains(s) { 3.0 } else { 0.0 }, s)))
-                .collect();
-            candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-            gate.active = candidates.into_iter().take(self.loudest).map(|(_, s)| s.clone()).collect();
+        for peer in self.peers.iter_mut().flatten() {
+            let gate = &mut peer.gate;
+            self.candidates.clear();
+            for (i, speaker) in peer.slots.iter().enumerate().filter_map(|(i, slot)| slot.speaker.as_ref().map(|s| (i, s))) {
+                if gate.pinned.contains(speaker) {
+                    continue;
+                }
+                if let Some((level, seen)) = self.levels.get(speaker) {
+                    if now.duration_since(*seen) < Duration::from_millis(300) {
+                        self.candidates.push((*level + if gate.active.contains(speaker) { 3.0 } else { 0.0 }, i));
+                    }
+                }
+            }
+            self.candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            gate.active.clear();
+            for &(_, i) in self.candidates.iter().take(self.loudest) {
+                gate.active.insert(peer.slots[i].speaker.as_ref().unwrap().clone());
+            }
         }
     }
 
-    /// 这个包是否转发给该收听者:固定转发者总是放行;名单未满时新开口者立即补入,不等下次重算
-    fn admit(&mut self, listener: &str, speaker: &str) -> bool {
-        let loudest = self.loudest;
-        let gate = self.gates.entry(listener.to_string()).or_default();
-        if gate.pinned.contains(speaker) || gate.active.contains(speaker) {
-            return true;
-        }
-        if gate.active.len() < loudest {
-            gate.active.insert(speaker.to_string());
-            return true;
-        }
-        false
-    }
-
-    /// 取出一个连接的全部输出:发包、记录超时、收集收到的 RTP
-    fn drain(&mut self, id: &str, packets: &mut Vec<Pkt>) {
-        let Some(peer) = self.peers.get_mut(id) else { return };
+    /// str0m 每次输入后必须取到 Timeout,且只暂存一个输入 RTP 事件。这里仅入队,不转发或发送。
+    /// E 对集中写入/定时唤醒的连接各取一次(每个 poll_output 只返回一个输出)。
+    fn poll_peer(&mut self, id: PeerId, received_at: Instant, round_at: Option<Instant>) {
         loop {
+            let peer = self.peers[id].as_mut().unwrap();
             if !peer.rtc.is_alive() {
                 break;
             }
             match peer.rtc.poll_output() {
-                Ok(Output::Transmit(t)) => {
-                    let _ = self.socket.send_to(&t.contents, t.destination);
-                    self.packets_out += 1;
-                }
+                Ok(Output::Transmit(t)) => self.tx.enqueue(t.destination, t.contents.into(), id, &mut self.peers, round_at, &mut self.stats),
                 Ok(Output::Timeout(t)) => {
                     peer.timeout = t;
                     return;
                 }
-                Ok(Output::Event(Event::RtpPacket(p))) => packets.push(Pkt { time: p.header.timestamp, marker: p.header.marker, level: p.header.ext_vals.audio_level, payload: p.payload }),
+                Ok(Output::Event(Event::RtpPacket(p))) => {
+                    if peer.received.is_empty() {
+                        self.received_buf.push(id);
+                    }
+                    peer.received.push(Pkt { time: p.header.timestamp, marker: p.header.marker, level: p.header.ext_vals.audio_level, payload: p.payload, received_at });
+                }
                 Ok(Output::Event(Event::Connected)) => {
                     peer.connected = true;
-                    emit(json!({ "op": "state", "peer": id, "connected": true }));
-                }
-                Ok(Output::Event(Event::IceConnectionStateChange(state))) if std::env::var("SFU_DEBUG").is_ok() && state != IceConnectionState::Disconnected => {
-                    eprintln!("连接 {id} ICE 状态:{state:?}");
+                    emit(json!({ "op": "state", "peer": peer.name.as_ref(), "connected": true }));
                 }
                 Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected))) => {
-                    eprintln!("连接 {id} ICE 断开");
+                    eprintln!("连接 {} ICE 断开", peer.name);
                     peer.rtc.disconnect();
+                }
+                Ok(Output::Event(Event::IceConnectionStateChange(state))) if self.debug => {
+                    eprintln!("连接 {} ICE 状态:{state:?}", peer.name);
                 }
                 Ok(Output::Event(_)) => {}
                 Err(e) => {
-                    eprintln!("连接 {id} 出错:{e:?}");
+                    eprintln!("连接 {} 出错:{e:?}", peer.name);
                     peer.rtc.disconnect();
                 }
             }
         }
-        // 连接已断开
-        let id = id.to_string();
-        self.remove(&id, true);
+        self.remove(id, true);
     }
 
-    /// 把说话者的包写进所有放了他的槽位;发送时顺带取出的收听者自己的语音包放回队列继续转发
-    fn forward(&mut self, speaker: &str, packets: Vec<Pkt>, queue: &mut Vec<(String, Vec<Pkt>)>) {
-        let Some(targets) = self.listeners.get(speaker).cloned() else { return };
-        let now = Instant::now();
-        // 记录说话者音量(浏览器在每个包的 ssrc-audio-level 扩展里给出,0 最响,约 -30 为正常说话)
+    fn forward(&mut self, speaker: &Name, packets: &[Pkt], now: Instant, budgets: Budgets) {
+        let Some(targets) = self.listeners.get(speaker) else { return };
+        // 浏览器的 ssrc-audio-level 中 0 最响,约 -30 为正常讲话。
         note_level(&mut self.levels, speaker, packets.iter().rev().find_map(|p| p.level), now);
-        // 真正写了包的收听者(去重):只有它们需要取输出;门控拒绝、未连上、找不到发送流的不白跑 poll_output
-        let mut written: Vec<String> = vec![];
-        for (listener, index) in &targets {
-            if !self.admit(listener, speaker) {
+        for &(id, index) in targets {
+            let peer = self.peers[id].as_mut().unwrap();
+            if !peer.gate.admit(speaker, self.loudest) {
                 continue;
             }
-            let Some(peer) = self.peers.get_mut(listener) else { continue };
             let (Some(pt), true) = (peer.pt, peer.connected) else { continue };
-            let Some(slot) = peer.slots.get_mut(*index) else { continue };
-            for packet in &packets {
-                // 换人后的首包打 marker,接收端据此重置播放,避免咔哒声
-                let (out_time, seq, first) = rewrite(slot, speaker, packet.time);
-                let write = RtpWrite::new(pt, SeqNo::from(seq), out_time, now, packet.payload.clone()).marker(packet.marker || first);
-                let mut api = peer.rtc.direct_api();
-                let Some(stream) = api.stream_tx_by_mid(slot.mid, None) else { continue };
-                stream.write_rtp(write);
-                self.written += 1;
-                // 同一收听者的条目由 route() 连续写入、彼此相邻,比末尾即可去重
-                if written.last() != Some(listener) {
-                    written.push(listener.clone());
+            let pinned = peer.gate.pinned.contains(speaker);
+            let mut remaining = packets;
+            while !remaining.is_empty() {
+                if !pinned && !self.tx.can_write_normal(budgets, &self.peers, now, &mut self.stats) {
+                    self.stats.dropped_backpressure += remaining.len() as u64;
+                    break;
                 }
-            }
-        }
-        for listener in written {
-            let mut own = vec![];
-            self.drain(&listener, &mut own);
-            if !own.is_empty() {
-                queue.push((listener, own));
+                let peer = self.peers[id].as_mut().unwrap();
+                let slot = &mut peer.slots[index];
+                let mut api = peer.rtc.direct_api();
+                let Some(stream) = api.stream_tx_by_mid(slot.mid, None) else { break };
+                slot.ssrc.get_or_insert_with(|| *stream.ssrc());
+                // 批内触顶时先释放 peer 借用，再检查剩余包能否继续写。
+                while let Some((packet, rest)) = remaining.split_first() {
+                    // 换人后的首包打 marker,接收端据此重置播放。
+                    let (out_time, seq, first) = rewrite(slot, speaker, packet.time);
+                    let write = RtpWrite::new(pt, SeqNo::from(seq), out_time, now, packet.payload.clone()).marker(packet.marker || first);
+                    stream.write_rtp(write);
+                    self.tx.note_write(slot, packet.received_at, now, pinned);
+                    self.stats.written += 1;
+                    remaining = rest;
+                    if !pinned && !self.tx.has_normal_room(budgets) {
+                        break;
+                    }
+                }
+                mark_dirty(peer, id, &mut self.written_buf);
             }
         }
     }
 
-    fn input(&mut self, id: &str, input: Input) {
-        let Some(peer) = self.peers.get_mut(id) else { return };
+    fn input(&mut self, id: PeerId, input: Input) {
+        let peer = self.peers[id].as_mut().unwrap();
         if let Err(e) = peer.rtc.handle_input(input) {
-            eprintln!("连接 {id} 输入出错:{e:?}");
+            eprintln!("连接 {} 输入出错:{e:?}", peer.name);
             peer.rtc.disconnect();
         }
-        let mut packets = vec![];
-        self.drain(id, &mut packets);
-        self.process(vec![(id.to_string(), packets)]);
     }
 
-    /// 处理本线程连接上收到的语音:广播给其他线程,并转发给本线程的收听者
-    fn process(&mut self, mut queue: Vec<(String, Vec<Pkt>)>) {
-        while let Some((speaker, packets)) = queue.pop() {
-            if packets.is_empty() {
-                continue;
+    fn receive(&mut self, data: &[u8], source: SocketAddr, now: Instant, received_at: Instant) {
+        let known = self.addrs.get(&source).copied();
+        // 陌生来源只可能是 ICE 连通性检查,其余不解析也不逐连接询问。
+        if known.is_none() && !is_stun(data) {
+            return;
+        }
+        let Ok(contents) = data.try_into() else { return };
+        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: self.host, contents });
+        let id = known.or_else(|| self.peers.iter().enumerate().find_map(|(id, p)| p.as_ref().filter(|p| p.rtc.accepts(&input)).map(|_| id)));
+        if self.debug {
+            eprintln!("线程 {} 收到 {} 字节 来自 {source},归属 {id:?}", self.index, data.len());
+        }
+        if let Some(id) = id {
+            if known.is_none() {
+                self.addrs.insert(source, id);
             }
-            self.packets_in += packets.len() as u64;
-            let now = Instant::now();
-            for other in &self.others {
-                if !other.media((now, speaker.clone(), packets.clone()), &self.socket) {
-                    self.dropped_media += 1;
-                }
-            }
-            self.forward(&speaker, packets, &mut queue);
+            self.input(id, input);
+            self.poll_peer(id, received_at, None);
         }
     }
 
-    fn command(&mut self, cmd: Value) {
-        let peer = cmd["peer"].as_str().unwrap_or_default().to_string();
-        match cmd["op"].as_str() {
-            Some("offer") => self.offer(&cmd["req"], &peer, cmd["sdp"].as_str().unwrap_or_default()),
-            Some("route") => {
-                let slots = cmd["slots"].as_array().map(|list| list.iter().map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-                let pinned = cmd["pinned"].as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-                self.route(&peer, slots, pinned);
+    fn process(&mut self, speaker: &Name, packets: &[Pkt], now: Instant, opening: bool, budgets: Budgets) {
+        self.stats.packets_in += packets.len() as u64;
+        let mask = self.sub_masks.get(speaker).copied().unwrap_or(0);
+        let mut shared = None;
+        for other in &self.others {
+            if !opening && mask & (1u64 << other.index) == 0 {
+                self.stats.skipped_fanout += 1;
+                continue;
             }
-            // 连接迁到别的线程:移除本线程的连接与路由条目(路由由主线程缓存,offer 之后补发给新线程)
-            Some("release") | Some("drop") => {
-                self.remove(&peer, false);
-                self.routes.remove(&peer);
+            let shared = shared.get_or_insert_with(|| Arc::<[Pkt]>::from(packets));
+            if !other.media((now, speaker.clone(), shared.clone()), &self.socket) {
+                self.stats.dropped_media += 1;
             }
-            _ => eprintln!("未知控制消息:{cmd}"),
+        }
+        self.forward(speaker, packets, now, budgets);
+    }
+
+    fn process_received(&mut self, now: Instant, budgets: Budgets) -> bool {
+        let has_work = !self.received_buf.is_empty();
+        for i in 0..self.received_buf.len() {
+            let id = self.received_buf[i];
+            // 输入错误可能在同一批后面的包中关闭连接。
+            let Some(peer) = self.peers[id].as_mut() else { continue };
+            if peer.received.is_empty() {
+                continue;
+            }
+            let name = peer.name.clone();
+            let mut packets = std::mem::take(&mut peer.received);
+            let opening = peer.opening(&packets);
+            self.process(&name, &packets, now, opening, budgets);
+            packets.clear();
+            self.peers[id].as_mut().unwrap().received = packets;
+        }
+        self.received_buf.clear();
+        has_work
+    }
+
+    fn command(&mut self, ctl: Ctl) {
+        match ctl {
+            Ctl::Offer(cmd, session) => self.offer(&cmd["req"], cmd["peer"].as_str().unwrap_or_default(), cmd["sdp"].as_str().unwrap_or_default(), session),
+            Ctl::SubMask(speaker, 0) => { self.sub_masks.remove(&speaker); }
+            Ctl::SubMask(speaker, mask) => { self.sub_masks.insert(speaker, mask); }
+            Ctl::Release(name) => {
+                if let Some(&id) = self.ids.get(name.as_ref()) {
+                    self.remove(id, false);
+                }
+            }
+            Ctl::Command(cmd) => {
+                let name = cmd["peer"].as_str().unwrap_or_default();
+                match cmd["op"].as_str() {
+                    Some("route") => {
+                        let slots = route_slots(&cmd);
+                        let pinned = cmd["pinned"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Name::from).collect();
+                        self.route(name, &slots, pinned);
+                    }
+                    Some("drop") | Some("release") => {
+                        if let Some(&id) = self.ids.get(name) {
+                            self.remove(id, false);
+                        }
+                    }
+                    _ => eprintln!("未知控制消息:{cmd}"),
+                }
+            }
         }
     }
 }
 
+impl Peer {
+    fn opening(&mut self, packets: &[Pkt]) -> bool {
+        let first = packets[0].received_at;
+        if self.last_spoke_at.is_none_or(|seen| first.duration_since(seen) >= Duration::from_millis(300)) {
+            self.opening_batches = 2;
+        }
+        self.last_spoke_at = Some(packets.last().unwrap().received_at);
+        let opening = self.opening_batches != 0 || packets.iter().any(|pkt| pkt.marker);
+        self.opening_batches = self.opening_batches.saturating_sub(1);
+        opening
+    }
+}
+
+impl Gate {
+    /// 固定转发总是放行;空名额直接给新开口的人,不等下一轮音量排序。
+    fn admit(&mut self, speaker: &Name, loudest: usize) -> bool {
+        if self.pinned.contains(speaker) || self.active.contains(speaker) {
+            return true;
+        }
+        if self.active.len() < loudest {
+            self.active.insert(speaker.clone());
+            return true;
+        }
+        false
+    }
+}
+
+fn mark_dirty(peer: &mut Peer, id: PeerId, dirty: &mut Vec<PeerId>) {
+    if !peer.dirty {
+        peer.dirty = true;
+        dirty.push(id);
+    }
+}
+
+fn unlisten(listeners: &mut HashMap<Name, Vec<(PeerId, usize)>>, id: PeerId, slots: &[Slot]) {
+    for speaker in slots.iter().filter_map(|slot| slot.speaker.as_ref()) {
+        if let Some(list) = listeners.get_mut(speaker) {
+            list.retain(|&(listener, _)| listener != id);
+            if list.is_empty() {
+                listeners.remove(speaker);
+            }
+        }
+    }
+}
+
+fn route_slots(cmd: &Value) -> Vec<Option<Name>> {
+    cmd["slots"].as_array().into_iter().flatten().map(|v| v.as_str().map(Name::from)).collect()
+}
+
 /// 槽位改写:返回 (输出时间戳, 序号, 是否换人后的首包)。换人时新说话者的第一包接在上一包之后 20ms
-fn rewrite(slot: &mut Slot, speaker: &str, time: u32) -> (u32, u64, bool) {
-    let switched = slot.offset_for.as_deref() != Some(speaker);
+fn rewrite(slot: &mut Slot, speaker: &Name, time: u32) -> (u32, u64, bool) {
+    let switched = slot.offset_for.as_ref() != Some(speaker);
     if switched {
         slot.offset = slot.last_time.wrapping_add(960).wrapping_sub(time);
-        slot.offset_for = Some(speaker.to_string());
+        slot.offset_for = Some(speaker.clone());
     }
     let out = time.wrapping_add(slot.offset);
     slot.last_time = out;
     slot.seq += 1;
+    // RFC 1982 只在半窗口内有序。长时间不换人的槽也要保持窗口可比较。
+    let seq = slot.seq as u16;
+    if seq.wrapping_sub(slot.valid_from_seq) >= 0x8000 {
+        slot.valid_from_seq = seq.wrapping_sub(0x4000);
+    }
     (out, slot.seq, switched)
 }
 
-/// 按路由给槽位分配说话者;空出来的槽位清掉偏移,同一人很久后再回来按换人处理
-fn assign_slots(slots: &mut [Slot], speakers: &[Option<String>]) {
+/// 只有被撤销或替换的槽位作废其已排队的 RTP。
+fn assign_slots(slots: &mut [Slot], speakers: &[Option<Name>]) {
     for (i, slot) in slots.iter_mut().enumerate() {
-        slot.speaker = speakers.get(i).cloned().flatten();
+        let speaker = speakers.get(i).and_then(Option::as_ref);
+        if slot.speaker.is_some() && slot.speaker.as_ref() != speaker {
+            slot.revoke_gen += 1;
+            slot.valid_from_seq = slot.seq.wrapping_add(1) as u16;
+        }
+        slot.speaker = speaker.cloned();
         if slot.speaker.is_none() {
             slot.offset_for = None;
         }
     }
 }
 
-/// 记录说话者音量(ssrc-audio-level,0 最响,约 -30 为正常说话)。
-/// 不带该扩展的客户端按 -60dB 兜底,只刷新时间,避免被最响优先排除而失声
-fn note_level(levels: &mut HashMap<String, (f32, Instant)>, speaker: &str, level: Option<i8>, now: Instant) {
-    match level {
-        Some(level) => {
-            let entry = levels.entry(speaker.to_string()).or_insert((level as f32, now));
+/// 记录说话者音量。不带扩展的客户端按 -60dB,此后只刷新时间。
+fn note_level(levels: &mut HashMap<Name, (f32, Instant)>, speaker: &Name, level: Option<i8>, now: Instant) {
+    if let Some(entry) = levels.get_mut(speaker) {
+        if let Some(level) = level {
             entry.0 = entry.0 * 0.8 + level as f32 * 0.2;
-            entry.1 = now;
         }
-        None => levels.entry(speaker.to_string()).or_insert((-60.0, now)).1 = now,
+        entry.1 = now;
+    } else {
+        levels.insert(speaker.clone(), (level.unwrap_or(-60) as f32, now));
     }
 }
 
-/// 主线程的连接分派:每个成员在哪个线程、各线程连接数
-#[derive(Default)]
+/// 主线程的连接分派:成员所在工作线程、连接代际、各线程连接数。
 struct Dispatcher {
-    owner: HashMap<String, usize>,
+    owner: HashMap<Name, (usize, u64)>,
     load: Vec<usize>,
+    generation: u64,
 }
 
 impl Dispatcher {
     fn new(workers: usize) -> Self {
-        Dispatcher { owner: HashMap::new(), load: vec![0; workers] }
+        Self { owner: HashMap::new(), load: vec![0; workers], generation: 0 }
     }
 
-    /// 新连接分给连接最少的线程;返回 (目标线程, 原线程)
-    fn assign(&mut self, peer: &str) -> (usize, Option<usize>) {
-        let old = self.release(peer);
+    fn assign(&mut self, name: &Name) -> (usize, Option<usize>, u64) {
+        let old = self.release(name);
         let target = (0..self.load.len()).min_by_key(|i| self.load[*i]).unwrap();
         self.load[target] += 1;
-        self.owner.insert(peer.to_string(), target);
-        (target, old)
+        self.generation += 1;
+        self.owner.insert(name.clone(), (target, self.generation));
+        (target, old, self.generation)
     }
 
-    fn release(&mut self, peer: &str) -> Option<usize> {
-        let old = self.owner.remove(peer)?;
+    fn release(&mut self, name: &str) -> Option<usize> {
+        let (old, _) = self.owner.remove(name)?;
         self.load[old] -= 1;
         Some(old)
     }
 
-    /// 工作线程报告连接没了(断开或接入失败);若成员已迁到别的线程则忽略
-    fn gone(&mut self, peer: &str, worker: usize) {
-        if self.owner.get(peer) == Some(&worker) {
-            self.release(peer);
+    fn gone(&mut self, name: &str, worker: usize, session: u64) -> Option<usize> {
+        // 同 worker 上的重连也不能被前一个连接的 gone 移走。
+        if self.owner.get(name) != Some(&(worker, session)) {
+            return None;
+        }
+        self.release(name)
+    }
+}
+
+struct CachedRoute {
+    cmd: Value,
+    speakers: HashSet<Name>,
+}
+
+struct Subscription {
+    counts: [u32; 64],
+    mask: u64,
+}
+
+struct Subscriptions(HashMap<Name, Subscription>);
+
+impl Subscriptions {
+    fn update(&mut self, speaker: &Name, from: Option<usize>, to: Option<usize>) -> Option<u64> {
+        if from == to {
+            return None;
+        }
+        let sub = self.0.entry(speaker.clone()).or_insert_with(|| Subscription { counts: [0; 64], mask: 0 });
+        let previous = sub.mask;
+        if let Some(worker) = from {
+            sub.counts[worker] -= 1;
+            if sub.counts[worker] == 0 {
+                sub.mask &= !(1u64 << worker);
+            }
+        }
+        if let Some(worker) = to {
+            sub.counts[worker] += 1;
+            sub.mask |= 1u64 << worker;
+        }
+        let mask = sub.mask;
+        if mask == 0 {
+            self.0.remove(speaker);
+        }
+        (previous != mask).then_some(mask)
+    }
+
+    fn publish(&mut self, speaker: &Name, from: Option<usize>, to: Option<usize>, mailboxes: &[Mailbox], control: &UdpSocket) {
+        if let Some(mask) = self.update(speaker, from, to) {
+            for mailbox in mailboxes {
+                mailbox.command(Ctl::SubMask(speaker.clone(), mask), control);
+            }
         }
     }
 }
@@ -471,102 +948,239 @@ fn rand_seq() -> u64 {
     (Instant::now().elapsed().as_nanos() as u64 ^ std::process::id() as u64) & 0x7fff
 }
 
-/// 绑定 UDP 端口并加大收发缓冲区(默认缓冲区在转发线程忙时会溢出丢包)
-fn bind_socket(addr: &str) -> UdpSocket {
+fn positive_env(key: &str, default: usize) -> usize {
+    std::env::var(key).ok().and_then(|v| v.parse().ok()).filter(|&v| v > 0).unwrap_or(default)
+}
+
+/// 绑定 UDP 端口并加大接收缓冲区(默认缓冲区在转发线程忙时会溢出丢包)
+fn bind_socket(addr: &str, rcvbuf: usize) -> UdpSocket {
     use socket2::{Domain, Socket, Type};
     let addr: SocketAddr = addr.parse().expect("SFU_BIND 格式错误");
     let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, None).expect("创建 UDP 套接字失败");
-    let _ = socket.set_recv_buffer_size(8 << 20);
+    let _ = socket.set_recv_buffer_size(rcvbuf);
     socket.bind(&addr.into()).expect("绑定 UDP 端口失败");
     socket.into()
 }
 
-/// RFC 5389 STUN 头:至少 20 字节、首字节 0–3(RFC 7983 按首字节分流时归 STUN)、第 4–7 字节是魔数 0x2112A442
+fn is_handshake(buf: &[u8]) -> bool {
+    matches!(buf, [0..=63, ..])
+}
+
+fn is_rtcp(buf: &[u8]) -> bool {
+    // 200–204 是常规 RTCP,205/206 是 str0m 的传输/载荷反馈(如 TWCC)。
+    matches!(buf, [128..=191, 200..=206, ..])
+}
+
+/// RFC 5389 STUN 头:至少 20 字节、首字节 0–3、第 4–7 字节是魔数 0x2112A442
 fn is_stun(buf: &[u8]) -> bool {
     buf.len() >= 20 && buf[0] < 4 && buf[4..8] == [0x21, 0x12, 0xA4, 0x42]
 }
 
-/// 清空邮箱:控制命令全部先执行,再转发其他线程转来的语音;排队超过 MEDIA_TTL 的旧批次直接丢弃并计数
-fn drain_inbox(sfu: &mut Sfu, ctl: &Receiver<Value>, media: &Receiver<Media>) {
-    while let Ok(cmd) = ctl.try_recv() {
-        sfu.command(cmd);
+#[derive(Clone, Copy)]
+struct Budgets {
+    rx: usize,
+    inbox: usize,
+    tx: usize,
+    write: usize,
+}
+
+#[derive(Clone)]
+struct RxPacket {
+    bytes: [u8; 2000],
+    size: usize,
+    source: SocketAddr,
+    received_at: Instant,
+}
+
+struct RxBatch {
+    ring: Vec<RxPacket>,
+    head: usize,
+    len: usize,
+    budget: usize,
+    blocking: bool,
+    saturated: bool,
+}
+
+impl RxBatch {
+    fn new(budget: usize, addr: SocketAddr) -> Self {
+        // 至多带一轮的媒体暂存进入下一轮,握手包始终直接处理。
+        let ring = vec![RxPacket { bytes: [0; 2000], size: 0, source: addr, received_at: Instant::now() }; 2 * budget];
+        Self { ring, head: 0, len: 0, budget, blocking: true, saturated: false }
     }
-    while let Ok((at, speaker, packets)) = media.try_recv() {
-        if at.elapsed() > MEDIA_TTL {
-            sfu.dropped_media += 1;
-            continue;
+
+    fn set_blocking(&mut self, socket: &UdpSocket, blocking: bool) {
+        if self.blocking != blocking {
+            socket.set_nonblocking(!blocking).expect("切换 UDP 阻塞模式失败");
+            self.blocking = blocking;
         }
-        let mut queue = vec![];
-        sfu.forward(&speaker, packets, &mut queue);
-        // 发送时顺带取出的本线程收听者自己的语音,照常广播并转发
-        sfu.process(queue);
+    }
+
+    fn read(&mut self, sfu: &mut Sfu, idle: bool) -> bool {
+        self.set_blocking(&sfu.socket, idle && self.len == 0);
+        let mut slice_at = Instant::now();
+        let mut read = 0;
+        let mut wakes = 0;
+        let mut reset = 0;
+        while read < self.budget && wakes + reset < WAKE_LIMIT && slice_at.elapsed() < RX_SLICE {
+            let index = (self.head + self.len) % self.ring.len();
+            let pkt = &mut self.ring[index];
+            match sfu.socket.recv_from(&mut pkt.bytes) {
+                Ok((size, source)) => {
+                    let received_at = Instant::now();
+                    if self.blocking {
+                        self.set_blocking(&sfu.socket, false);
+                        // 阻塞等待不占收到首包后的处理时间片。
+                        slice_at = received_at;
+                    }
+                    if size == 1 {
+                        wakes += 1;
+                        continue;
+                    }
+                    read += 1;
+                    sfu.stats.udp_in += 1;
+                    let pkt = &mut self.ring[index];
+                    let bytes = &pkt.bytes[..size];
+                    if size > 12 && bytes[0] >> 6 == 2 && bytes[1] & 0x7f == 111 {
+                        sfu.stats.rtp_raw += 1;
+                    }
+                    if is_handshake(bytes) {
+                        sfu.receive(bytes, source, received_at, received_at);
+                    } else {
+                        pkt.size = size;
+                        pkt.source = source;
+                        pkt.received_at = received_at;
+                        self.len += 1;
+                    }
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                // Windows 对端端口关闭可以返回 ConnectionReset。
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => {
+                    reset += 1;
+                }
+                Err(e) => {
+                    eprintln!("UDP 读取失败:{e} {:?}", e.kind());
+                    break;
+                }
+            }
+        }
+        let mut processed = 0;
+        while self.len > 0 && processed < self.budget && slice_at.elapsed() < RX_SLICE {
+            let pkt = &self.ring[self.head];
+            sfu.receive(&pkt.bytes[..pkt.size], pkt.source, Instant::now(), pkt.received_at);
+            self.head = (self.head + 1) % self.ring.len();
+            self.len -= 1;
+            processed += 1;
+        }
+        let saturated = read == self.budget || self.len > 0;
+        if self.saturated && self.len > 0 {
+            // 连续饱和:丢已从内核抽出、超出本轮处理配额的最旧媒体。STUN/DTLS 不进此环。
+            let dropped = self.len.min(self.budget);
+            self.head = (self.head + dropped) % self.ring.len();
+            self.len -= dropped;
+            sfu.stats.dropped_ingress += dropped as u64;
+        }
+        self.saturated = saturated;
+        read != 0 || wakes != 0 || processed != 0 || self.len > 0
     }
 }
 
-/// 工作线程主循环:处理邮箱消息、到期定时器、本线程端口上的 UDP 包
-fn run_worker(mut sfu: Sfu, ctl: Receiver<Value>, media: Receiver<Media>, pending: Arc<AtomicBool>) {
-    let mut buf = vec![0u8; 2000];
+fn drain_control(sfu: &mut Sfu, ctl: &Receiver<Ctl>) -> bool {
+    let mut work = false;
+    while let Ok(cmd) = ctl.try_recv() {
+        sfu.command(cmd);
+        work = true;
+    }
+    work
+}
+
+fn drain_media(sfu: &mut Sfu, media: &Receiver<Media>, budgets: Budgets, now: Instant) -> bool {
+    let mut work = sfu.process_received(now, budgets);
+    for _ in 0..budgets.inbox {
+        let Ok((at, speaker, packets)) = media.try_recv() else { break };
+        work = true;
+        if at.elapsed() > MEDIA_TTL {
+            sfu.stats.dropped_media += 1;
+            continue;
+        }
+        sfu.forward(&speaker, &packets, now, budgets);
+    }
+    work
+}
+
+/// 工作线程每轮 A 控制 → B 有界收包 → C 集中写入 → D 定时器 → E 统一取输出、分级发包。
+fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending: Arc<AtomicBool>, budgets: Budgets) {
+    let mut rx = RxBatch::new(budgets.rx, sfu.host);
     let mut stats_at = Instant::now();
-    let mut ranked_at = Instant::now();
-    let mut scanned_at = Instant::now();
-    // 读超时只设一次:每轮设置是一次系统调用,线程多时开销可观;str0m 定时器晚 2ms 无碍
-    sfu.socket.set_read_timeout(Some(Duration::from_millis(2))).ok();
+    let mut ranked_at = stats_at;
+    let mut scanned_at = stats_at;
+    let mut idle = true;
+    sfu.socket.set_read_timeout(Some(Duration::from_millis(2))).expect("设置 UDP 读超时失败");
     loop {
-        // 邮箱:先清空控制命令,再处理其他线程转来的语音(标志在清空两条通道之前复位)
+        let started = Instant::now();
+        // A. 恢复唤醒标记,先排空无界控制队列。
         pending.store(false, Ordering::Release);
-        drain_inbox(&mut sfu, &ctl, &media);
-        // 到期的定时器:每毫秒最多扫描一次
-        let now = Instant::now();
-        if now.duration_since(scanned_at) >= Duration::from_millis(1) {
-            scanned_at = now;
-            let due: Vec<String> = sfu.peers.iter().filter(|(_, p)| p.timeout <= now).map(|(id, _)| id.clone()).collect();
-            for id in due {
-                sfu.input(&id, Input::Timeout(now));
-            }
-        }
-        match sfu.socket.recv_from(&mut buf) {
-            // 1 字节的唤醒包:只为打断等待
-            Ok((1, _)) => {}
-            Ok((n, source)) => {
-                sfu.udp_in += 1;
-                if n > 12 && buf[0] >> 6 == 2 && buf[1] & 0x7f == 111 {
-                    sfu.rtp_raw += 1;
-                }
-                let known = sfu.addrs.get(&source).cloned();
-                // 陌生来源只可能是 ICE 连通性检查(STUN):其余直接丢弃,不转换、也不逐个询问连接
-                if known.is_none() && !is_stun(&buf[..n]) {
-                    continue;
-                }
-                let destination = sfu.host;
-                let Ok(contents) = buf[..n].try_into() else { continue };
-                let input = Input::Receive(Instant::now(), Receive { proto: Protocol::Udp, source, destination, contents });
-                let id = known.or_else(|| sfu.peers.iter().find(|(_, p)| p.rtc.accepts(&input)).map(|(id, _)| id.clone()));
-                if std::env::var("SFU_DEBUG").is_ok() {
-                    eprintln!("线程 {} 收到 {n} 字节 来自 {source},归属 {id:?}", sfu.index);
-                }
-                if let Some(id) = id {
-                    sfu.addrs.insert(source, id.clone());
-                    sfu.input(&id, input);
-                }
-            }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            // Windows 上对端端口关闭会返回 ConnectionReset,忽略
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
-            Err(e) => eprintln!("UDP 读取失败:{e} {:?}", e.kind()),
-        }
+        let ctl_work = drain_control(&mut sfu, &ctl);
+
+        // B. 忙时一直非阻塞;只有空闲轮结束后才恢复阻塞等待。
+        let rx_work = rx.read(&mut sfu, idle && !ctl_work);
+
+        // C. 同一个本地说话者每轮只发一个跨线程批次,统一写所有听众。
+        let round_at = Instant::now();
+        let media_work = drain_media(&mut sfu, &media, budgets, round_at);
         if ranked_at.elapsed() >= Duration::from_millis(100) {
             ranked_at = Instant::now();
             sfu.rank_loudest(ranked_at);
         }
+
+        // D. 每毫秒最多全量扫一次定时器，和真正写过 RTP 的连接合并去重。
+        let now = Instant::now();
+        if now.duration_since(scanned_at) >= Duration::from_millis(1) {
+            scanned_at = now;
+            sfu.due_buf.extend(sfu.peers.iter().enumerate().filter_map(|(id, p)| p.as_ref().filter(|p| p.timeout <= now).map(|_| id)));
+            for i in 0..sfu.due_buf.len() {
+                let id = sfu.due_buf[i];
+                let peer = sfu.peers[id].as_mut().unwrap();
+                mark_dirty(peer, id, &mut sfu.written_buf);
+            }
+            sfu.due_buf.clear();
+        }
+        // E. 脏连接逐个取到 Timeout;先发尽控制包,再在额度内发媒体。
+        for i in 0..sfu.written_buf.len() {
+            let id = sfu.written_buf[i];
+            if let Some(peer) = sfu.peers[id].as_mut() {
+                peer.dirty = false;
+                // str0m 0.26 直写后只报告到期计时器，需推进时钟才释放 SRTP。
+                sfu.input(id, Input::Timeout(now));
+                sfu.poll_peer(id, now, Some(round_at));
+            }
+        }
+        let had_output = !sfu.written_buf.is_empty() || sfu.tx.waiting();
+        sfu.written_buf.clear();
+        sfu.tx.timings.clear();
+        sfu.tx.written_normal = 0;
+        sfu.tx.written_priority = 0;
+        sfu.tx.flush(&sfu.socket, &sfu.peers, budgets.tx, &mut sfu.stats);
+        idle = !(ctl_work || rx_work || media_work || had_output || sfu.tx.waiting());
+        sfu.stats.loop_max_us = sfu.stats.loop_max_us.max(started.elapsed().as_micros());
+
         if stats_at.elapsed() >= Duration::from_secs(5) {
             let seconds = stats_at.elapsed().as_secs_f64();
-            emit(json!({ "op": "stats", "worker": sfu.index, "peers": sfu.peers.len(), "inPps": (sfu.packets_in as f64 / seconds).round(), "outPps": (sfu.packets_out as f64 / seconds).round(), "udpIn": (sfu.udp_in as f64 / seconds).round(), "rtpRaw": (sfu.rtp_raw as f64 / seconds).round(), "written": (sfu.written as f64 / seconds).round(), "droppedMedia": sfu.dropped_media }));
-            sfu.dropped_media = 0;
-            sfu.written = 0;
-            sfu.rtp_raw = 0;
-            sfu.udp_in = 0;
-            sfu.packets_in = 0;
-            sfu.packets_out = 0;
+            let st = std::mem::take(&mut sfu.stats);
+            sfu.tx.note_depth(&mut sfu.stats);
+            emit(json!({
+                "op": "stats", "worker": sfu.index, "peers": sfu.ids.len(),
+                "inPps": (st.packets_in as f64 / seconds).round(), "outPps": (st.packets_out as f64 / seconds).round(),
+                "udpIn": (st.udp_in as f64 / seconds).round(), "rtpRaw": (st.rtp_raw as f64 / seconds).round(),
+                "written": (st.written as f64 / seconds).round(), "droppedMedia": st.dropped_media,
+                "droppedIngress": st.dropped_ingress, "droppedTx": st.dropped_tx_cap + st.dropped_tx_ttl, "txQueueMax": st.tx_queue_max,
+                "loopMaxUs": st.loop_max_us, "skippedFanout": st.skipped_fanout,
+                "droppedBackpressure": st.dropped_backpressure, "droppedTxCap": st.dropped_tx_cap,
+                "droppedTxTtl": st.dropped_tx_ttl, "droppedRevoked": st.dropped_revoked,
+                "txPrioMax": st.tx_prio_max, "txNormMax": st.tx_norm_max,
+                "rxToEncMaxUs": st.rx_to_enc_max_us, "txWaitP95Us": st.tx_wait_p95_us(),
+                "txWaitMaxUs": st.tx_wait_max_us, "sendMaxUs": st.send_max_us,
+                "prioOutPps": (st.prio_out as f64 / seconds).round()
+            }));
             stats_at = Instant::now();
         }
     }
@@ -578,14 +1192,22 @@ fn main() {
     let bind = std::env::var("SFU_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let public = std::env::var("SFU_PUBLIC_IP").unwrap_or_else(|_| "127.0.0.1".into());
     let loudest = std::env::var("SFU_LOUDEST").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let debug = std::env::var("SFU_DEBUG").is_ok();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let workers: usize = std::env::var("SFU_WORKERS").ok().and_then(|v| v.parse().ok()).unwrap_or(cores.min(8)).max(1);
+    let workers = positive_env("SFU_WORKERS", cores.min(8)).min(64);
+    let budgets = Budgets {
+        rx: positive_env("SFU_RX_BUDGET", 64), inbox: positive_env("SFU_INBOX_BUDGET", 32),
+        tx: positive_env("SFU_TX_BUDGET", 384), write: positive_env("SFU_WRITE_BUDGET", 1024),
+    };
+    let tx_cap = positive_env("SFU_TX_CAP", 2048);
+    let tx_prio_cap = positive_env("SFU_TX_PRIO_CAP", 2048);
+    let rcvbuf = positive_env("SFU_RCVBUF_KB", 8192).checked_mul(1024).expect("SFU_RCVBUF_KB 溢出");
 
     // 先绑定全部端口、建好邮箱,再启动线程
-    let sockets: Vec<UdpSocket> = (0..workers).map(|i| bind_socket(&format!("{bind}:{}", port + i as u16))).collect();
+    let sockets: Vec<UdpSocket> = (0..workers).map(|i| bind_socket(&format!("{bind}:{}", port + i as u16), rcvbuf)).collect();
     let mut inboxes = vec![];
     let mut mailboxes = vec![];
-    for socket in &sockets {
+    for (index, socket) in sockets.iter().enumerate() {
         let (ctl, ctl_rx) = mpsc::channel();
         let (media, media_rx) = mpsc::sync_channel(MEDIA_CAP);
         let mut wake = socket.local_addr().unwrap();
@@ -593,47 +1215,56 @@ fn main() {
             wake.set_ip("127.0.0.1".parse().unwrap());
         }
         let pending = Arc::new(AtomicBool::new(false));
-        mailboxes.push(Mailbox { ctl, media, wake, pending: pending.clone() });
+        mailboxes.push(Mailbox { index, ctl, media, wake, pending: pending.clone() });
         inboxes.push((ctl_rx, media_rx, pending));
     }
     // 主线程发命令用的套接字(只用来发唤醒包),与工作线程端口同一地址族
     let family = if bind.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
     let control = UdpSocket::bind(family).expect("绑定控制套接字");
-    let (gone_tx, gone_rx) = mpsc::channel::<(String, usize)>();
+    let (main_tx, main_rx) = mpsc::channel();
     for (index, (socket, (ctl, media, pending))) in sockets.into_iter().zip(inboxes).enumerate() {
         let host: SocketAddr = format!("{public}:{}", port + index as u16).parse().expect("SFU_PUBLIC_IP 格式错误");
-        let others = mailboxes.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, m)| m.clone()).collect();
-        let sfu = Sfu {
-            index,
-            others,
-            gone: gone_tx.clone(),
-            socket,
-            host,
-            peers: HashMap::new(),
-            addrs: HashMap::new(),
-            listeners: HashMap::new(),
-            routes: HashMap::new(),
-            gates: HashMap::new(),
-            levels: HashMap::new(),
-            loudest,
-            packets_in: 0,
-            packets_out: 0,
-            udp_in: 0,
-            rtp_raw: 0,
-            written: 0,
-            dropped_media: 0,
-        };
-        std::thread::spawn(move || run_worker(sfu, ctl, media, pending));
+        let others = mailboxes.iter().filter(|m| m.index != index).cloned().collect();
+        let sfu = Sfu::new(index, others, main_tx.clone(), socket, host, loudest, debug, TxQueues::new(tx_cap, tx_prio_cap));
+        std::thread::spawn(move || run_worker(sfu, ctl, media, pending, budgets));
     }
     emit(json!({ "op": "ready", "port": port, "workers": workers }));
 
-    // 主线程:读 Node 的命令并分派。offer 给连接最少的线程(原连接在别的线程则先释放);
-    // route 只投给该连接所在的线程(还没有连接时只缓存),drop 发给全部线程
+    // stdin 读线程和 gone 共享事件通道:没有 Node 新命令时也立即更新分派与订阅掩码。
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            match line {
+                Ok(line) => {
+                    if main_tx.send(MainEvent::Line(line)).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("读取控制输入失败:{e}");
+                    break;
+                }
+            }
+        }
+        let _ = main_tx.send(MainEvent::Eof);
+    });
     let mut dispatcher = Dispatcher::new(workers);
-    // 每个成员最新的 route 原始命令:offer 之后补发给目标线程,迁线程与重新接入不丢路由
-    let mut routes: HashMap<String, Value> = HashMap::new();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    let mut routes: HashMap<Name, CachedRoute> = HashMap::new();
+    let mut subs = Subscriptions(HashMap::new());
+    while let Ok(event) = main_rx.recv() {
+        let line = match event {
+            MainEvent::Line(line) => line,
+            MainEvent::Gone(name, worker, session) => {
+                if let Some(worker) = dispatcher.gone(&name, worker, session) {
+                    if let Some(route) = routes.get(&name) {
+                        for speaker in &route.speakers {
+                            subs.publish(speaker, Some(worker), None, &mailboxes, &control);
+                        }
+                    }
+                }
+                continue;
+            }
+            MainEvent::Eof => break,
+        };
         let cmd: Value = match serde_json::from_str(&line) {
             Ok(value) => value,
             Err(e) => {
@@ -641,47 +1272,59 @@ fn main() {
                 continue;
             }
         };
-        while let Ok((peer, worker)) = gone_rx.try_recv() {
-            dispatcher.gone(&peer, worker);
-        }
-        // 调试:打印 Node 发来的每条命令(测试据此检查路由与固定转发)
-        if std::env::var("SFU_DEBUG").is_ok() && cmd["op"] != "offer" {
+        if debug && cmd["op"] != "offer" {
             eprintln!("控制 {cmd}");
         }
-        let peer = cmd["peer"].as_str().unwrap_or_default().to_string();
+        let name = Name::from(cmd["peer"].as_str().unwrap_or_default());
         match cmd["op"].as_str() {
             Some("offer") => {
-                // 先校验 SDP:非法 SDP 不得拆掉该成员正在进行的通话
+                // 非法 SDP 不得拆掉成员的旧通话。
                 if let Err(e) = SdpOffer::from_sdp_string(cmd["sdp"].as_str().unwrap_or_default()) {
                     emit(json!({ "op": "error", "req": cmd["req"], "message": format!("offer: {e:?}") }));
                     continue;
                 }
-                let (target, old) = dispatcher.assign(&peer);
+                let (target, old, session) = dispatcher.assign(&name);
                 if let Some(old) = old.filter(|old| *old != target) {
-                    mailboxes[old].command(json!({ "op": "release", "peer": peer }), &control);
+                    mailboxes[old].command(Ctl::Release(name.clone()), &control);
                 }
-                mailboxes[target].command(cmd, &control);
-                // 同一个先进先出的控制通道:缓存的路由一定在 offer 之后执行
-                if let Some(cached) = routes.get(&peer) {
-                    mailboxes[target].command(cached.clone(), &control);
+                mailboxes[target].command(Ctl::Offer(cmd, session), &control);
+                if let Some(route) = routes.get(&name) {
+                    mailboxes[target].command(Ctl::Command(route.cmd.clone()), &control);
+                    for speaker in &route.speakers {
+                        subs.publish(speaker, old, Some(target), &mailboxes, &control);
+                    }
                 }
             }
             Some("route") => {
-                if let Some(owner) = dispatcher.owner.get(&peer) {
-                    mailboxes[*owner].command(cmd.clone(), &control);
+                let speakers: HashSet<Name> = route_slots(&cmd).into_iter().flatten().collect();
+                if let Some(&(worker, _)) = dispatcher.owner.get(&name) {
+                    // 路由先入目标队列,掩码紧接着广播。目标 worker 的 FIFO 不会倒序。
+                    mailboxes[worker].command(Ctl::Command(cmd.clone()), &control);
+                    let old = routes.get(&name).map(|r| &r.speakers);
+                    if let Some(old) = old {
+                        for speaker in old.difference(&speakers) {
+                            subs.publish(speaker, Some(worker), None, &mailboxes, &control);
+                        }
+                    }
+                    for speaker in speakers.iter().filter(|speaker| !old.is_some_and(|old| old.contains(*speaker))) {
+                        subs.publish(speaker, None, Some(worker), &mailboxes, &control);
+                    }
                 }
-                routes.insert(peer, cmd);
+                routes.insert(name, CachedRoute { cmd, speakers });
             }
             Some("drop") => {
-                dispatcher.release(&peer);
-                routes.remove(&peer);
                 for mailbox in &mailboxes {
-                    mailbox.command(cmd.clone(), &control);
+                    mailbox.command(Ctl::Command(cmd.clone()), &control);
+                }
+                if let (Some(worker), Some(route)) = (dispatcher.release(&name), routes.remove(&name)) {
+                    for speaker in &route.speakers {
+                        subs.publish(speaker, Some(worker), None, &mailboxes, &control);
+                    }
                 }
             }
             _ => {
                 for mailbox in &mailboxes {
-                    mailbox.command(cmd.clone(), &control);
+                    mailbox.command(Ctl::Command(cmd.clone()), &control);
                 }
             }
         }
@@ -692,126 +1335,150 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use str0m::media::{Direction, MediaKind};
+
+    const BUDGETS: Budgets = Budgets { rx: 64, inbox: 32, tx: 384, write: 1024 };
 
     fn slot(seq: u64) -> Slot {
-        Slot { mid: Mid::from("1"), speaker: None, offset: 0, offset_for: None, seq, last_time: 0 }
+        Slot::new(Mid::from("1"), seq, Instant::now())
     }
 
     fn sfu(loudest: usize) -> Sfu {
-        let (gone, _) = mpsc::channel();
+        let (tx, _) = mpsc::channel();
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let host = socket.local_addr().unwrap();
-        Sfu {
-            index: 0,
-            others: vec![],
-            gone,
-            socket,
-            host,
-            peers: HashMap::new(),
-            addrs: HashMap::new(),
-            listeners: HashMap::new(),
-            routes: HashMap::new(),
-            gates: HashMap::new(),
-            levels: HashMap::new(),
-            loudest,
-            packets_in: 0,
-            packets_out: 0,
-            udp_in: 0,
-            rtp_raw: 0,
-            written: 0,
-            dropped_media: 0,
-        }
+        Sfu::new(0, vec![], tx, socket, host, loudest, false, TxQueues::new(2048, 2048))
     }
 
-    /// 收听者 L 的槽位里放 speakers,pinned 固定转发
-    fn listen(sfu: &mut Sfu, speakers: &[&str], pinned: &[&str]) {
-        let slots = speakers.iter().map(|s| Some(s.to_string())).collect();
-        sfu.routes.insert("L".into(), (slots, pinned.iter().map(|s| s.to_string()).collect()));
-        let gate = sfu.gates.entry("L".into()).or_default();
-        gate.pinned = pinned.iter().map(|s| s.to_string()).collect();
+    fn init_crypto() {
+        static CRYPTO: std::sync::Once = std::sync::Once::new();
+        CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
     }
 
-    fn active(sfu: &Sfu) -> Vec<String> {
-        let mut list: Vec<String> = sfu.gates["L"].active.iter().cloned().collect();
+    fn peer(sfu: &mut Sfu, name: &str, slots: usize) -> PeerId {
+        init_crypto();
+        let now = Instant::now();
+        sfu.insert(name.into(), 1, Rtc::builder().build(now), (0..slots).map(|_| slot(0)).collect(), None, now)
+    }
+
+    fn listen(sfu: &mut Sfu, speakers: &[&str], pinned: &[&str]) -> PeerId {
+        let id = peer(sfu, "L", speakers.len());
+        let slots: Vec<_> = speakers.iter().map(|&s| Some(Name::from(s))).collect();
+        sfu.route("L", &slots, pinned.iter().copied().map(Name::from).collect());
+        id
+    }
+
+    fn active(sfu: &Sfu, id: PeerId) -> Vec<String> {
+        let mut list: Vec<_> = sfu.peers[id].as_ref().unwrap().gate.active.iter().map(|speaker| speaker.to_string()).collect();
         list.sort();
         list
+    }
+
+    fn mailbox(index: usize, bound: usize) -> (Mailbox, Receiver<Ctl>, Receiver<Media>, UdpSocket) {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (ctl, ctl_rx) = mpsc::channel();
+        let (media, media_rx) = mpsc::sync_channel(bound);
+        (Mailbox { index, ctl, media, wake: socket.local_addr().unwrap(), pending: Arc::new(AtomicBool::new(false)) }, ctl_rx, media_rx, socket)
+    }
+
+    fn packet() -> Pkt {
+        Pkt { time: 0, marker: true, level: Some(-20), payload: Arc::from([0u8; 4]), received_at: Instant::now() }
+    }
+
+    fn rtp_header(index: usize, seq: u16) -> Vec<u8> {
+        let mut data = vec![0u8; 12];
+        data[..2].copy_from_slice(&[0x80, 111]);
+        data[2..4].copy_from_slice(&seq.to_be_bytes());
+        data[8..12].copy_from_slice(&(index as u32 + 1).to_be_bytes());
+        data
+    }
+
+    fn tx_rtp(s: &mut Sfu, id: PeerId, dest: SocketAddr, index: usize, seq: u16, now: Instant) {
+        let peer = s.peers[id].as_mut().unwrap();
+        let slot = &mut peer.slots[index];
+        slot.ssrc = Some(index as u32 + 1);
+        slot.seq = seq as u64;
+        slot.last_written_at = now;
+        slot.is_pinned = peer.gate.pinned.contains(slot.speaker.as_ref().unwrap());
+        s.tx.enqueue(dest, rtp_header(index, seq), id, &mut s.peers, None, &mut s.stats);
     }
 
     #[test]
     fn 换人时时间戳接续序号连续首包打标记() {
         let mut s = slot(100);
-        assert_eq!(rewrite(&mut s, "A", 5000), (960, 101, true));
-        assert_eq!(rewrite(&mut s, "A", 5960), (1920, 102, false));
+        assert_eq!(rewrite(&mut s, &"A".into(), 5000), (960, 101, true));
+        assert_eq!(rewrite(&mut s, &"A".into(), 5960), (1920, 102, false));
         // 换成 B:B 的时间戳与 A 无关,输出仍接在上一包之后 20ms
-        assert_eq!(rewrite(&mut s, "B", 777), (2880, 103, true));
-        assert_eq!(rewrite(&mut s, "B", 1737), (3840, 104, false));
+        assert_eq!(rewrite(&mut s, &"B".into(), 777), (2880, 103, true));
+        assert_eq!(rewrite(&mut s, &"B".into(), 1737), (3840, 104, false));
         // A 回来:按换人处理
-        assert_eq!(rewrite(&mut s, "A", 9000).2, true);
+        assert_eq!(rewrite(&mut s, &"A".into(), 9000).2, true);
     }
 
     #[test]
     fn 空槽清掉偏移_同一人回来按换人处理() {
         let mut slots = vec![slot(0), slot(0)];
-        rewrite(&mut slots[0], "A", 100);
-        rewrite(&mut slots[1], "B", 100);
+        rewrite(&mut slots[0], &"A".into(), 100);
+        rewrite(&mut slots[1], &"B".into(), 100);
         assign_slots(&mut slots, &[None, Some("B".into())]);
         assert_eq!(slots[0].offset_for, None);
         assert_eq!(slots[0].speaker, None);
         assert_eq!(slots[1].offset_for.as_deref(), Some("B"));
         assign_slots(&mut slots, &[Some("A".into()), Some("B".into())]);
-        assert!(rewrite(&mut slots[0], "A", 50_000_000).2, "隔很久回来应视为换人");
+        assert!(rewrite(&mut slots[0], &"A".into(), 50_000_000).2, "隔很久回来应视为换人");
     }
 
     #[test]
     fn 最响优先_固定转发不占名额_三分贝迟滞() {
         let mut s = sfu(2);
         let now = Instant::now();
-        listen(&mut s, &["A", "B", "C", "P"], &["P"]);
+        let id = listen(&mut s, &["A", "B", "C", "P"], &["P"]);
         for (who, level) in [("A", -20.0), ("B", -30.0), ("C", -40.0), ("P", -70.0)] {
             s.levels.insert(who.into(), (level, now));
         }
         s.rank_loudest(now);
-        assert_eq!(active(&s), ["A", "B"], "取最响 2 路,P 固定转发不参与");
-        assert!(s.admit("L", "P"), "固定转发者总是放行");
-        assert!(!s.admit("L", "C"), "名额已满时其他人不放行");
+        assert_eq!(active(&s, id), ["A", "B"], "取最响 2 路,P 固定转发不参与");
+        assert!(s.peers[id].as_mut().unwrap().gate.admit(&"P".into(), 2), "固定转发者总是放行");
+        assert!(!s.peers[id].as_mut().unwrap().gate.admit(&"C".into(), 2), "名额已满时其他人不放行");
         // C 比 B 只响 2dB:B 有 3dB 余量,不切换
         s.levels.insert("C".into(), (-28.0, now));
         s.rank_loudest(now);
-        assert_eq!(active(&s), ["A", "B"]);
+        assert_eq!(active(&s, id), ["A", "B"]);
         // C 比 B 响 5dB:切换
         s.levels.insert("C".into(), (-25.0, now));
         s.rank_loudest(now);
-        assert_eq!(active(&s), ["A", "C"]);
+        assert_eq!(active(&s, id), ["A", "C"]);
     }
 
     #[test]
     fn 不带音量扩展的说话者不会被饿死() {
         let mut s = sfu(6);
         let now = Instant::now();
-        listen(&mut s, &["A", "D"], &[]);
-        note_level(&mut s.levels, "A", Some(-20), now);
-        note_level(&mut s.levels, "D", None, now);
+        let id = listen(&mut s, &["A", "D"], &[]);
+        note_level(&mut s.levels, &"A".into(), Some(-20), now);
+        note_level(&mut s.levels, &"D".into(), None, now);
         assert_eq!(s.levels["D"].0, -60.0);
         s.rank_loudest(now);
-        assert_eq!(active(&s), ["A", "D"], "名额未满时无音量扩展者照样转发");
+        assert_eq!(active(&s, id), ["A", "D"], "名额未满时无音量扩展者照样转发");
         // 持续收包只刷新时间,不改兜底音量
-        note_level(&mut s.levels, "D", None, now + Duration::from_millis(250));
+        note_level(&mut s.levels, &"D".into(), None, now + Duration::from_millis(250));
         s.rank_loudest(now + Duration::from_millis(250));
-        assert!(active(&s).contains(&"D".to_string()));
+        assert!(active(&s, id).contains(&"D".to_string()));
     }
 
     #[test]
     fn 负载计数_迁移与断开() {
         let mut d = Dispatcher::new(2);
-        assert_eq!(d.assign("a"), (0, None));
-        assert_eq!(d.assign("b"), (1, None));
+        assert_eq!(d.assign(&"a".into()), (0, None, 1));
+        assert_eq!(d.assign(&"b".into()), (1, None, 2));
         // a 重新接入:先释放原线程再分配
-        assert_eq!(d.assign("a"), (0, Some(0)));
+        assert_eq!(d.assign(&"a".into()), (0, Some(0), 3));
         assert_eq!(d.load, [1, 1]);
         // 线程 1 报告 a 没了:a 已不在线程 1,忽略
-        d.gone("a", 1);
+        d.gone("a", 1, 1);
+        d.gone("a", 0, 1);
         assert_eq!(d.load, [1, 1]);
-        d.gone("b", 1);
+        d.gone("b", 1, 2);
         assert_eq!(d.load, [1, 0]);
         assert_eq!(d.release("a"), Some(0));
         assert_eq!(d.load, [0, 0]);
@@ -853,17 +1520,16 @@ mod tests {
     #[test]
     fn 对方语音通道满时丢弃计数_控制命令不受影响() {
         let mut s = sfu(6);
-        let peer_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let (ctl, ctl_rx) = mpsc::channel();
-        let (media, media_rx) = mpsc::sync_channel(1);
-        s.others.push(Mailbox { ctl, media, wake: peer_socket.local_addr().unwrap(), pending: Arc::new(AtomicBool::new(false)) });
-        let pkt = Pkt { time: 0, marker: false, level: Some(-20), payload: Arc::from(vec![0u8; 4]) };
-        s.process(vec![("A".into(), vec![pkt.clone()])]);
-        s.process(vec![("A".into(), vec![pkt])]);
-        assert_eq!(s.dropped_media, 1, "第二批在对方通道已满时丢弃,不阻塞本线程");
-        s.others[0].command(json!({ "op": "drop", "peer": "X" }), &s.socket);
-        assert!(ctl_rx.try_recv().is_ok(), "控制通道无界,不受语音通道满的影响");
-        assert!(media_rx.try_recv().is_ok());
+        let (box1, ctl, media, _socket) = mailbox(1, 1);
+        s.others.push(box1);
+        let name: Name = "A".into();
+        s.command(Ctl::SubMask(name.clone(), 1 << 1));
+        s.process(&name, &[packet()], Instant::now(), false, BUDGETS);
+        s.process(&name, &[packet()], Instant::now(), false, BUDGETS);
+        assert_eq!(s.stats.dropped_media, 1, "第二批在对方通道已满时丢弃,不阻塞本线程");
+        s.others[0].command(Ctl::Command(json!({ "op": "drop", "peer": "X" })), &s.socket);
+        assert!(ctl.try_recv().is_ok(), "控制通道无界,不受语音通道满的影响");
+        assert!(media.try_recv().is_ok());
     }
 
     #[test]
@@ -873,25 +1539,336 @@ mod tests {
         let (ctl_tx, ctl) = mpsc::channel();
         let (media_tx, media) = mpsc::sync_channel(4);
         let stale = Instant::now().checked_sub(Duration::from_millis(200)).unwrap();
-        media_tx.try_send((stale, "A".into(), vec![])).unwrap();
-        media_tx.try_send((Instant::now(), "A".into(), vec![])).unwrap();
-        ctl_tx.send(json!({ "op": "drop", "peer": "L" })).unwrap();
-        drain_inbox(&mut s, &ctl, &media);
-        assert_eq!(s.dropped_media, 1, "排队 200ms 的旧批次被丢弃,新批次照常处理");
-        assert!(!s.routes.contains_key("L"), "控制命令已执行");
+        media_tx.try_send((stale, "A".into(), Arc::from([packet()]))).unwrap();
+        media_tx.try_send((Instant::now(), "A".into(), Arc::from([packet()]))).unwrap();
+        ctl_tx.send(Ctl::Command(json!({ "op": "drop", "peer": "L" }))).unwrap();
+        assert!(drain_control(&mut s, &ctl));
+        assert!(drain_media(&mut s, &media, Budgets { inbox: 2, ..BUDGETS }, Instant::now()));
+        assert_eq!(s.stats.dropped_media, 1, "排队 200ms 的旧批次被丢弃,新批次照常处理");
+        assert!(!s.ids.contains_key("L") && s.listeners.is_empty(), "控制命令已执行");
         assert!(media.try_recv().is_err(), "两条通道都已清空");
     }
 
     #[test]
     fn 非本线程连接的路由被忽略_迁走时清掉路由() {
         let mut s = sfu(6);
-        s.route("X", vec![Some("A".into())], vec!["A".into()]);
-        assert!(s.routes.is_empty() && s.listeners.is_empty() && s.gates.is_empty(), "本线程没有 X 的连接:不留任何路由状态");
+        s.route("X", &[Some("A".into())], HashSet::new());
+        assert!(s.ids.is_empty() && s.listeners.is_empty(), "本线程没有 X 的连接:不留任何路由状态");
         listen(&mut s, &["A"], &[]);
-        s.command(json!({ "op": "release", "peer": "L" }));
-        assert!(!s.routes.contains_key("L"), "连接迁走时顺手删掉路由条目");
+        s.command(Ctl::Release("L".into()));
+        assert!(!s.ids.contains_key("L") && s.listeners.is_empty(), "连接迁走时顺手删掉路由条目");
     }
 
+    #[test]
+    fn stun_dtls_rtcp优先_媒体满时不淘汰控制() {
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(1, 1);
+        let id = listen(&mut s, &["A", "P"], &["P"]);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let dest = socket.local_addr().unwrap();
+        let now = Instant::now();
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        tx_rtp(&mut s, id, dest, 1, 2, now);
+        let controls: Vec<_> = (0..=3).chain(20..=63).map(|byte| vec![byte, 0]).chain((200..=206).map(|byte| vec![128, byte])).collect();
+        for data in &controls {
+            s.tx.enqueue(dest, data.clone(), id, &mut s.peers, None, &mut s.stats);
+        }
+        assert_eq!(s.tx.normal.len(), 1);
+        assert_eq!(s.tx.priority.len(), 1);
+        assert_eq!(s.tx.ctl.len(), controls.len());
+        s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
+        let mut buf = [0; 20];
+        for data in &controls {
+            let n = socket.recv(&mut buf).unwrap();
+            assert_eq!(&buf[..n], data);
+        }
+        assert_eq!(socket.recv(&mut buf).unwrap(), 12);
+        assert_eq!(buf[3], 2, "普通队列满时仍先发指挥");
+        s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
+        assert_eq!(socket.recv(&mut buf).unwrap(), 12);
+        assert_eq!(buf[3], 1);
+        assert_eq!(s.stats.prio_out, 1);
+        assert_eq!(s.stats.dropped_tx_cap + s.stats.dropped_tx_ttl, 0);
+    }
+
+    #[test]
+    fn 写前触顶清除撤权包并保留其他槽位() {
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(3, 1);
+        let id = listen(&mut s, &["A", "B", "P"], &["P"]);
+        let dest = s.host;
+        let now = Instant::now();
+        let budgets = Budgets { tx: 3, ..BUDGETS };
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        tx_rtp(&mut s, id, dest, 2, 2, now);
+        s.peers[id].as_mut().unwrap().slots[2].revoke_gen += 1;
+        assert!(s.tx.can_write_normal(budgets, &s.peers, now, &mut s.stats));
+        assert_eq!(s.tx.pruned_at, None);
+        tx_rtp(&mut s, id, dest, 1, 3, now);
+        tx_rtp(&mut s, id, dest, 0, 4, now);
+        s.peers[id].as_mut().unwrap().slots[1].revoke_gen += 1;
+        assert!(s.tx.can_write_normal(budgets, &s.peers, now, &mut s.stats));
+        assert!(s.tx.priority.is_empty());
+        assert_eq!(s.tx.normal.iter().map(|p| p.data[3]).collect::<Vec<_>>(), [1, 4]);
+        assert_eq!(s.stats.dropped_revoked, 2);
+        assert_eq!(s.stats.dropped_tx_ttl + s.stats.dropped_backpressure, 0);
+    }
+
+    #[test]
+    fn 写前触顶清除过期包且同轮只扫描一次() {
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(2, 1);
+        let id = listen(&mut s, &["A"], &[]);
+        let dest = s.host;
+        let now = Instant::now();
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        tx_rtp(&mut s, id, dest, 0, 2, now);
+        let next = now + MEDIA_TTL + Duration::from_millis(1);
+        assert!(s.tx.can_write_normal(BUDGETS, &s.peers, next, &mut s.stats));
+        assert!(s.tx.normal.is_empty());
+        assert_eq!(s.stats.dropped_tx_ttl, 2);
+        tx_rtp(&mut s, id, dest, 0, 3, next);
+        tx_rtp(&mut s, id, dest, 0, 4, next);
+        for _ in 0..3 {
+            assert!(!s.tx.can_write_normal(BUDGETS, &s.peers, next, &mut s.stats));
+        }
+        assert_eq!(s.tx.normal.iter().map(|p| p.data[3]).collect::<Vec<_>>(), [3, 4]);
+        // 人为改变包龄，验证同轮不再访问队列，下一轮才重新判定。
+        s.tx.normal[0].written_at = now;
+        assert!(!s.tx.can_write_normal(BUDGETS, &s.peers, next, &mut s.stats));
+        assert_eq!(s.stats.dropped_tx_ttl, 2);
+        assert!(s.tx.can_write_normal(BUDGETS, &s.peers, next + Duration::from_millis(1), &mut s.stats));
+        assert_eq!(s.stats.dropped_tx_ttl, 3);
+        assert_eq!(s.stats.dropped_revoked + s.stats.dropped_backpressure, 0);
+    }
+
+    #[test]
+    fn 发送队列超容与过期分别计数() {
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(2, 2);
+        let id = listen(&mut s, &["A"], &[]);
+        let dest = s.host;
+        let now = Instant::now();
+        let stale = now - MEDIA_TTL - Duration::from_millis(1);
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        tx_rtp(&mut s, id, dest, 0, 2, now);
+        tx_rtp(&mut s, id, dest, 0, 3, now);
+        assert_eq!(s.tx.normal.iter().map(|p| p.data[3]).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(s.stats.dropped_tx_cap, 1);
+        assert_eq!(s.stats.tx_queue_max, 2);
+        s.tx.normal.front_mut().unwrap().written_at = stale;
+        s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
+        assert_eq!(s.stats.dropped_tx_ttl, 1);
+        assert_eq!(s.stats.dropped_revoked + s.stats.dropped_backpressure, 0);
+        assert_eq!(s.stats.packets_out, 1);
+        assert!(!s.tx.waiting());
+    }
+
+    #[test]
+    fn 撤权或连接复用截断旧代际_新增空槽保留原流() {
+        let mut s = sfu(6);
+        let id = peer(&mut s, "L", 2);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let dest = socket.local_addr().unwrap();
+        let now = Instant::now();
+        s.route("L", &[Some("A".into()), None], HashSet::new());
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        s.route("L", &[Some("A".into()), Some("B".into())], HashSet::new());
+        s.tx.flush(&s.socket, &s.peers, 8, &mut s.stats);
+        let mut buf = [0; 20];
+        assert_eq!(socket.recv(&mut buf).unwrap(), 12);
+        assert_eq!(buf[3], 1);
+        tx_rtp(&mut s, id, dest, 0, 2, now);
+        tx_rtp(&mut s, id, dest, 1, 1, now);
+        // 模拟撤权前尚留在 str0m 发送队列、撤权后才加密的包。
+        s.peers[id].as_mut().unwrap().slots[0].seq = 3;
+        s.route("L", &[None, Some("B".into())], HashSet::new());
+        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, None, &mut s.stats);
+        s.route("L", &[Some("C".into()), Some("B".into())], HashSet::new());
+        s.tx.enqueue(dest, rtp_header(0, 3), id, &mut s.peers, None, &mut s.stats);
+        assert_eq!(s.tx.normal.len(), 2, "str0m 在途旧包不会以新代际入队");
+        s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
+        assert_eq!(socket.recv(&mut buf).unwrap(), 12);
+        assert_eq!(buf[11], 2, "撤 A 不占用发送配额，B 不受影响");
+        tx_rtp(&mut s, id, dest, 0, 4, now);
+        s.command(Ctl::Command(json!({ "op": "drop", "peer": "L" })));
+        assert_eq!(peer(&mut s, "new", 1), id);
+        s.tx.flush(&s.socket, &s.peers, 8, &mut s.stats);
+        assert_eq!(socket.recv(&mut buf).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(s.stats.dropped_tx_cap + s.stats.dropped_tx_ttl, 0, "撤权不污染拥塞计数");
+        assert_eq!(s.stats.dropped_revoked, 4);
+        assert_eq!(s.stats.packets_out, 2);
+    }
+
+    #[test]
+    fn 订阅掩码未到时投递开口批次_稳态按掩码裁剪() {
+        let mut s = sfu(6);
+        let (source, source_ctl, _, _source_socket) = mailbox(0, 4);
+        let (target, target_ctl, target_media, _target_socket) = mailbox(1, 4);
+        let (empty, _empty_ctl, empty_media, _empty_socket) = mailbox(2, 4);
+        s.others.extend([target.clone(), empty.clone()]);
+        let mut target_sfu = sfu(6);
+        peer(&mut target_sfu, "L", 1);
+        target.command(Ctl::Command(json!({"op":"route","peer":"L","slots":["A"]})), &s.socket);
+        let name: Name = "A".into();
+        let mut subs = Subscriptions(HashMap::new());
+        subs.publish(&name, None, Some(1), &[source, target, empty], &s.socket);
+        assert!(drain_control(&mut target_sfu, &target_ctl));
+        assert!(target_sfu.listeners.contains_key(&name));
+        let id = peer(&mut s, "A", 0);
+        let now = Instant::now();
+        for (ms, marker, delivered) in [(0, true, true), (20, false, true), (40, false, false), (60, true, true), (360, false, true), (380, false, true), (400, false, false)] {
+            assert!(!s.sub_masks.contains_key(&name));
+            let at = now + Duration::from_millis(ms);
+            s.peers[id].as_mut().unwrap().received.push(Pkt { marker, received_at: at, ..packet() });
+            s.received_buf.push(id);
+            assert!(s.process_received(at, BUDGETS));
+            if delivered {
+                let (_, speaker, packets) = target_media.try_recv().unwrap();
+                assert_eq!(speaker, name);
+                assert_eq!(packets[0].received_at, at);
+                assert!(empty_media.try_recv().is_ok(), "首包窗口有意绕过零掩码");
+            }
+            assert!(target_media.try_recv().is_err() && empty_media.try_recv().is_err());
+        }
+        assert_eq!(s.stats.skipped_fanout, 4);
+        assert!(drain_control(&mut s, &source_ctl));
+        s.process(&name, &[packet()], now, false, BUDGETS);
+        assert!(target_media.try_recv().is_ok() && empty_media.try_recv().is_err());
+        assert_eq!(s.stats.skipped_fanout, 5);
+        assert_eq!(subs.update(&name, None, Some(1)), None, "第二个听众不重复广播");
+        assert_eq!(subs.update(&name, Some(1), Some(2)), Some(6), "迁移后两线仍各有一人");
+        assert_eq!(subs.update(&name, Some(1), None), Some(4));
+        assert_eq!(subs.update(&name, Some(2), None), Some(0));
+    }
+
+    #[test]
+    fn 槽位半窗口与回卷后仍正常收发() {
+        let mut s = sfu(6);
+        let id = listen(&mut s, &["A"], &[]);
+        let dest = s.host;
+        let now = Instant::now();
+        let a: Name = "A".into();
+        let slot = &mut s.peers[id].as_mut().unwrap().slots[0];
+        for i in 0..0xffff {
+            rewrite(slot, &a, i * 960);
+        }
+        tx_rtp(&mut s, id, dest, 0, 0xffff, now);
+        s.route("L", &[Some("B".into())], HashSet::new());
+        assert_eq!(s.peers[id].as_ref().unwrap().slots[0].valid_from_seq, 0);
+        s.tx.enqueue(dest, rtp_header(0, 0xffff), id, &mut s.peers, None, &mut s.stats);
+        tx_rtp(&mut s, id, dest, 0, 0, now);
+        s.tx.flush(&s.socket, &s.peers, 1, &mut s.stats);
+        assert_eq!(s.stats.dropped_revoked, 2);
+        assert_eq!(s.stats.packets_out, 1);
+    }
+
+    #[test]
+    fn 直写需要到期输入_有界普通写入与指挥真实srtp() {
+        init_crypto();
+        let mut s = sfu(6);
+        s.tx = TxQueues::new(1, 2);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let remote = socket.local_addr().unwrap();
+        let start = Instant::now();
+        let rtc = |host| {
+            let mut rtc = Rtc::builder().set_rtp_mode(true).clear_codecs().enable_opus(true, false).build(start);
+            rtc.add_local_candidate(Candidate::host(host, "udp").unwrap());
+            rtc
+        };
+        let mut client = rtc(remote);
+        let mut server = rtc(s.host);
+        let mut change = client.sdp_api();
+        let mids = [(); 2].map(|_| change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
+        let (offer, pending) = change.apply().unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap();
+        client.sdp_api().accept_answer(pending, answer).unwrap();
+
+        let wire = |from: &mut Rtc, to: &mut Rtc, source, dest, now| loop {
+            match from.poll_output().unwrap() {
+                Output::Timeout(_) => break,
+                Output::Event(_) => {}
+                Output::Transmit(t) => {
+                    to.handle_input(Input::Receive(now, Receive {
+                        proto: Protocol::Udp, source, destination: dest, contents: t.contents.as_ref().try_into().unwrap(),
+                    })).unwrap();
+                }
+            }
+        };
+        for step in 1..40 {
+            let now = start + Duration::from_millis(10 * step);
+            client.handle_input(Input::Timeout(now)).unwrap();
+            server.handle_input(Input::Timeout(now)).unwrap();
+            wire(&mut client, &mut server, remote, s.host, now);
+            wire(&mut server, &mut client, s.host, remote, now);
+            if client.is_connected() && server.is_connected() {
+                break;
+            }
+        }
+        assert!(client.is_connected() && server.is_connected());
+        let pt = server.codec_config().find(|p| p.spec().codec == Codec::Opus).unwrap().pt();
+        let now = start + Duration::from_millis(400);
+        let id = s.insert("L".into(), 1, server, mids.map(|mid| Slot::new(mid, 0, start)).into(), Some(pt), now);
+        s.peers[id].as_mut().unwrap().connected = true;
+        s.route("L", &[Some("A".into()), Some("P".into())], HashSet::from(["P".into()]));
+        let budgets = Budgets { tx: 4, write: 1, ..BUDGETS };
+        s.forward(&"A".into(), &[packet(), packet(), packet()], now, budgets);
+        s.forward(&"P".into(), &[packet(), Pkt { time: 960, ..packet() }], now, budgets);
+        assert_eq!(s.stats.written, 3);
+        assert_eq!(s.stats.dropped_backpressure, 2);
+        assert_eq!(s.peers[id].as_ref().unwrap().slots[0].seq, 1, "拒绝的普通包未调用 write_rtp");
+        s.poll_peer(id, now, Some(now));
+        assert!(s.tx.normal.is_empty() && s.tx.priority.is_empty(), "直写后不会立即获得 SRTP");
+        assert!(s.peers[id].as_ref().unwrap().timeout <= now, "str0m 要求推进到期计时器");
+        s.input(id, Input::Timeout(now));
+        s.poll_peer(id, now, Some(now));
+        assert_eq!(s.tx.normal.len(), 1);
+        assert_eq!(s.tx.priority.len(), 2);
+        assert_eq!(s.stats.dropped_tx_cap + s.stats.dropped_tx_ttl + s.stats.dropped_revoked, 0);
+        s.tx.flush(&s.socket, &s.peers, 3, &mut s.stats);
+        assert_eq!(s.stats.prio_out, 2);
+        let peer = s.peers[id].as_ref().unwrap();
+        let mut buf = [0; 1500];
+        for index in [1, 1, 0] {
+            loop {
+                let n = socket.recv(&mut buf).unwrap();
+                if is_rtcp(&buf[..n]) || is_handshake(&buf[..n]) { continue; }
+                assert_eq!(rtp_key(&buf[..n]).unwrap().0, peer.slots[index].ssrc.unwrap());
+                client.handle_input(Input::Receive(now, Receive {
+                    proto: Protocol::Udp, source: s.host, destination: remote, contents: buf[..n].try_into().unwrap(),
+                })).unwrap();
+                loop {
+                    match client.poll_output().unwrap() {
+                        Output::Event(Event::RtpPacket(p)) => { assert_eq!(&*p.payload, &[0; 4]); break; }
+                        Output::Timeout(_) => panic!("SRTP 未解密为 RTP"),
+                        _ => {}
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn 唤醒包不消耗单轮真实包配额() {
+        let mut s = sfu(6);
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut rx = RxBatch::new(2, s.host);
+        for _ in 0..10 {
+            tx.send_to(&[0], s.host).unwrap();
+        }
+        for _ in 0..3 {
+            tx.send_to(&[0; 20], s.host).unwrap();
+        }
+        assert!(rx.read(&mut s, true));
+        assert_eq!(s.stats.udp_in, 2);
+        assert!(!rx.blocking);
+        assert!(rx.read(&mut s, false));
+        assert_eq!(s.stats.udp_in, 3);
+    }
     #[test]
     fn 非法_sdp_在分派前被拒() {
         assert!(SdpOffer::from_sdp_string("v=0\r\nbroken").is_err());
