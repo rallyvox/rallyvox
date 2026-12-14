@@ -29,12 +29,18 @@ export default {
     sections: [
       {
         id: 'player', short: '玩家上手', title: '玩家上手指南',
-        lead: '从选客户端、加入社区到调好麦克风,10 分钟上手。',
+        lead: 'RallyVox 由各社区自托管，没有官方中心服。首次使用，先向你的公会或车队服主、指挥索取服务器链接。已经下载了客户端？首次启动时填写服主提供的服务器地址。',
         blocks: [
+          { h3: '收到链接后怎么加入', id: 'player-link' },
+          { ul: [
+            '**临时访客链接**免注册。用浏览器打开，确认频道，填昵称并点「加入语音」，约 3 秒进入指定频道。活动后服主可一键清退，不留账号。[查看访客加入界面](assets/scene-guest.webp)',
+            '**正式邀请链接**用于注册社区账号。长期参加活动时，账号会保留身份组、私密频道访问权限和聊天记录。',
+          ] },
+
           { h3: '选网页还是 Windows 客户端', id: 'player-client' },
           { table: [
             ['', '网页版', 'Windows 客户端'],
-            ['安装', '免安装,打开服务器地址即用', '约 4.5 MB 安装版,或免安装便携版'],
+            ['安装', '免安装,打开服务器地址即用', '安装版约 2.2 MB，便携版约 2.8 MB'],
             ['按键说话', '页面在前台时生效', '游戏在前台也生效(全局热键)'],
             ['游戏内展示', '「游戏内置顶浮窗」画中画', '透明置顶悬浮窗,可鼠标穿透'],
             ['提醒', '页面内横幅', '作战通知弹系统通知并闪烁任务栏'],
@@ -88,7 +94,7 @@ export default {
         ],
       },
       {
-        id: 'guild', short: '公会管理', title: '公会管理与舰队指挥指南',
+        id: 'guild', short: '公会管理', title: '公会管理与分级指挥指南',
         lead: '规划频道树、发马甲,再用压音、喊话与监听把几十上百人的语音组织起来。',
         blocks: [
           { h3: '频道树与 3 种发言模式', id: 'guild-tree' },
@@ -117,7 +123,7 @@ export default {
           '禁言、移出频道、调频道都要求身份高于对方,CA / CA2 只能管自己频道里的人。右键成员「更换身份」即可发马甲;成员栏的「身份权限说明」随时可查。',
           '**转让社区紫马(频道所有者过户)**:紫马右键目标成员 →「转让频道所有者」→ 确认后对方成为新紫马,原紫马自动降为 VP(不受 3 人上限限制),随后即可退出社区。站长也可在 **站长管理 → 全部社区** 点「移交紫马」代为过户,或给无主社区指派紫马。',
 
-          { h3: '舰队指挥三件套', id: 'guild-command' },
+          { h3: '多队分级指挥', id: 'guild-command' },
           { ul: [
             '**指挥优先发言**:频道管理员在语音条开启优先发言后讲话,其余人自动压低约 13 dB(音量乘 0.22),指挥停下 300 毫秒后平滑恢复。每个人都能在 **个人设置 → 语音与音频** 关掉「指挥发言时自动压低他人音量」。',
             '**定向喊话与分层喊话**:MA 及以上按住 `F8` 向选定频道喊话、`F9` 全员广播;对顶级子频道还可「喊话到 某频道(含子频道)」,一次穿透整支分队的全部二级频道,管辖该子频道的 CA 也能用。喊话自带优先发言。',
@@ -152,10 +158,19 @@ export default {
       },
       {
         id: 'host', short: '服主开服', title: '服主开服与运维指南',
-        lead: '一行命令装好,网页里点完 4 步向导就能开黑;之后的发信、中继、备份都在网页里热配置。',
+        lead: '先把域名解析到 Linux 服务器，确认网络能拉取镜像。预装 Docker 和 Compose v2，或允许安装脚本安装 Docker。',
         blocks: [
+          { h3: '第一次组织多队活动', id: 'host-event' },
+          { ol: [
+            '按下方说明[运行一行开服命令](#host-install)，完成网页向导并创建社区。',
+            '打开 **社区设置 → 准入与邀请 → 临时访客链接**，选择各队的语音频道，勾选「允许说话」，生成链接发给对应的临时队友。',
+            '请第一位队友在浏览器打开链接，[填昵称加入语音](assets/scene-guest.webp)，无需注册。允许麦克风权限后试麦，互相确认能听到。',
+            '让各队分频道交流。指挥选好目标后按住 **F8** 定向喊话，或按住 **F9** 全员广播，其他人音量会自动降低。[查看分队与广播状态](assets/scene-command.webp)',
+            '活动结束后回到[临时访客链接管理区](assets/scene-cleanup.webp)，点 **一键清退全部临时访客** 并确认。清退不会吊销链接，如需阻止再次加入，请同时吊销仍有效的链接。',
+          ] },
+
           { h3: '服务器准备与安全组端口', id: 'host-prepare' },
-          '最低 **2 核 2G** 的 Linux VPS(amd64 或 arm64),已装 Docker 与 Docker Compose v2(没装时脚本会给出官方安装命令)。云服务器的**安全组**和系统防火墙两处都要放行:',
+          '最低 **2 核 2G** 的 Linux VPS(amd64 或 arm64)。云服务器的**安全组**和系统防火墙两处都要放行:',
           { table: [
             ['用途', '端口', '说明'],
             ['网页与接口', 'TCP 80 / 443', '选 Caddy 自动 HTTPS 时;自有反代则是你的 HTTPS 端口(如 8443)'],
@@ -290,12 +305,18 @@ export default {
     sections: [
       {
         id: 'player', short: 'Players', title: 'Getting started as a player',
-        lead: 'Pick a client, join a community and tune your mic in about ten minutes.',
+        lead: 'Each community hosts its own server. There is no central RallyVox server. Ask your guild host or team leader for the server link. If you already downloaded the app, enter the address they give you on first launch.',
         blocks: [
+          { h3: 'Joining from a link', id: 'player-link' },
+          { ul: [
+            '**Temporary guest link** — open it in your browser, check the channel, enter a nickname and click “Join voice”. You can join the assigned channel in about 3 seconds without signing up. The host can remove all guests in one click after the event. No account remains. [See the guest form](assets/scene-guest.webp)',
+            '**Member invite** — register a community account to keep your roles, private channel access and chat history between events.',
+          ] },
+
           { h3: 'Browser or Windows app?', id: 'player-client' },
           { table: [
             ['', 'Browser', 'Windows app'],
-            ['Install', 'Nothing to install, just open the server address', 'About 4.5 MB installer, or the portable build'],
+            ['Install', 'Nothing to install, just open the server address', 'About 2.2 MB for the installer or 2.8 MB for the portable build'],
             ['Push to talk', 'Works while the page has focus', 'Works while the game has focus (global hotkey)'],
             ['In-game display', '“Pin in-game overlay” picture-in-picture', 'Transparent always-on-top overlay with click-through'],
             ['Notifications', 'In-page banner', 'Battle alerts show a system notification and flash the taskbar'],
@@ -349,7 +370,7 @@ export default {
         ],
       },
       {
-        id: 'guild', short: 'Guilds', title: 'Running a guild and commanding a fleet',
+        id: 'guild', short: 'Guilds', title: 'Running a guild and coordinating squads',
         lead: 'Lay out the channel tree, hand out roles, then use ducking, broadcasts and listening to keep a big op organized.',
         blocks: [
           { h3: 'Channel tree and three speaking modes', id: 'guild-tree' },
@@ -378,7 +399,7 @@ export default {
           'Muting, kicking from a channel and moving people all require a higher role than theirs; CA and CA2 only manage people in their own channels. Right-click a member and choose “Change role” to assign one; “Role permissions” in the member list is always there for reference.',
           '**Transferring ownership**: the owner right-clicks a member and chooses “Transfer ownership”. After confirming, that member becomes the new owner and the previous owner becomes a VP (not limited by the 3-VP cap) and can then leave the community. The server admin can also click “Transfer” under **Server admin → All communities** to hand over a community or assign an owner to one that has none.',
 
-          { h3: 'Fleet command essentials', id: 'guild-command' },
+          { h3: 'Coordinating multiple squads', id: 'guild-command' },
           { ul: [
             '**Priority speaker**: a channel admin turns on “Priority speaker” in the voice bar, and while they talk everyone else is lowered by about 13 dB (volume × 0.22), easing back 300 ms after they stop. Anyone can turn off “Lower others while a commander speaks” under **Personal settings → Voice & audio**.',
             '**Channel and branch broadcasts**: MAs and above hold `F8` to broadcast to a chosen channel and `F9` to reach everyone. For a top-level channel there is also a branch broadcast to that channel and all its subchannels at once, which the CA in charge of that branch can use too. Broadcasts always count as priority speech.',
@@ -413,10 +434,19 @@ export default {
       },
       {
         id: 'host', short: 'Hosting', title: 'Hosting and running a server',
-        lead: 'One command installs it and a 4-step web setup gets you talking. Email, relays and backups are all configured live in the browser afterwards.',
+        lead: 'Point a domain at your Linux server and check that it can pull images. Install Docker with Compose v2 or let the script install Docker.',
         blocks: [
+          { h3: 'Your first multi-squad event', id: 'host-event' },
+          { ol: [
+            'Run the [one-line install](#host-install) below and create a community in the web setup wizard.',
+            'Open **Community settings → Access & invites → Temporary guest links**. Choose a voice channel for each squad, enable “Allow speaking” and send each group its link.',
+            'Ask the first guest to open the link in a browser and [join with a nickname](assets/scene-guest.webp). No signup needed. Allow microphone access and check that you can hear each other.',
+            'Keep squads in separate channels. Hold **F8** to address the selected channel or **F9** to broadcast to everyone. Other voices get quieter automatically. [See squad and broadcast indicators](assets/scene-command.webp)',
+            'After the event, return to [Temporary guest links](assets/scene-cleanup.webp), click **Remove all temporary guests** and confirm. Revoke any active links separately to prevent reentry.',
+          ] },
+
           { h3: 'Server requirements and firewall ports', id: 'host-prepare' },
-          'A Linux VPS with at least **2 cores and 2 GB RAM** (amd64 or arm64) with Docker and Docker Compose v2 (the script prints the official install command if Docker is missing). Open these in both your cloud **security group** and the system firewall:',
+          'Use a Linux VPS with at least **2 cores and 2 GB RAM** (amd64 or arm64). Open these in both your cloud **security group** and the system firewall:',
           { table: [
             ['Purpose', 'Ports', 'Notes'],
             ['Web and API', 'TCP 80 / 443', 'With Caddy automatic HTTPS; with your own proxy, your HTTPS port (for example 8443)'],

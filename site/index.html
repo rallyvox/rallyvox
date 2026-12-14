@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RallyVox — 为大团战而生的开源游戏语音</title>
-  <meta name="description" content="单机承载 300 人团战的开源自部署游戏语音:毫秒级低延迟、树状多级频道与分级指挥,现代免安装网页界面,零付费特权。">
+  <meta name="description" content="RallyVox 是开源自托管游戏语音。临时队友免注册进指定频道，多队分频道交流，指挥可定向喊话、优先压音，活动结束一键清退访客。">
   <link rel="alternate" hreflang="zh-CN" href="https://rallyvox.app/?lang=zh">
   <link rel="alternate" hreflang="en" href="https://rallyvox.app/?lang=en">
   <link rel="alternate" hreflang="x-default" href="https://rallyvox.app/">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="RallyVox">
   <meta property="og:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
-  <meta property="og:description" content="Open-source game voice built for large-scale battles: 300 players on one server, low-latency audio, nested channels and hierarchical command, zero npm deps, AGPL-3.0.">
+  <meta property="og:description" content="Open-source, self-hosted game voice with guest links, separate squad channels, targeted broadcasts, priority ducking and one-click guest removal.">
   <meta property="og:url" content="https://rallyvox.app/">
   <meta property="og:image" content="https://rallyvox.app/assets/og-cover.png">
   <meta property="og:image:width" content="1200">
@@ -20,7 +20,7 @@
   <meta property="og:image:alt" content="RallyVox open-source self-hosted game voice interface">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="RallyVox — Open-Source Self-Hosted Game Voice">
-  <meta name="twitter:description" content="Open-source game voice built for large-scale battles: 300 players on one server, nested channels, hierarchical command, zero paid perks.">
+  <meta name="twitter:description" content="Open-source, self-hosted game voice with guest links, separate squad channels, targeted broadcasts, priority ducking and one-click guest removal.">
   <meta name="twitter:image" content="https://rallyvox.app/assets/og-cover.png">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -87,17 +87,19 @@
       <div class="wrap hero-copy">
         <p class="slogan">// Rally your voice, fight as one.</p>
         <h1 data-i18n="hero.title">为大团战而生的开源游戏语音</h1>
-        <p class="sub" data-i18n="hero.sub">单机承载 300 人团战的自部署语音平台。毫秒级低延迟与分级指挥体系,现代免安装网页界面,零付费特权。</p>
-        <!-- 桌面:开服 + 下载;手机(≤680px):开服 + 开服教程 -->
+        <p class="sub" data-i18n="hero.sub">公会自托管，临时队友免注册进房。各队分频道交流，指挥喊话时自动压低其他人音量，活动结束一键清场。</p>
+        <!-- 桌面:开服 + 下载;手机(≤680px):玩家加入 + 开服 -->
         <div class="cta">
-          <a class="button primary large cta-main" href="#start" data-i18n="hero.deploy">一行命令开服</a>
+          <a class="button primary large cta-desk" href="#start" data-i18n="hero.deploy">一行命令开服</a>
           <a class="button ghost large cta-desk" href="#start-download" data-i18n="hero.download">下载客户端</a>
-          <a class="button ghost large cta-phone" href="guide.html#host" data-guide="host" data-i18n="hero.hostGuide">查看开服教程</a>
+          <a class="button primary large cta-phone" href="guide.html#player" data-guide="player" data-i18n="hero.join">我是玩家 · 加入语音</a>
+          <a class="button ghost large cta-phone" href="#start" data-i18n="hero.host">我要开服</a>
         </div>
         <div class="hero-cmd">
           <pre class="prompt"><code id="code-hero">curl -fsSL https://rallyvox.app/install.sh | sudo sh</code></pre>
           <button type="button" class="copy" data-copy="code-hero"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy">复制</span></button>
         </div>
+        <a class="text-link hero-invite" href="guide.html#player" data-guide="player" data-i18n="hero.invited">受邀加入语音？向服主或指挥索取社区邀请或临时访客链接，用浏览器打开 →</a>
         <div class="hub" id="hub" hidden>
           <span class="hub-title" data-i18n="hub.title">欢迎回来 · 已加入的社区</span>
           <ul class="hub-list" id="hub-list"></ul>
@@ -105,12 +107,13 @@
       </div>
       <!-- 数据条:数字口径见 i18n.js 顶部注释;手机只留前 3 格 -->
       <ul class="wrap stats">
-        <li><b>300</b><span data-i18n="stat.users">人单机</span></li>
-        <li><b>147 MB</b><span data-i18n="stat.mem">转发内存</span></li>
-        <li><b>≤ 13 ms</b><span data-i18n="stat.p99">转发时延</span></li>
-        <li><b>4.5 MB</b><span data-i18n="stat.client">客户端</span></li>
+        <li><b>300</b><span data-i18n="stat.users">模拟用户</span></li>
+        <li><b>147 MB</b><span data-i18n="stat.mem">SFU 内存</span></li>
+        <li><b>≤ 13 ms</b><span data-i18n="stat.p99">转发 P99</span></li>
+        <li><b>≈ 2.2 MB</b><span data-i18n="stat.client">Windows 安装包</span></li>
         <li><b>0</b><span data-i18n="stat.deps">npm 依赖</span></li>
       </ul>
+      <p class="wrap stats-note" data-i18n="stat.note">本机合成压测（i5-13400F）。SFU 服务端转发 P99 不含公网往返和端侧编解码，不能代表开口到听见的延迟。容量和听感请用自己的服务器与网络实测。</p>
       <div class="wrap stage">
         <figure class="desk glass">
           <img id="shot-desktop" src="assets/app-desktop-zh-dark.webp" width="1920" height="1200" fetchpriority="high" data-i18n-alt="shot.desktop" alt="">
@@ -127,7 +130,9 @@
         <article class="path-card glass reveal">
           <p class="kicker" data-i18n="path.playerKicker">玩家</p>
           <h2 data-i18n="path.playerTitle">我是玩家</h2>
-          <p data-i18n="path.playerBody">浏览器打开链接即开麦;也可以装 4.5 MB Windows 客户端,获得游戏内全局热键与透明悬浮窗。</p>
+          <p data-i18n="path.playerBody">RallyVox 由各社区自托管，没有官方中心服。先向公会或车队的服主、指挥索取服务器链接。用浏览器打开即可，Windows 安装包约 2.2 MB。</p>
+          <p data-i18n="path.guest">临时访客链接免注册，填昵称约 3 秒进指定语音频道。活动后服主可一键清退，不留账号。</p>
+          <p data-i18n="path.member">用正式邀请链接注册社区账号，长期保留身份组、私密频道访问权限和聊天记录。</p>
           <div class="path-actions">
             <a class="button primary" href="#start-download" data-i18n="path.download">下载客户端</a>
             <a class="text-link" href="guide.html#player" data-guide="player" data-i18n="path.playerGuide">玩家上手教程</a>
@@ -136,16 +141,35 @@
         <article class="path-card glass reveal">
           <p class="kicker" data-i18n="path.hostKicker">服主</p>
           <h2 data-i18n="path.hostTitle">我要开服</h2>
-          <p data-i18n="path.hostBody">2 核 2G 服务器即可起步。一行命令拉起容器,打开网页走完 4 步向导,5 分钟拥有专属语音社区。</p>
+          <p data-i18n="path.hostBody">一行命令开服，走完网页向导，就能组织第一场活动。</p>
+          <p data-i18n="path.invite">为各队创建临时访客链接，发给临时队友。请第一位队友免注册进房，试试麦克风。</p>
+          <p data-i18n="path.event">各队分频道交流，指挥一键定向喊话，或全员广播并自动压音。活动结束后，一键清退全部临时访客。</p>
           <div class="path-actions">
             <button type="button" class="button primary" data-copy="code-install"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="path.copy">复制开服命令</span></button>
             <a class="text-link" href="guide.html#host" data-guide="host" data-i18n="path.hostGuide">查看服主教程</a>
           </div>
         </article>
       </div>
+      <div class="wrap scenes">
+        <article class="tile glass reveal">
+          <h3 data-i18n="scene.guest">免注册，约 3 秒进房</h3>
+          <p data-i18n="scene.guestBody">打开临时访客链接，确认目标频道，填昵称加入语音。</p>
+          <a href="assets/scene-guest.webp"><img src="assets/scene-guest.webp" width="760" height="778" loading="lazy" data-i18n-alt="scene.guestAlt" alt="临时访客 Guest-Nova 填写昵称，准备加入 Alpha 语音频道"></a>
+        </article>
+        <article class="tile glass reveal">
+          <h3 data-i18n="scene.command">多队分级指挥</h3>
+          <p data-i18n="scene.commandBody">绿标是队内发言，橙标是指挥广播，其他人音量自动降低。</p>
+          <a href="assets/scene-command.webp"><img src="assets/scene-command.webp" width="646" height="646" loading="lazy" data-i18n-alt="scene.commandAlt" alt="频道树中 Commander 橙色广播，Alpha-01 绿色发言，Bravo 独立交流"></a>
+        </article>
+        <article class="tile glass reveal">
+          <h3 data-i18n="scene.cleanup">活动结束，一键清场</h3>
+          <p data-i18n="scene.cleanupBody">一键清退所有临时访客，如需防止再次加入，请另行吊销链接。</p>
+          <a href="assets/scene-cleanup.webp"><img src="assets/scene-cleanup.webp" width="908" height="948" loading="lazy" data-i18n-alt="scene.cleanupAlt" alt="临时访客链接管理页显示一人在线和一键清退按钮"></a>
+        </article>
+      </div>
     </section>
 
-    <!-- Showcase 1:舰队指挥 + 模拟压音互动台(纯动画,不碰麦克风) -->
+    <!-- Showcase 1:分级指挥 + 模拟压音互动台(纯动画,不碰麦克风) -->
     <section class="section" id="command">
       <div class="wrap split">
         <div class="split-copy reveal">
@@ -256,24 +280,23 @@
         <div class="bars glass reveal">
           <div class="bars-grid">
             <div class="bar-group">
-              <h3 data-i18n="bar.sfu">30 人音频转发 · 内存(同机实测)</h3>
+              <h3 data-i18n="bar.sfu">30 人转发内存 · 1 人发言（同机 i5-13400F）</h3>
               <div class="bar us" style="--w: 5.6%"><span class="bar-name" data-i18n="bar.sfuUs">RallyVox Rust 转发</span><span class="bar-track"><i></i></span><b>20 MB</b></div>
               <div class="bar them" style="--w: 100%"><span class="bar-name" data-i18n="bar.sfuThem">LiveKit</span><span class="bar-track"><i></i></span><b>360 MB</b></div>
               <span class="save" data-i18n="bar.sfuSave">省约 18×</span>
             </div>
             <div class="bar-group kpis">
-              <h3 data-i18n="bar.load">300 人团战满载(合成压测)</h3>
-              <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem">内存</span></div>
-              <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99">转发时延 p99</span></div>
+              <h3 data-i18n="bar.load">300 人本机合成压测 · i5-13400F</h3>
+              <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem">SFU 内存</span></div>
+              <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99">服务端转发 P99</span></div>
+              <p class="note" data-i18n="bar.note">8 线程合成压测。P99 仅计 SFU 转发，不含公网往返和端侧编解码。容量、开口到听见的延迟和听感请用自己的服务器与网络实测。</p>
             </div>
             <div class="bar-group">
-              <h3 data-i18n="bar.client">桌面客户端</h3>
-              <div class="bar us" style="--w: 1.2%"><span class="bar-name" data-i18n="bar.clientUs">RallyVox · Tauri 2 安装包</span><span class="bar-track"><i></i></span><b>~4.5 MB</b></div>
-              <div class="bar them range" style="--w: 100%"><span class="bar-name" data-i18n="bar.clientThem">常见 Electron 客户端 · 常驻内存</span><span class="bar-track"><i></i></span><b>350–600 MB</b></div>
+              <h3 data-i18n="bar.client">免安装网页与轻量客户端</h3>
+              <p data-i18n="bar.clientBody">浏览器直接加入语音。桌面端复用系统 WebView，无需捆绑浏览器内核。Windows 安装包约 2.2 MB，Android 约 0.7 MB。</p>
             </div>
           </div>
           <p class="bar-server"><i class="dot speak"></i><span data-i18n="bar.server">0 npm 依赖 · 单容器 + 单 SQLite 文件 · 日常使用 2 核 2G 入门机即可</span></p>
-          <p class="note" data-i18n="bar.note">转发内存为本机同机对照(i5-13400F,30 人、1 人说话);300 人为 8 线程合成压测。Electron 一行是常见客户端的常驻内存观测范围,不是本项目实测,与安装包体积口径不同。</p>
         </div>
       </div>
     </section>
@@ -298,7 +321,7 @@
         <div class="deploy" id="deploy">
           <p class="kicker" data-i18n="start.kicker">开始使用</p>
           <h2 class="reveal" data-i18n="deploy.title">5 分钟开服</h2>
-          <p class="lead reveal" data-i18n="deploy.lead">在你自己的 Linux 服务器上运行。</p>
+          <p class="lead reveal" data-i18n="deploy.lead">已有 Linux 服务器，域名已解析到该服务器，网络可拉取镜像。请预装 Docker 和 Compose v2，或允许脚本安装 Docker。</p>
           <ol class="steps">
             <li class="step reveal"><span class="step-no">01</span><h3 data-i18n="start.step1">运行一行安装命令</h3><p data-i18n="start.step1Body">可选自动 HTTPS,或只监听本机端口交给自有反代;端口自动预检,防火墙可选放行。</p></li>
             <li class="step reveal"><span class="step-no">02</span><h3 data-i18n="start.step2">打开网页走完 4 步向导</h3><p data-i18n="start.step2Body">打开终端打印的一次性链接,设站长账号、建社区,顺带做公网 UDP 连通性自测。</p></li>
@@ -327,7 +350,9 @@
         <div class="dl-sub" id="start-download">
           <p class="kicker" data-i18n="dl.kicker">客户端下载</p>
           <h2 class="reveal"><span data-i18n="dl.title">全平台客户端</span> <span class="ver-badge" id="dl-badge"></span></h2>
-          <p class="lead reveal" data-i18n="dl.lead">网页打开就能用;电脑装上客户端可在游戏里按键说话、看置顶浮窗,手机也能像 App 一样使用。</p>
+          <p class="lead reveal" data-i18n="dl.lead">RallyVox 是自托管语音，没有官方中心服。下载前先向公会或车队的服主、指挥索取服务器链接。也可以直接用浏览器打开。</p>
+          <p data-i18n="path.guest">临时访客链接免注册，填昵称约 3 秒进指定语音频道。活动后服主可一键清退，不留账号。</p>
+          <p data-i18n="path.member">用正式邀请链接注册社区账号，长期保留身份组、私密频道访问权限和聊天记录。</p>
           <div class="dl-tabs" id="dl-tabs" role="tablist">
             <button type="button" class="p-chip" role="tab" data-platform="windows" aria-selected="true">Windows</button>
             <button type="button" class="p-chip" role="tab" data-platform="mac" aria-selected="false">macOS</button>
@@ -347,7 +372,7 @@
               <span class="tile-icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
               <h3 data-i18n="dl.setupTitle">Windows 安装版(推荐)</h3>
               <ul class="dl-points">
-                <li><i class="dot speak"></i><span data-i18n="dl.setup1">约 4.5 MB · Windows 10/11 x64 · 中英双语安装向导</span></li>
+                <li><i class="dot speak"></i><span data-i18n="dl.setup1">约 2.2 MB · Windows 10/11 x64 · 中英双语安装向导</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.setup2">常驻系统托盘,游戏在前台也能按 F7 说话</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.setup3">游戏内置顶浮窗,谁在说话一眼看到</span></li>
               </ul>
@@ -357,7 +382,7 @@
               <span class="tile-icon"><svg aria-hidden="true"><use href="#i-archive"/></svg></span>
               <h3 data-i18n="dl.portableTitle">Windows 便携版(免安装)</h3>
               <ul class="dl-points">
-                <li><i class="dot accent"></i><span data-i18n="dl.portable1">解压后双击 RallyVox.exe 即可使用</span></li>
+                <li><i class="dot accent"></i><span data-i18n="dl.portable1">约 2.8 MB · 解压后双击 RallyVox.exe</span></li>
                 <li><i class="dot accent"></i><span data-i18n="dl.portable2">适合网吧,或拷进 U 盘在多台电脑上随身用</span></li>
                 <li><i class="dot accent"></i><span data-i18n="dl.portable3">功能与安装版相同</span></li>
               </ul>
@@ -377,7 +402,7 @@
               <span class="tile-icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
               <h3 data-i18n="dl.macTitle">macOS 客户端(.dmg)</h3>
               <ul class="dl-points">
-                <li><i class="dot speak"></i><span data-i18n="dl.mac1">Apple 芯片(M 系列)与 Intel 机型各一个安装包</span></li>
+                <li><i class="dot speak"></i><span data-i18n="dl.mac1">Apple 芯片和 Intel 机型分别下载，大小以 Release 附件为准</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.mac2">菜单栏常驻;在系统设置允许「输入监控」后,游戏在前台也能按键说话</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.mac3">游戏内置顶浮窗,谁在说话一眼看到</span></li>
               </ul>
@@ -397,7 +422,7 @@
               <span class="tile-icon"><svg aria-hidden="true"><use href="#i-phone"/></svg></span>
               <h3 data-i18n="dl.androidTitle">Android App(.apk)</h3>
               <ul class="dl-points">
-                <li><i class="dot speak"></i><span data-i18n="dl.android1">支持 Android 8–16,一个安装包通用所有机型</span></li>
+                <li><i class="dot speak"></i><span data-i18n="dl.android1">约 0.7 MB · Android 8–16 通用</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.android2">锁屏或切到后台语音不断,蓝牙 / 有线耳机自动切换</span></li>
                 <li><i class="dot speak"></i><span data-i18n="dl.android3">开源直装:首次安装需允许浏览器「安装未知应用」</span></li>
               </ul>

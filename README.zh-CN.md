@@ -4,7 +4,14 @@
 
 **Rally your voice, fight as one.**
 
-单机承载 300 人团战的开源自部署游戏语音：树状多级频道一眼看清谁在哪、谁在说话；指挥一开口全场自动压音；服务端级隐藏私密频道与横向权限组隔离；自研 Rust 音频转发，服务端零 npm 依赖，零付费特权。
+RallyVox 是面向游戏公会的开源自托管语音。临时队友免注册进房，各队分频道交流，指挥可定向喊话或全员广播，其他人音量自动降低。活动结束后，服主可以一键清退全部临时访客。
+
+## 玩家如何加入
+
+RallyVox 没有官方中心服。**请先向公会或车队的服主、指挥索取服务器链接。** 用浏览器直接打开即可。已下载客户端的玩家在首次启动时填写服主提供的服务器地址。
+
+- **临时访客链接**免注册，填昵称约 3 秒进入指定语音频道。服主清退后不留账号。
+- **正式邀请链接**用于注册社区账号，长期保留身份组、私密频道访问权限和聊天记录。
 
 <p align="center">
   <img src="site/assets/app-desktop-zh-dark.webp" alt="RallyVox 桌面端：频道树、频道公屏与成员列表" width="74%">
@@ -17,16 +24,14 @@
 - **树状多级频道与手机界面**：频道树里直接显示成员、马甲身份与说话状态（说话绿、喊话橙）；手机浏览器里是专门的 App 化界面。
 - **隐私与私密频道**：按身份精细控制频道人数与其他频道成员可见范围，支持对无权进入者完全隐藏的私密频道、最多 100 个横向权限组隔离，以及同设备多号审计提示。
 - **单服多社区与网页热配置**：单台服务器可托管多个独立社区，支持 `/g/<前缀>` 与泛子域名独立门户、4 步首次开服向导、站长后台免重启热配发信 / TURN 中继与在线热备份。
-- **自研 Rust 音频转发**：300 人合成压测转发服务约 147 MB 内存、时延 p99 ≤ 13 ms；同机 30 人对照，内存约为 LiveKit 的 1/18。
-- **轻**：服务端只用 Node 内置模块，一个容器加一个 SQLite 文件；网页免安装，Windows 桌面端基于 Tauri 2，安装包约 4.5 MB。
+- **自研 Rust 音频转发（SFU）** 在本机 300 人合成压测（i5-13400F，8 线程）中占用约 147 MB 内存，服务端转发 P99 ≤ 13 ms。该指标不含公网往返和端侧编解码。实际容量、从开口到听见的延迟和听感请用自己的服务器与网络实测。
+- **轻量部署与接入**。服务端只用 Node 内置模块、一个容器和一个 SQLite 文件。网页免安装，Windows 桌面端基于 Tauri 2，安装包约 2.2 MB。
 - **六平台一键通知集结**：一键推送到 Discord / Telegram / Slack / 企业微信 / 钉钉 / 飞书，成员点链接直达频道，回应实时统计。
 - **开放插件与 Bot API**：通过 [Bot API v1](docs/BOT-API.md) 对接任意游戏社区与自研认证站。首批官方 Beta 插件支持 [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) 与 [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox)，详情见官网 [插件与集成](https://rallyvox.app/plugins.html?lang=zh) 页。
 
-> 数字口径：转发内存与时延来自本机合成压测与同机对照（i5-13400F），真实网络下请以自己的实测为准。
-
 ## 5 分钟开服
 
-在已装好 Docker 的 Linux 服务器上（域名已解析到本机），用 root 执行：
+准备好 Linux 服务器，将域名解析到这台服务器，并确认网络能拉取镜像。预装 Docker 和 Compose v2，或允许脚本安装 Docker。然后在服务器上执行以下命令。
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
@@ -73,7 +78,7 @@ npm start
 [`desktop/`](desktop/) 是基于 Tauri 2 的轻量外壳（复用系统自带的 WebView2，不打包浏览器内核），加载服务器上的网页界面，另外提供全局按键说话、点击穿透的游戏内悬浮窗与系统托盘。
 
 - **Microsoft Store（官方签名·推荐）**：前往 [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) 直接安装，免 SmartScreen 提示并由商店自动更新。
-- **直接下载**：前往 [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) 下载 Windows 安装版（`.exe`）或免安装便携版（`.zip`），约 4.5 MB。
+- **Windows 下载**。v0.8.7 安装版（`.exe`）约 2.2 MB，便携版（`.zip`）约 2.8 MB，具体大小以 [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) 附件为准。
 - **从源码构建**（需 Rust MSVC 工具链与 Tauri CLI）：`cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`。
 
 ## 文档

@@ -4,7 +4,14 @@
 
 **Rally your voice, fight as one.**
 
-Open-source, self-hosted game voice built for 300-player battles on a single server. Low-latency audio, a nested channel tree with hierarchical command, role- and group-based privacy, an in-house Rust audio relay, zero npm dependencies on the server, and zero paid perks.
+RallyVox is open-source, self-hosted voice chat for gaming communities. Guests join without signing up. Squads talk in separate channels while leaders can address one group or broadcast to everyone with automatic ducking. The host can remove all temporary guests in one click after the event.
+
+## Joining your team
+
+There is no central RallyVox server. **Ask your guild host or team leader for the server link.** Open it in your browser, or enter the server address when you first launch the app.
+
+- **Temporary guest link** — enter a nickname to join the assigned voice channel in about 3 seconds. No account remains after the host removes you.
+- **Member invite** — register a community account to keep your roles, private channel access and chat history between events.
 
 <p align="center">
   <img src="site/assets/app-desktop-en-dark.webp" alt="RallyVox on desktop: channel tree, channel chat and member list" width="74%">
@@ -17,16 +24,14 @@ Open-source, self-hosted game voice built for 300-player battles on a single ser
 - **Nested channel tree & mobile UI**: members, roles and who is talking (green) or broadcasting (orange) right in the tree; phones get a dedicated app-like layout right in the browser.
 - **Privacy & private channels**: role-based visibility for headcounts and other channels' rosters, server-side hidden private channels, up to 100 orthogonal access groups, and shared-device audit hints.
 - **Multi-community & live admin**: host multiple communities on one server with standalone portals (`/g/<slug>` or wildcard subdomains), a 4-step web setup wizard, zero-restart SMTP / TURN configuration, and one-click online backups.
-- **In-house Rust audio relay**: about 147 MB of memory and p99 ≤ 13 ms in a synthetic 300-user test; in a 30-user test on the same machine it used about 1/18 the memory of LiveKit.
-- **Light**: the server uses only Node built-ins, one container plus one SQLite file; nothing to install in the browser, and the Windows app is a Tauri 2 build of about 4.5 MB.
+- **Rust audio relay (SFU)** — in a local synthetic test with 300 users on an i5-13400F (8 threads), the SFU used about 147 MB of RAM and server forwarding latency was ≤ 13 ms at P99. This excludes internet round trips and device encoding and decoding. Test your own server and network for capacity, mouth-to-ear latency and audio quality.
+- **Lightweight clients and server** — join from a browser or use the Tauri 2 Windows installer (about 2.2 MB). The server uses only Node built-ins, one container and one SQLite file.
 - **Rally notifications**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
 - **Open plugins & Bot API**: connect any game community or custom auth portal through [Bot API v1](docs/BOT-API.en.md). Official beta plugins are available for [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) and [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox) — see the [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en) page.
 
-> About the numbers: relay memory and latency come from local synthetic tests and a side-by-side comparison on one machine (i5-13400F). Measure on your own network before relying on them.
-
 ## Deploy in 5 minutes
 
-On a Linux server with Docker installed (your domain already points at it), run as root:
+Start with a Linux server, a domain pointing to it and network access to pull container images. Install Docker with Compose v2 or allow the script to install Docker. Then run the following command on the server.
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
@@ -72,7 +77,7 @@ Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server A
 [`desktop/`](desktop/) is a light Tauri 2 shell (it reuses the system WebView2 instead of bundling a browser engine) that loads the web interface from your server and adds global push-to-talk, a click-through in-game overlay and a tray icon.
 
 - **Microsoft Store (recommended, officially signed)**: install directly from [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) with no SmartScreen prompt and automatic store updates.
-- **Prebuilt binaries**: download the Windows installer (`.exe`) or portable build (`.zip`) from [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) (~4.5 MB).
+- **Windows downloads** — the v0.8.7 installer (`.exe`) is about 2.2 MB and the portable build (`.zip`) about 2.8 MB. See [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) for exact sizes.
 - **Build from source** (needs Rust MSVC toolchain and Tauri CLI): `cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`.
 
 ## Documentation
