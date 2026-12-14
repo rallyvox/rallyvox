@@ -211,6 +211,16 @@ SFU_PUBLIC_IP=<your-server-public-ip>
 - `compose.yaml` maps UDP `3479–3486`. Open this UDP range in your cloud security group and host firewall.
 - The SFU advertises its container port to clients, so host and container UDP ports must match (`3479–3486:3479–3486/udp`). If you change `SFU_PORT` in `.env`, update both sides of the port mapping in `compose.yaml`.
 - Worker count defaults to CPU cores (capped at 8), one UDP port per worker. Unused mapped ports on smaller CPUs are harmless.
+- **Linux batch I/O**: on Linux, batched UDP I/O (`recvmmsg`/`sendmmsg`, `SFU_BATCH_IO=1`) and a higher per-loop transmit budget are enabled automatically with no extra configuration. To troubleshoot older kernels or restricted containers, set `SFU_BATCH_IO=0` in `.env` to fall back to single-packet syscalls.
+- **High-load protection mode (`SFU_FLEET_PROTECT`, optional)**: off by default (`0`). For servers facing extreme concurrent cross-talk or tight CPU headroom, add the following to `.env` and restart:
+
+  ```ini
+  SFU_FLEET_PROTECT=1
+  # Minimum normal concurrent speakers kept per degraded channel (default 1, range 0–SFU_LOUDEST)
+  SFU_FLEET_MIN_LOUDEST=1
+  ```
+
+  When enabled, it works independently of CPU core count and stays idle until a worker detects sustained queue age, slow loops, ingress saturation, or write backpressure: it prioritizes commander voice across ingress and transmit queues and steps down normal speaker slots only for contested high-load channels without affecting quiet channels. Once load stays stable for ~1 second, degraded channels smoothly step back up to full `SFU_LOUDEST`.
 
 ### Multiple Entry Nodes and Hiding the Origin (`EXTRA_ORIGINS`, `SFU_PUBLIC_IPS`, Optional)
 
@@ -424,7 +434,7 @@ docker compose up -d
 ## 5. Monitoring & Troubleshooting
 
 - Create a read-only Bot API token with only `ops:read` under **Community settings → Integrations → API tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
-- Set `SFU_STATS=1` to log SFU packet rates every 5 seconds.
+- Set `SFU_STATS=1` to log SFU packet rates every 5 seconds (including `rxCalls`/`txCalls` batch syscall counts and high-load protection counters `fleetProtect`, `protectLevel`, `protectRooms`, `protectDrops`, and `cmdIngressSaved`).
 - Systemd logs: `journalctl -u rallyvox` and `journalctl -u rallyvox-docker-pull`.
 
 ## 6. Pre-Launch Verification Checklist (Large Fleets)

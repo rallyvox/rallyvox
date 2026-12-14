@@ -208,6 +208,16 @@ SFU_PUBLIC_IP=<服务器公网 IP>
 - `compose.yaml` 已把 UDP `3479-3486` 映射到宿主机,防火墙 / 安全组要放行这一段。
 - 转发服务把容器内的端口号告诉客户端,宿主机与容器的端口号必须相同。要换端口时改 `.env` 的 `SFU_PORT`,并把 `compose.yaml` 里映射的两边一起改。
 - 工作线程数默认等于 CPU 核数(最多 8),每个线程占一个端口;核数少于 8 时多映射的端口闲置,不影响使用。
+- **Linux 批量收发**:Linux 环境下默认开启 `recvmmsg`/`sendmmsg` 批量 UDP 收发(`SFU_BATCH_IO=1`)并自动提高单轮发送预算,无需额外配置;若在老旧内核或特殊容器里排障,可在 `.env` 中设 `SFU_BATCH_IO=0` 退回逐包模式。
+- **高负载保护模式(`SFU_FLEET_PROTECT`,可选)**:默认关闭(`0`)。面对数百人高并发抢话或服务器 CPU 吃紧时,可在 `.env` 中加入以下配置并重启生效:
+
+  ```ini
+  SFU_FLEET_PROTECT=1
+  # 触发保护时单频道保留的最低普通并发路数(默认 1,范围 0–SFU_LOUDEST)
+  SFU_FLEET_MIN_LOUDEST=1
+  ```
+
+  开启后,该机制与服务器核心数无关,各工作线程仅在检测到持续队列积压、单轮超时、入口饱和或写前背压时自动介入(负载充裕时保持静默):优先保护指挥语音的入口与转发队列,仅对产生高并发竞争的受影响频道逐步降低普通同时转发路数,其他低负载频道不受连坐;负载连续平稳约 1 秒后,降级频道自动逐步恢复至完整路数(`SFU_LOUDEST`)。
 
 **多入口节点与源站隐藏(`EXTRA_ORIGINS`、`SFU_PUBLIC_IPS`,可选)**
 
@@ -426,7 +436,7 @@ docker compose up -d
 ## 五、运行状态与排查
 
 - 在「社区设置 → 外部对接与推送 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
-- `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志。
+- `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志(包含 `rxCalls`/`txCalls` 批量收发调用次数,以及高负载保护的 `fleetProtect`、`protectLevel`、`protectRooms`、`protectDrops`、`cmdIngressSaved`)。
 - 日志:`journalctl -u rallyvox`;自动更新记录:`journalctl -u rallyvox-pull`。
 
 ## 六、300 人上线前真机验收清单
