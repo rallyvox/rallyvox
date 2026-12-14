@@ -108,7 +108,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .tool:hover { background: var(--accent-soft); color: var(--text); }
 .tool svg { width: 18px; height: 18px; }
 .tools .button { margin-left: 4px; }
-/* ===== 首屏:等宽口号标签 → 价值主张 H1 → 副标题 → 2 个按钮 → 安装命令条 → 体验服小字 ===== */
+/* ===== 首屏:等宽口号标签 → 价值主张 H1 → 副标题 → 2 个按钮 → 安装命令条 ===== */
 .hero { padding: 56px 0 32px; }
 .hero-copy { text-align: center; }
 .slogan { color: var(--accent-strong); font: 650 var(--fs-sm) var(--mono); letter-spacing: .04em; }
@@ -121,7 +121,6 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .hero-cmd pre { margin: 0; min-width: 0; color: var(--code-text); font: var(--fs-sm)/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
 .hero-cmd pre.prompt code::before { content: '$ '; color: #7dd3fc; }
 .hero-cmd .copy { color: var(--code-text); background: color-mix(in srgb, var(--code-text) 10%, transparent); border-color: color-mix(in srgb, var(--code-text) 22%, transparent); }
-.hero-demo { margin-top: 12px; font-size: var(--fs-sm); }
 /* 中文副标题只在空格与标点处换行,不把词拆开 */
 :root[data-lang='zh'] .hero .sub { word-break: keep-all; }
 
@@ -409,12 +408,10 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .bars-grid { grid-template-columns: 1fr; }
   .bars-grid .bar-group + .bar-group { margin-top: 22px; padding: 22px 0 0; border-top: 1px solid var(--line); border-left: 0; }
 }
-/* 手机首屏(≤680px):按钮换成体验服 + 开服教程(没配体验服时回落为开服 + 开服教程),收起命令条与体验服小字,数据条只留 3 格,主图不压手机图 */
+/* 手机首屏(≤680px):按钮换成开服 + 开服教程,收起命令条,数据条只留 3 格,主图不压手机图 */
 @media (max-width: 680px) {
-  .cta-desk, .hero-cmd, .hero-demo, .phone { display: none; }
+  .cta-desk, .hero-cmd, .phone { display: none; }
   .cta-phone { display: inline-flex; }
-  .cta > .cta-main { display: none; }
-  .cta:has(> .cta-phone[data-href][hidden]) > .cta-main { display: inline-flex; }
   .stats { grid-template-columns: repeat(3, 1fr); }
   .stats li:nth-child(n + 4) { display: none; }
 }

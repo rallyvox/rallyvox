@@ -88,18 +88,16 @@
         <p class="slogan">// Rally your voice, fight as one.</p>
         <h1 data-i18n="hero.title">为大团战而生的开源游戏语音</h1>
         <p class="sub" data-i18n="hero.sub">单机承载 300 人团战的自部署语音平台。毫秒级低延迟与分级指挥体系,现代免安装网页界面,零付费特权。</p>
-        <!-- 桌面:开服 + 下载;手机(≤680px):体验服 + 开服教程,没配体验服时回落为开服 + 开服教程 -->
+        <!-- 桌面:开服 + 下载;手机(≤680px):开服 + 开服教程 -->
         <div class="cta">
           <a class="button primary large cta-main" href="#start" data-i18n="hero.deploy">一行命令开服</a>
           <a class="button ghost large cta-desk" href="#start-download" data-i18n="hero.download">下载客户端</a>
-          <a class="button primary large cta-phone" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demoButton">进入体验服</a>
           <a class="button ghost large cta-phone" href="guide.html#host" data-guide="host" data-i18n="hero.hostGuide">查看开服教程</a>
         </div>
         <div class="hero-cmd">
           <pre class="prompt"><code id="code-hero">curl -fsSL https://rallyvox.app/install.sh | sudo sh</code></pre>
           <button type="button" class="copy" data-copy="code-hero"><svg aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="deploy.copy">复制</span></button>
         </div>
-        <p class="hero-demo"><a class="text-link" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demo">不想自己装?先去体验服看看 →</a></p>
         <div class="hub" id="hub" hidden>
           <span class="hub-title" data-i18n="hub.title">欢迎回来 · 已加入的社区</span>
           <ul class="hub-list" id="hub-list"></ul>
@@ -132,7 +130,6 @@
           <p data-i18n="path.playerBody">浏览器打开链接即开麦;也可以装 4.5 MB Windows 客户端,获得游戏内全局热键与透明悬浮窗。</p>
           <div class="path-actions">
             <a class="button primary" href="#start-download" data-i18n="path.download">下载客户端</a>
-            <a class="button ghost" data-href="demoUrl" target="_blank" rel="noopener" data-i18n="hero.demoButton">进入体验服</a>
             <a class="text-link" href="guide.html#player" data-guide="player" data-i18n="path.playerGuide">玩家上手教程</a>
           </div>
         </article>

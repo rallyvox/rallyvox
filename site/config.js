@@ -1,4 +1,4 @@
-// 官网的可配项都在这里:换仓库 / 镜像地址、开放体验服时只改这一个文件。
+// 官网的可配项都在这里:换仓库 / 镜像地址、更新版本直链时只改这一个文件。
 // 可选项留空字符串即不显示对应按钮 / 卡片,页面上不会出现「敬请期待」之类的占位。
 const repo = 'https://github.com/rallyvox/rallyvox';
 
@@ -32,8 +32,7 @@ export default {
   botApiZh: `${repo}/blob/main/docs/BOT-API.md`,
   botApiEn: `${repo}/blob/main/docs/BOT-API.en.md`,
   discussionsUrl: `${repo}/discussions`,
-  // 可选入口:体验服地址、交流群链接、反馈邮箱
-  demoUrl: 'https://us.rallyvox.app/#invite=44i4WM2kU-I',
+  // 可选入口:交流群链接、反馈邮箱
   communityUrl: '',
   contactEmail: '',
   // 同主域多频道切换(产品的 HUB_DOMAIN):填了才读浏览器里的 rv_guilds 书签,显示「已加入的社区」
