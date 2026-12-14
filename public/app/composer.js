@@ -14,6 +14,23 @@ export function initComposer(ctx) {
     dm: { form: $('#dm-form'), list: $('#dm-messages'), draft: { mentions: new Set() } },
   };
   const composerOf = node => (node.closest('#dm-dialog') ? composers.dm : composers.chat);
+  const roomDrafts = new Map();
+  const chatInput = composers.chat.form.elements.text;
+  function switchDraft(room) {
+    if (chatInput.value.trim()) roomDrafts.set(ctx.selected, chatInput.value);
+    else roomDrafts.delete(ctx.selected);
+    chatInput.value = roomDrafts.get(room) || '';
+    mentionState = undefined;
+    mentionPicker.hidden = true;
+  }
+  function resetDrafts() {
+    roomDrafts.clear();
+    chatInput.value = '';
+    chatInput.style.height = '';
+    mentionState = undefined;
+    mentionPicker.hidden = true;
+    clearDraft(composers.chat);
+  }
   const findMessage = id => [...(ctx.state.messages || []), ...[...older.values()].flat(), ...(ctx.dm?.messages || [])].find(item => item.id === id);
 
   function renderDraft(composer) {
@@ -125,7 +142,17 @@ export function initComposer(ctx) {
   bindForm('#chat-form', async values => {
     const payload = needMember() && draftPayload(composers.chat, values.text);
     if (!payload) return;
-    await api('/api/message', { ...payload, room: ctx.selected });
+    const room = ctx.selected;
+    const { account, guild } = ctx.state;
+    await api('/api/message', { ...payload, room });
+    // 等待发送期间可能已切到另一个频道,不能让表单重置清掉正在写的新内容。
+    if (ctx.state.account?.id !== account.id || ctx.state.guild?.id !== guild.id) return false;
+    if (ctx.selected !== room) {
+      if (roomDrafts.get(room) === values.text) roomDrafts.delete(room);
+      return false;
+    }
+    if (chatInput.value !== values.text) return false;
+    roomDrafts.delete(room);
     clearDraft(composers.chat);
     ctx.typingSent = 0;
   });
@@ -208,12 +235,12 @@ export function initComposer(ctx) {
   for (const composer of Object.values(composers)) {
     const { form } = composer;
     const input = form.elements.text;
-    const fit = () => {
+    composer.fit = () => {
       input.style.height = '';
       input.style.height = `${Math.min(input.scrollHeight + input.offsetHeight - input.clientHeight, 120)}px`;
     };
-    input.addEventListener('input', fit);
-    form.addEventListener('reset', () => setTimeout(fit));
+    input.addEventListener('input', composer.fit);
+    form.addEventListener('reset', () => setTimeout(composer.fit));
     input.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
@@ -309,6 +336,6 @@ export function initComposer(ctx) {
 
 
   return {
-    composers, clearDraft, updateMessage, removeMessage,
+    composers, clearDraft, switchDraft, resetDrafts, updateMessage, removeMessage,
   };
 }

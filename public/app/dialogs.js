@@ -19,6 +19,7 @@ export function initDialogs(ctx) {
   function renderBans() {
     $('#bans-open').toggleAttribute('hidden', !ctx.state.bans);
     setTip($('#bans-open'), `${tr('app.bans.name')}${ctx.state.bans?.length ? ` ${ctx.state.bans.length}` : ''}`);
+    if (!$('#guild-dialog').open) return;
     if (!ctx.state.bans) {
       setHtml($('#ban-list'), '');
       return;
@@ -40,6 +41,7 @@ export function initDialogs(ctx) {
   }
   function renderLogs() {
     $('#logs-open').toggleAttribute('hidden', !ctx.state.logs);
+    if (!$('#guild-dialog').open) return;
     if (!ctx.state.logs) {
       setHtml($('#log-list'), '');
       return;
@@ -168,6 +170,10 @@ export function initDialogs(ctx) {
     guildSection = section;
     if (sub) modTab = sub;
     renderGuildHub();
+    renderBans();
+    renderLogs();
+    renderInvites();
+    ctx.renderBotTokens();
     // 语音日志、多号关联:每次切到这两个子页都重新拉取
     if (guildSection === 'moderation' && modTab === 'voice') {
       fillVoiceFilter();
@@ -453,6 +459,9 @@ export function initDialogs(ctx) {
     await copyInvite(code, 'app.invites.created');
   }
   function renderInvites() {
+    $('#invites-open').toggleAttribute('hidden', !ctx.state.invites);
+    $('#sidebar-invite').toggleAttribute('hidden', !ctx.state.invites);
+    if (!$('#guild-dialog').open) return;
     if (!ctx.state.invites) {
       setHtml($('#invite-list'), '');
       return;
@@ -1184,11 +1193,11 @@ export function initDialogs(ctx) {
     if (!ctx.state.superAdmin) return;
     adminSection = section;
     if (!$('#admin-dialog').open) $('#admin-dialog').showModal();
-    showSection($('#admin-nav'), adminSection);
+    renderAdminDialog();
     const run = ++adminRun;
     try {
       const view = await api('/api/admin/overview');
-      if (run === adminRun) renderAdmin(view);
+      if (run === adminRun && $('#admin-dialog').open) renderAdmin(view);
     } catch (error) {
       if (run === adminRun) notify(error.message);
     }
@@ -1202,9 +1211,11 @@ export function initDialogs(ctx) {
   $('#admin-dialog').addEventListener('close', clearAdmin);
   // 每次重画都核对:站长身份没了(被收回、退出登录)立即关闭
   function renderAdminDialog() {
-    if ($('#admin-dialog').open && !ctx.state.superAdmin) $('#admin-dialog').close();
-    if ($('#admin-transfer-dialog').open && !ctx.state.superAdmin) $('#admin-transfer-dialog').close();
-    if ($('#admin-domain-dialog').open && !ctx.state.superAdmin) $('#admin-domain-dialog').close();
+    if (!$('#admin-dialog').open) return;
+    if (ctx.state.superAdmin) return showSection($('#admin-nav'), adminSection);
+    $('#admin-dialog').close();
+    if ($('#admin-transfer-dialog').open) $('#admin-transfer-dialog').close();
+    if ($('#admin-domain-dialog').open) $('#admin-domain-dialog').close();
   }
   const sizeText = bytes => {
     const mb = bytes >= 1_048_576;

@@ -37,13 +37,18 @@ export function entryAnswer(req, sdp) {
   return ip ? sdp.replace(/^(a=candidate:\S+ \d+ udp \d+ )\S+( \d+ typ host)/gim, `$1${ip}$2`) : sdp;
 }
 // 运行态摘要(给诊断接口):各工作线程最近一帧统计在读取时求和
-const status = { workers: 0, port: 0, restarts: 0, lastExitCode: null, lastExitAt: null };
+const status = { workers: 0, port: 0, restarts: 0, lastExitCode: null, lastExitAt: null, fleetProtect: false };
 const workerStats = new Map();
 let statsAt = null;
 export function sfuStatus() {
-  const sum = key => [...workerStats.values()].reduce((total, item) => total + item[key], 0);
-  return { enabled: Boolean(sfuBin), running: Boolean(sfuProcess && sfuReadyAt), ...status,
-    stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn'), droppedMedia: sum('droppedMedia') } };
+  const { fleetProtect, ...info } = status;
+  const workers = [...workerStats.values()];
+  const sum = key => workers.reduce((total, item) => total + (item[key] ?? 0), 0);
+  const levels = workers.map(item => item.protectLevel);
+  return { enabled: Boolean(sfuBin), running: Boolean(sfuProcess && sfuReadyAt), ...info,
+    stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn'), droppedMedia: sum('droppedMedia'),
+      fleetProtect, protectLevel: levels.every(Number.isFinite) ? Math.min(...levels) : null,
+      protectRooms: sum('protectRooms'), protectDrops: sum('protectDrops'), cmdIngressSaved: sum('cmdIngressSaved') } };
 }
 export function startSfu() {
   sfuProcess = spawn(sfuBin, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
@@ -58,7 +63,7 @@ export function startSfu() {
     }
     if (message.op === 'ready') {
       sfuReadyAt = Date.now();
-      Object.assign(status, { workers: message.workers, port: message.port });
+      Object.assign(status, { workers: message.workers, port: message.port, fleetProtect: Boolean(message.fleetProtect) });
       if (sfuResetPending) {
         sfuResetPending = false;
         for (const id of presence.keys()) tell(id, 'voice-reset', {});
@@ -201,11 +206,9 @@ export function routeVoice(withNotify = false) {
   }
   let batch = '';
   const empty = Array(sfuSlots).fill(null);
-  const emptyKey = empty.join() + '|';
   for (const [id, spot] of presence) {
     const candidates = byGuild.get(spot.guildId);
     let slots = empty;
-    let key = emptyKey;
     const pinned = [];
     if (candidates) {
       const g = guildData(spot.guildId);
@@ -226,8 +229,8 @@ export function routeVoice(withNotify = false) {
         while (slots[index] !== null) index++;
         slots[index++] = peer;
       }
-      key = slots.join() + '|' + pinned.join();
     }
+    const key = `${spot.room}|${slots.join()}|${pinned.join()}`;
     if (key === voiceRouteKeys.get(id)) continue;
     voiceRouteKeys.set(id, key);
     voiceSlots.set(id, slots);

@@ -26,6 +26,7 @@
 <body>
   <!-- SVG 图标库 -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></g></symbol>
     <symbol id="i-reply" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></g></symbol>
     <symbol id="i-smile-plus" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11v1a10 10 0 1 1-9-10" /><path d="M8 14s1.5 2 4 2 4-2 4-2" /><line x1="9" x2="9.01" y1="9" y2="9" /><line x1="15" x2="15.01" y1="9" y2="9" /><path d="M16 5h6" /><path d="M19 2v6" /></g></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></g></symbol>
@@ -156,6 +157,11 @@
         <button id="logs-open" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.modLogs" data-i18n-title="ui.modLogs"><svg aria-hidden="true"><use href="#i-scroll-text"/></svg></button>
         <button id="roster-close" class="ghost-icon" type="button" aria-controls="roster" data-i18n-aria-label="ui.collapseRoster" data-i18n-title="ui.collapseRoster"><svg><use href="#i-panel-close"/></svg></button>
       </div>
+      <div class="roster-search">
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="member-search" type="search" data-i18n-placeholder="ui.memberSearch" data-i18n-aria-label="ui.memberSearch">
+        <button id="member-search-clear" class="ghost-icon" type="button" hidden data-i18n-aria-label="ui.bulkClear"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
+      </div>
       <div id="members" class="members" role="tabpanel" aria-labelledby="roster-members-tab"></div>
       <div id="roster-logs-panel" role="tabpanel" aria-labelledby="roster-logs-tab" hidden>
         <p class="truncate" id="roster-logs-scope" hidden></p>
@@ -174,6 +180,7 @@
       <button id="voice-expand" class="m-only" type="button" aria-expanded="false" aria-controls="voice-console" data-i18n-aria-label="ui.voiceConsole"><svg><use href="#i-up"/></svg></button>
       <div id="voice-console" class="m-only"></div>
     </footer>
+    <div id="voice-net-pop" hidden></div>
 
     <!-- 零社区引导页:账号还在,但一个社区都没加入(被移出最后一个社区、社区被解散)时盖住工作区 -->
     <section id="empty-guild" class="empty-guild" data-i18n-aria-label="ui.emptyGuildTitle" hidden>

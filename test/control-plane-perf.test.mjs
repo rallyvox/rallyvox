@@ -12,6 +12,7 @@ delete process.env.DATA_FILE;
 Object.assign(process.env, { DATA_DIR: dir, BACKUP_INTERVAL_HOURS: '0', OWNER_CODE: ownerCode, SFU_BIN: process.execPath, SFU_SLOTS: '3' });
 const core = await import('../server/core.mjs');
 const sfu = await import('../server/sfu.mjs');
+const { handleBot } = await import('../server/integrations.mjs');
 const { routes } = await import('../server/rooms.mjs');
 const { register } = await import('../server/auth.mjs');
 const { guildData, guildIdsOf, isMemberOf, memberIn, userById, who, persist, persistMembership, persistUser, presence, streams, publicMember, notify, flushPendingNotify, openView, placeIn } = core;
@@ -128,7 +129,7 @@ test('公开成员仅在本人引用、在线、公开语音状态或近七天�
   assert.equal(a().active, false);
 });
 
-test('每轮立即写一批 route，槽位只发最终值，offer 即读，独立冲刷及 drop 生效', async t => {
+function startTestSfu(t) {
   // 记录父进程每次 write 的边界，子进程仍按 JSON 行协议答复。
   const writes = [];
   const spawn = child.spawn;
@@ -138,6 +139,7 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const msg = JSON.parse(line);
         if (msg.op === 'offer') console.log(JSON.stringify({ op: 'answer', req: msg.req, sdp: 'answer' }));
+        if (msg.op === 'ready' || msg.op === 'stats') console.log(line);
       });`], options);
     const write = proc.stdin.write.bind(proc.stdin);
     proc.stdin.write = batch => { writes.push(batch.trim().split('\n').map(JSON.parse)); return write(batch); };
@@ -150,6 +152,11 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
     sfu.stopSfu();
     await exited;
   });
+  return writes;
+}
+
+test('每轮立即写一批 route，槽位只发最终值，offer 即读，独立冲刷及 drop 生效', async t => {
+  const writes = startTestSfu(t);
   for (const id of ['a', 'b', 'c']) enter(id, 'lobby');
   const listener = connect('b');
   const slots = () => listener.events('voice-slots').map(event => event.slots);
@@ -160,7 +167,10 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
     presence.get('a').talking = target;
     notify();
     assert.equal(writes.length, index + 1);
-    assert.deepEqual(writes.at(-1), ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [], room: 'lobby' })));
+    const expected = ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [], room: 'lobby' }));
+    // a 自己的收听槽位始终为空,换房也要立即刷新路由,留在原房时仍去重。
+    if (index === 3) expected.unshift({ op: 'route', peer: 'a', slots: [null, null, null], pinned: [], room: 'side' });
+    assert.deepEqual(writes.at(-1), expected);
     assert.deepEqual(slots(), []);
   }
   flushPendingNotify();
@@ -177,6 +187,30 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
   flushPendingNotify();
   assert.equal(slots().length, 2);
   assert.equal(sfu.voiceSlots.has('b'), false);
+});
+
+test('诊断接口按线程最新帧汇总保护档，兼容旧版转发服务', async t => {
+  startTestSfu(t);
+  const token = { id: 'ops', hash: core.digest('test-ops'), scopes: ['ops:read'], lastUsedAt: Date.now() };
+  persist({ ...core.data, guilds: [{ ...core.data.guilds[0], botTokens: [token] }] });
+  const check = async expected => {
+    const res = response();
+    await handleBot({ method: 'GET', headers: { host: 'localhost', authorization: 'Bearer test-ops' } }, res, '/api/v1/diagnostics');
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.data.sfu, sfu.sfuStatus());
+    assert.deepEqual(res.data.sfu.stats, expected);
+  };
+  await check(null);
+  const frame = { op: 'stats', worker: 0, peers: 2, inPps: 4, outPps: 6, udpIn: 8, droppedMedia: 1 };
+  sfu.sfuSend({ op: 'ready', workers: 2, port: 3479, fleetProtect: 1 });
+  sfu.sfuSend({ ...frame, protectLevel: 5, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
+  sfu.sfuSend({ ...frame, worker: 1, protectLevel: 2, protectRooms: 2, protectDrops: 5, cmdIngressSaved: 6 });
+  await until(() => sfu.sfuStatus().stats?.peers === 4, '两个线程均已上报');
+  const totals = { peers: 4, inPps: 8, outPps: 12, udpIn: 16, droppedMedia: 2, fleetProtect: true };
+  await check({ ...totals, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: 2, protectRooms: 3, protectDrops: 8, cmdIngressSaved: 10 });
+  sfu.sfuSend({ ...frame, worker: 1, peers: 1 });
+  await until(() => sfu.sfuStatus().stats.peers === 3, '旧版统计替换上一帧');
+  await check({ ...totals, peers: 3, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: null, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
 });
 
 test('同桶两人共享一次序列化，粘滞独立到期后自动清空槽位', async t => {

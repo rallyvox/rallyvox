@@ -153,6 +153,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .sb-room { grid-area: 1 / 1 / 2 / 4; max-width: none; align-self: end; color: var(--text); font-size: var(--fs-md); font-weight: 600; }
 .sb-room svg { width: 16px; height: 16px; color: var(--green); }
 .voice-mode { grid-area: 2 / 1; align-self: start; white-space: nowrap; }
+[data-action="voice-net"] { grid-area: 2 / 1 / 3 / 4; justify-self: start; padding: 0; }
 .sb-quality { grid-area: 2 / 2; align-self: start; font-size: var(--fs-xs); color: var(--muted); }
 /* 圆形的触控按钮:闭听、麦克风 */
 .statusbar .panel-btn, .statusbar .mic-btn, #voice-expand {

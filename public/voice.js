@@ -146,11 +146,16 @@ export class Voice {
 
   readStats(peer, stats) {
     let pair;
+    const now = performance.now();
+    let bytesReceived = 0, bytesSent = 0;
     // 转发模式有多个接收槽位:汇总全部,而不是只看最后一个(可能是空槽位)
     const inbound = { packetsLost: 0, packetsReceived: 0, jitter: null };
     for (const report of stats.values()) {
       if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId);
-      if (report.type !== 'inbound-rtp' || report.kind !== 'audio') continue;
+      if (report.kind !== 'audio') continue;
+      if (report.type === 'outbound-rtp') bytesSent += report.bytesSent ?? 0;
+      if (report.type !== 'inbound-rtp') continue;
+      bytesReceived += report.bytesReceived ?? 0;
       inbound.packetsLost += report.packetsLost ?? 0;
       inbound.packetsReceived += report.packetsReceived ?? 0;
       if (report.packetsReceived > 0 && report.jitter != null) inbound.jitter = Math.max(inbound.jitter ?? 0, report.jitter);
@@ -163,12 +168,19 @@ export class Voice {
     const received = (inbound?.packetsReceived ?? 0) - (peer.lastReceived ?? 0);
     peer.lastLost = inbound?.packetsLost ?? 0;
     peer.lastReceived = inbound?.packetsReceived ?? 0;
+    const elapsed = now - peer.lastStatsAt;
+    const kbps = delta => elapsed > 0 && delta >= 0 ? Math.round(delta * 80 / elapsed) / 10 : null;
     peer.quality = {
+      inKbps: kbps(bytesReceived - peer.lastBytesReceived),
+      outKbps: kbps(bytesSent - peer.lastBytesSent),
       rtt: pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
       loss: lost + received > 0 ? Math.max(0, lost) / (lost + received) : 0,
       jitter: inbound?.jitter != null ? Math.round(inbound.jitter * 1000) : null,
       relay: local?.candidateType === 'relay' || remote?.candidateType === 'relay',
     };
+    peer.lastStatsAt = now;
+    peer.lastBytesReceived = bytesReceived;
+    peer.lastBytesSent = bytesSent;
   }
 
   // 发送端:提高音频的网络优先级,限制码率
@@ -357,6 +369,20 @@ export class Voice {
   // 供界面读取:成员的连接质量(转发模式下为本机到服务器)、已连通的语音连接数
   qualityOf(id) {
     return this.state?.sfu ? this.sfu?.quality : this.peers.get(id)?.quality;
+  }
+
+  connectionSummary() {
+    if (!this.sfu && !this.peers.size) return null;
+    const peers = this.sfu ? [this.sfu] : [...this.peers.values()];
+    const connected = peers.filter(peer => peer.pc.connectionState === 'connected');
+    const samples = connected.map(peer => peer.quality).filter(Boolean);
+    const worst = key => samples.reduce((max, sample) => sample[key] == null ? max : Math.max(max ?? 0, sample[key]), null);
+    const rate = key => samples.reduce((sum, sample) => sample[key] == null ? sum : (sum ?? 0) + sample[key], null);
+    return {
+      mode: this.state?.sfu ? 'sfu' : 'mesh', connected: connected.length, total: peers.length,
+      rtt: worst('rtt'), jitter: worst('jitter'), loss: worst('loss'), relay: samples.some(sample => sample.relay),
+      inKbps: rate('inKbps'), outKbps: rate('outKbps'),
+    };
   }
 
   connectedCount() {

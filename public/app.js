@@ -1,5 +1,5 @@
 import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutrank, canRecordVoice, hasPerm } from './model.js';
-import { canPlaceRoom, guildEntryUrl, holdsReception, maxRoomDepth, roomDepth, roomDescendants, sortRooms } from './model.js';
+import { canPlaceRoom, guildEntryUrl, holdsReception, maxRoomDepth, roomDepth, sortRooms } from './model.js';
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
@@ -54,7 +54,13 @@ let chatCleared = JSON.parse(localStorage.getItem('echo-chat-cleared') || '{}');
 const historyExpanded = new Set();
 let time;
 let joinedDate;
+let monthDay, fullDate;
 let selected = 'lobby';
+function selectRoom(id) {
+  if (selected === id) return;
+  switchDraft(id);
+  selected = id;
+}
 let target = 'team-b';
 let connected = false;
 let events;
@@ -174,10 +180,19 @@ document.addEventListener('close', event => {
 // 零社区账号的快照里 rooms 是空数组:与未登录一样拿示例频道垫底(被零社区引导页盖住),免得界面没有可选中的频道
 function rooms() { return state.rooms?.length ? state.rooms : localizedInitialRooms(lang); }
 function members() { return state.members || demoMembers(); }
-function roomName(id) { return rooms().find(room => room.id === id)?.name || ''; }
+let indexedRooms, roomById;
+function roomFor(id) {
+  const list = rooms();
+  if (list !== indexedRooms) {
+    indexedRooms = list;
+    roomById = new Map(list.map(room => [room.id, room]));
+  }
+  return roomById.get(id);
+}
+function roomName(id) { return roomFor(id)?.name || ''; }
 // 本社区的身份组定义(看不到的私密组服务端已剔除);权限判断一律带上它
 const groupDefs = () => state.groups || [];
-const roomOf = member => rooms().find(room => room.id === member?.room);
+const roomOf = member => roomFor(member?.room);
 const canMoveMember = member => member.room && canModerate(state.member, member, roomOf(member), groupDefs(), 'move', rooms());
 const moveTarget = (member, room) => member.room !== room.id && canMoveTo(state.member, member, room, state.guild, rooms());
 const moveMember = (member, room) => api('/api/moderate', { member, action: 'move', room }).catch(error => notify(error.message));
@@ -395,14 +410,25 @@ function renderTree() {
   const showCounts = canSeeCounts(self, state.guild);
   // 持「管理频道」能力的在桌面端可拖动频道行(移动与同级排序;触屏用右键菜单的上移 / 下移与频道设置的所属上级)
   const dragRooms = Boolean(self && !coarse && hasPerm(self, 'manageRooms', groupDefs()));
-  // 收起后人数标显示整支(本频道 + 各级子频道)的合计;频道与成员都是服务端按本人视角裁剪过的,看不到的不计入
-  const countTree = room => {
-    const ids = new Set([room.id, ...roomDescendants(room.id, rooms()).map(kid => kid.id)]);
-    return members().filter(member => ids.has(member.room)).length;
-  };
+  const occupantsByRoom = new Map();
+  for (const member of members()) {
+    if (!member.room) continue;
+    if (!occupantsByRoom.has(member.room)) occupantsByRoom.set(member.room, []);
+    occupantsByRoom.get(member.room).push(member);
+  }
+  const kidsByParent = new Map();
+  for (const room of rooms()) {
+    const parent = room.parent || '';
+    if (!kidsByParent.has(parent)) kidsByParent.set(parent, []);
+    kidsByParent.get(parent).push(room);
+  }
+  // 折叠时沿子树汇总人数和未读,只遍历当前可见的频道数据。
+  const kidsOf = room => kidsByParent.get(room.id) || [];
+  const countTree = room => kidsOf(room).reduce((n, kid) => n + countTree(kid), occupantsByRoom.get(room.id)?.length || 0);
+  const hasUnread = room => (readableRoom(room) && unreadLabel(room.id)) || kidsOf(room).some(hasUnread);
   const row = (room, depth) => {
-    const occupants = members().filter(member => member.room === room.id);
-    const kids = sortRooms(rooms().filter(item => item.parent === room.id));
+    const occupants = occupantsByRoom.get(room.id) || [];
+    const kids = sortRooms(kidsOf(room));
     const open = !collapsed.has(room.id);
     const count = open ? occupants.length : countTree(room);
     // 未读:本频道显示条数;折叠后子频道有未读时只加粗
@@ -438,9 +464,24 @@ function renderTree() {
     }
     return { key: `branch:${room.id}`, html: `<div class="branch" style="--depth:${depth}"></div>`, children };
   };
-  patchRows($('#channels'), sortRooms(rooms().filter(room => !room.parent)).map(room => row(room, 0)));
+  patchRows($('#channels'), sortRooms(kidsByParent.get('') || []).map(room => row(room, 0)));
   renderMobile();
 }
+
+const memberSearch = $('#member-search');
+const clearSearch = $('#member-search-clear');
+memberSearch.oninput = renderRoster;
+clearSearch.onclick = () => {
+  memberSearch.value = '';
+  memberSearch.focus();
+  renderRoster();
+};
+memberSearch.onkeydown = event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    clearSearch.click();
+  }
+};
 
 // 右侧成员:按身份分组,在线优先(Discord 式)
 function renderRoster() {
@@ -453,28 +494,31 @@ function renderRoster() {
   setText(count, showCount ? `${online}/${list.length}` : '');
   const countTip = showCount ? tr('app.roster.count', { online, total: list.length }) : '';
   if (count.dataset.tip !== countTip) count.dataset.tip = countTip;
-  const order = Object.keys(roles);
-  const sorted = [...list].sort((a, b) => (b.online - a.online) || order.indexOf(a.role) - order.indexOf(b.role));
-  let lastGroup;
-  const rows = [];
-  for (const member of sorted) {
-    const group = member.online ? member.role : 'offline';
-    if (group !== lastGroup) {
-      const label = member.online ? roleLabel(member.role) : tr('app.status.offline');
-      const size = sorted.filter(item => (item.online ? item.role : 'offline') === group).length;
-      rows.push({ key: `group:${group}`, html: `<div class="role-group">${label}${showCount ? ` — ${size}` : ''}</div>` });
-      lastGroup = group;
-    }
-    const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
-    // 社区开了「成员列表不显示他人所在频道」时,他人只显示说话态或在线 / 离线;频道树与同频道语音仍按 member.room
-    const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
-    const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
-    const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${recordMark(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
-    const cls = `member-row ${member.online ? '' : 'offline'}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}`;
-    const drag = canDragMember(member) ? ' draggable="true"' : '';
-    const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
-    rows.push({ key: `member:${member.id}`, html });
+  const query = memberSearch.value.trim().toLowerCase();
+  clearSearch.hidden = !memberSearch.value;
+  const groups = new Map([...Object.keys(roles), 'offline'].map(role => [role, []]));
+  for (const member of list) {
+    if (query && !member.name.toLowerCase().includes(query) && !fullName(member).toLowerCase().includes(query)) continue;
+    groups.get(member.online ? member.role : 'offline').push(member);
   }
+  const rows = [];
+  for (const [group, matches] of groups) {
+    if (!matches.length) continue;
+    const label = group === 'offline' ? tr('app.status.offline') : roleLabel(group);
+    rows.push({ key: `group:${group}`, html: `<div class="role-group">${label}${showCount ? ` — ${matches.length}` : ''}</div>` });
+    for (const member of matches) {
+      const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
+      // 社区开了「成员列表不显示他人所在频道」时,他人只显示说话态或在线 / 离线;频道树与同频道语音仍按 member.room
+      const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
+      const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
+      const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${recordMark(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
+      const cls = `member-row ${member.online ? '' : 'offline'}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}`;
+      const drag = canDragMember(member) ? ' draggable="true"' : '';
+      const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
+      rows.push({ key: `member:${member.id}`, html });
+    }
+  }
+  if (query && !rows.length) rows.push({ key: 'empty', html: `<p class="empty">${tr('app.roster.noMatches')}</p>` });
   patchRows($('#members'), rows);
 }
 
@@ -564,7 +608,7 @@ function selectRosterTab(tab) {
     button.setAttribute('aria-selected', String(button === tab));
     button.tabIndex = button === tab ? 0 : -1;
   }
-  for (const node of document.querySelectorAll('#members, .roster-tip, .roster .legend')) node.hidden = logs;
+  for (const node of document.querySelectorAll('#members, .roster-search, .roster-tip, .roster .legend')) node.hidden = logs;
   $('#roster-logs-panel').hidden = !logs;
   if (logs) loadRosterLogs();
   else {
@@ -595,6 +639,43 @@ let blockedNoticeRoom = null;
 let mobileVoice = '';
 // 上次报给服务端的闭麦 / 闭听(语音频道|闭麦|闭听,见 renderVoice 末尾);离开语音或断线时清空
 let reportedVoiceState = '';
+// 网络详情与信号格共用语音引擎已有的采样。
+const netPop = $('#voice-net-pop');
+function closeNet() {
+  netPop.hidden = true;
+  $('[data-action="voice-net"]')?.setAttribute('aria-expanded', 'false');
+}
+function renderNet() {
+  if (netPop.hidden) return;
+  const button = $('[data-action="voice-net"]');
+  if (!button) return closeNet();
+  const info = voice.connectionSummary();
+  const sfu = info ? info.mode === 'sfu' : state.sfu;
+  const status = sfu ? tr(info?.connected ? 'app.net.connected' : 'app.net.connecting') : `${info?.connected ?? 0}/${info?.total ?? 0}`;
+  const value = (n, unit) => n == null ? '–' : `${n} ${unit}`;
+  const rows = [
+    [sfu ? 'app.net.sfu' : 'app.net.mesh', status],
+    ['app.net.path', info?.loss == null ? '–' : tr(info.relay ? 'app.probe.relay' : 'app.voice.direct')],
+    ['app.net.rtt', value(info?.rtt, 'ms')],
+    ['app.net.jitter', value(info?.jitter, 'ms')],
+    ['app.net.loss', info?.loss == null ? '–' : `${(info.loss * 100).toFixed(1)}%`],
+    ['app.net.receive', value(info?.inKbps?.toFixed(1), 'kbps')],
+    ['app.net.send', value(info?.outKbps?.toFixed(1), 'kbps')],
+  ];
+  setHtml(netPop, rows.map(([label, text]) => `<span>${tr(label)}</span><strong>${text}</strong>`).join(''));
+  button.setAttribute('aria-expanded', 'true');
+  const rect = button.getBoundingClientRect();
+  netPop.style.left = `${Math.max(8, Math.min(rect.right - netPop.offsetWidth, innerWidth - netPop.offsetWidth - 8))}px`;
+  netPop.style.top = `${Math.max(8, Math.min(rect.top, innerHeight) - netPop.offsetHeight - 8)}px`;
+}
+window.addEventListener('resize', renderNet);
+document.addEventListener('pointerdown', event => {
+  if (!netPop.hidden && !event.target.closest('#voice-net-pop, [data-action="voice-net"]')) closeNet();
+});
+document.addEventListener('keydown', event => {
+  if (!netPop.hidden && event.key === 'Escape') closeNet();
+});
+
 // 语音相关:左下个人面板 + 频道舞台 + 底部按住说话栏
 function renderVoice() {
   const selectedRoom = rooms().find(room => room.id === selected) || rooms()[0];
@@ -705,7 +786,10 @@ function renderVoice() {
   const awayLabel = awayVoice && `${awayVoice.guildName} · ${awayVoice.roomName}`;
   const roomLabel = awayVoice ? `<button class="sb-room sb-home" type="button" data-action="voice-home" title="${esc(tr('app.guilds.voiceHome', { name: awayLabel }))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(awayLabel)}</span></button>`
     : self?.room ? `<span class="sb-room" title="${esc(roomName(self.room))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(roomName(self.room))}</span></span>` : '';
-  setHtml($('#voice-link'), voiceRoom ? `${roomLabel}<span class="sb-net">${modeTag}${blockedTag || serverQuality ? `<span class="sb-quality">${blockedTag || serverQuality}</span>` : ''}${listenPill}</span><button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}</button>` : '');
+  const network = blockedTag ? `${modeTag}<span class="sb-quality">${blockedTag}</span>` :
+    `<button type="button" data-action="voice-net" aria-controls="voice-net-pop" aria-label="${tr('app.net.details')}" aria-expanded="false">${modeTag}${serverQuality ? `<span class="sb-quality">${serverQuality}</span>` : ''}</button>`;
+  setHtml($('#voice-link'), voiceRoom ? `${roomLabel}<span class="sb-net">${network}${listenPill}</span><button class="panel-btn hang" type="button" data-action="leave" title="${tr('app.voice.leave')}" aria-label="${tr('app.voice.leave')}">${icon('hangup')}</button>` : '');
+  renderNet();
 
   // 按住说话栏
   if (self && !targets.includes(target)) target = targets[0] || '';
@@ -776,13 +860,35 @@ setInterval(fillMicTime, 1000);
 let translatedTerm;
 // 上次写进 document.title 的标题:只在变了时写(作战通知闪烁标题时不被每次重画打断);重新翻译页面会把 <title> 换回产品名,需重写
 let shownTitle;
-function render() {
+// 增量事件立即更新状态和语音,同一帧只绘制一次。主动重画会直接消费最新状态。
+let renderFrame;
+const dirtyFields = new Set();
+function scheduleRender(previous, next) {
+  for (const key of Object.keys(next)) {
+    if (previous[key] !== next[key]) dirtyFields.add(key);
+  }
+  if (previous.member?.role !== next.member?.role || previous.member?.groups?.join() !== next.member?.groups?.join()) dirtyFields.add('permissions');
+  if (renderFrame === undefined) renderFrame = requestAnimationFrame(() => {
+    renderFrame = undefined;
+    render(dirtyFields);
+    dirtyFields.clear();
+  });
+}
+function render(dirty) {
+  if (renderFrame !== undefined) {
+    cancelAnimationFrame(renderFrame);
+    renderFrame = undefined;
+    dirtyFields.clear();
+  }
+  const changed = (...keys) => !dirty || keys.some(key => dirty.has(key));
   const term = termFor(lang, state.guild);
   if (term !== translatedTerm) {
     translatedTerm = term;
     shownTitle = undefined;
     time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     joinedDate = new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'numeric', day: 'numeric' });
+    monthDay = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric' });
+    fullDate = new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'short', day: 'numeric' });
     document.documentElement.lang = lang;
     translatePage(document, lang, { term });
     renderLegend();
@@ -791,8 +897,8 @@ function render() {
     if ($('#guild-dialog').open) $('#guild-intro-view').textContent = state.guild.intro || tr('app.guild.noIntro');
   }
   renderDmDot();
-  const current = rooms().find(room => room.id === selected) || rooms()[0];
-  selected = current.id;
+  const current = roomFor(selected) || rooms()[0];
+  selectRoom(current.id);
   const self = state.member;
   const guildName = $('#guild-name');
   setText(guildName, state.label);
@@ -821,10 +927,8 @@ function render() {
   $('#dm-open').toggleAttribute('hidden', !self || Boolean(state.account?.temp));
   $('#chat-form .attach').toggleAttribute('hidden', Boolean(state.account?.temp));
   for (const section of ['account', 'overlay']) $(`#settings-nav [data-section="${section}"]`).hidden = Boolean(state.account?.temp);
-  $('#invites-open').toggleAttribute('hidden', !state.invites);
-  $('#sidebar-invite').toggleAttribute('hidden', !state.invites);
-  renderInvites();
-  renderBotTokens();
+  if (changed('invites', 'rooms', 'guild', 'permissions') || ($('#guild-dialog').open && changed('members', 'member'))) renderInvites();
+  if (changed('botTokens', 'guild')) renderBotTokens();
   // 旧版无密码账号:提示设置用户名和密码(用 EVE 等外部身份登录的账号不提示,可随时在「账号与安全」补设)
   if (state.account && !state.account.temp && !state.account.hasPassword && !state.account.identities.length && !promptedAccount) {
     promptedAccount = true;
@@ -853,19 +957,23 @@ function render() {
   const placeholder = tr('app.chat.input', { room: current.name });
   if (input.placeholder !== placeholder) input.placeholder = placeholder;
   // 先渲染公屏并同步已读,频道树就不会闪一下未读数
-  renderMessages();
-  syncReads();
+  const chat = selected !== renderedMessageRoom || changed('messages', 'rooms', 'reads', 'guild', 'permissions');
+  if (chat) {
+    renderMessages();
+    syncReads();
+  }
   renderBulk();
-  renderTree();
-  renderRoster();
+  const people = changed('members', 'member', 'rooms', 'guild', 'groups', 'altUserIds', 'superAdmin');
+  if (people || chat) renderTree();
+  if (people) renderRoster();
   renderVoice();
   renderPip();
-  renderBans();
-  renderLogs();
+  if (changed('bans', 'guild')) renderBans();
+  if (changed('logs', 'guild')) renderLogs();
   renderGuildHub();
-  renderAdminDialog();
+  if (changed('superAdmin')) renderAdminDialog();
   renderTyping();
-  renderAlerts();
+  if (changed('alerts', 'webhooks', 'rooms', 'guild', 'groups', 'member') || $('#alerts-dialog').open) renderAlerts();
 }
 
 // 监听 / 旁听的透明标识(只在转发模式下有):本频道在听谁、谁在听本频道,频道里的人都看得到
@@ -889,7 +997,7 @@ $('#room-listen-bar').onclick = event => {
   if (detail) notify(detail);
   if (!source) return;
   stopTalk();
-  selected = source;
+  selectRoom(source);
   render();
 };
 
@@ -1044,7 +1152,6 @@ function unreadSummary() {
   }
   return { count, mention };
 }
-const hasUnread = room => Boolean((readableRoom(room) && unreadLabel(room.id)) || rooms().some(kid => kid.parent === room.id && hasUnread(kid)));
 
 const pendingReads = new Map();
 const sentReads = new Map();
@@ -1080,7 +1187,10 @@ function syncReads() {
   }
 }
 window.addEventListener('focus', syncReads);
-document.addEventListener('visibilitychange', syncReads);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && renderFrame !== undefined) render();
+  else syncReads();
+});
 
 // 没贴底时有新消息:浮出「跳到最新」
 function renderJump(list, button, count) {
@@ -1195,9 +1305,23 @@ function messageBody(message) {
 
 function messageRows(messages, oldest, empty, dividerAt = Infinity) {
   const rows = [];
+  const today = new Date(Date.now() + clockOffset);
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const dateKey = date => `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+  let lastDay;
   let divided = false;
   const tool = (action, name, label) => `<button class="ghost-icon" type="button" data-action="${action}" title="${label}" aria-label="${label}">${icon(name)}</button>`;
   for (const [index, message] of messages.entries()) {
+    const date = new Date(message.at);
+    const day = dateKey(date);
+    const newDay = day !== lastDay;
+    if (newDay) {
+      const label = day === dateKey(today) ? tr('app.chat.today') : day === dateKey(yesterday) ? tr('app.chat.yesterday')
+        : (date.getFullYear() === today.getFullYear() ? monthDay : fullDate).format(date);
+      rows.push({ key: `date:${day}`, html: `<div class="date-divider"><span>${label}</span></div>` });
+      lastDay = day;
+    }
     // 系统事件(录音开始 / 停止):紧凑居中的一行,没有回复、回应、复制、删除;昵称过长时截断昵称,动作文字始终完整
     if (message.system) {
       const name = members().find(member => member.id === message.author)?.name || message.authorName;
@@ -1214,7 +1338,7 @@ function messageRows(messages, oldest, empty, dividerAt = Infinity) {
     const author = members().find(member => member.id === message.author)
       || { id: message.author, name: message.authorName || tr('app.member.left'), role: null, nameColor: '', left: true };
     const previous = messages[index - 1];
-    const continued = !previous?.system && previous?.author === message.author && previous.room === message.room && message.at - previous.at <= 5 * 60_000;
+    const continued = !newDay && !previous.system && previous.author === message.author && previous.room === message.room && message.at - previous.at <= 5 * 60_000;
     if (!divided && message.at > dividerAt && message.author !== state.member?.id) {
       divided = true;
       rows.push({ key: 'divider', html: `<div class="new-divider"><span>${tr('app.chat.newMessages')}</span></div>` });
@@ -1255,6 +1379,7 @@ function renderMessages(keepPosition = false) {
   if (state.member && readable && !older.has(selected)) older.set(selected, []);
   // 进入频道(或换账号)时记下已读位置,本次停留期间分隔线不动;上一个频道展开的历史随之收起
   const entering = selected !== renderedMessageRoom || state.member?.id !== divider.member;
+  if (entering && readable) composers.chat.fit();
   if (entering) historyExpanded.clear();
   const loaded = readable ? channelMessages(selected) : [];
   const messages = readable ? visibleChannelMessages(selected) : [];
@@ -1517,6 +1642,7 @@ new ResizeObserver(([entry]) => {
 function accept(next, incremental = false, reopenedStream = false) {
   // 换人登录 / 退出以账号为准(一个社区都没加入的账号 member 为空,不算退出)
   const accountChanged = state.account?.id !== next.account?.id;
+  const guildChanged = state.guild?.id !== next.guild?.id;
   if (accountChanged || reopenedStream) resumeVoice = null;
   next = acceptVoice(next, accountChanged);
   // 已登录(含靠 Cookie 自动登录)时记下用户名,退出后登录页自动填好
@@ -1529,8 +1655,12 @@ function accept(next, incremental = false, reopenedStream = false) {
     if ([...after].some(id => !before.has(id))) voice.playChannelSound(true);
     if ([...before].some(id => !after.has(id))) voice.playChannelSound(false);
   }
+  if (accountChanged || guildChanged) {
+    memberSearch.value = '';
+    resetDrafts();
+  }
   // 首次加载:选中服务端已放进的频道(频道记忆)或语音所在的频道,都没有时选接待频道;#c= 直达链接优先
-  if (next.guild && !state.member && !pendingRoom) selected = (next.voice?.guildId === next.guild.id ? next.voice.roomId : next.member?.room) || next.guild.reception;
+  if (next.guild && !state.member && !pendingRoom) selectRoom((next.voice?.guildId === next.guild.id ? next.voice.roomId : next.member?.room) || next.guild.reception);
   if (next.guild && next.guild.accent !== state.guild?.accent) localStorage.setItem('rallyvox-accent', next.guild.accent);
   const previousMessages = state.messages;
   // 新到的 @我 消息:不在看这个频道或窗口不在前台时,弹系统通知
@@ -1556,7 +1686,7 @@ function accept(next, incremental = false, reopenedStream = false) {
     noMore.clear();
     typers.clear();
     clearBulk();
-    selected = next.voice?.guildId === next.guild.id ? next.voice.roomId : next.guild.reception;
+    selectRoom(next.voice?.guildId === next.guild.id ? next.voice.roomId : next.guild.reception);
   }
   const previousMember = state.member?.id;
   const enteredRoom = next.member?.room && (state.member?.room !== next.member.room || previousMember !== next.member.id);
@@ -1564,7 +1694,7 @@ function accept(next, incremental = false, reopenedStream = false) {
   // 否则人在 A、界面停在 B,按键说话会被拦下,看起来像功能被锁住。直达链接正等着自动进入时不动(那边自己会选中)
   if (enteredRoom && previousMember === next.member.id && selected !== next.member.room && !pendingJoin) {
     if (held?.mode === 'current') stopTalk();
-    selected = next.member.room;
+    selectRoom(next.member.room);
   }
   if (accountChanged) {
     pendingReads.clear();
@@ -1654,7 +1784,8 @@ function accept(next, incremental = false, reopenedStream = false) {
     autoMic();
   }
   saveHub();
-  render();
+  if (incremental && !accountChanged && !guildChanged && !document.hidden) scheduleRender(previous, next);
+  else render();
 }
 
 // 进语音频道时自动开麦(个人设置可关):只在不会弹授权框时开——浏览器报告已授权,或 Windows 桌面端(客户端直接放行麦克风),
@@ -2105,7 +2236,7 @@ function openPendingRoom() {
     const room = state.rooms.find(item => item.num === pendingRoom);
     pendingRoom = 0;
     if (room) {
-      selected = room.id;
+      selectRoom(room.id);
       pendingJoin = room.id;
       notify(tr('app.room.located', { room: room.name }));
     } else notify(tr('err.roomMissing'));
@@ -2400,7 +2531,7 @@ function bindForm(id, callback, close = true) {
     const submit = form.querySelector('[type=submit]');
     submit.disabled = true;
     try {
-      await callback(Object.fromEntries(new FormData(form)));
+      if (await callback(Object.fromEntries(new FormData(form))) === false) return;
       form.reset();
       if (close) form.closest('dialog')?.close();
     } catch (error) {
@@ -2669,7 +2800,7 @@ $('#channels').onclick = event => {
         { action: 'room-cancel', label: tr('ui.cancel'), icon: 'win-close' },
       ], event.clientX, event.clientY);
     }
-    selected = join;
+    selectRoom(join);
     render();
     return enterRoom(join);
   }
@@ -2683,7 +2814,7 @@ $('#channels').onclick = event => {
   if (room) {
     // 换个频道看:停掉本频道讲话;正按着的喊话 / 广播不受影响
     if (selected !== room && held?.mode === 'current') stopTalk();
-    selected = room;
+    selectRoom(room);
     render();
     $(`[data-room="${room}"]`)?.focus();
     // 双击频道直接进入(YY 习惯)
@@ -2889,7 +3020,7 @@ function menuItems(member) {
       items.push({ action: 'q-remove', label: tr('app.queue.removeMember'), icon: 'mic-off' });
     }
   }
-  if (!member.temp && canChangeRole(self, member, room, rooms().find(item => item.id === member.scope), rooms())) items.push({ action: 'role', label: tr('app.member.role'), icon: 'badge' });
+  if (!member.temp && canChangeRole(self, member, room, roomFor(member.scope), rooms())) items.push({ action: 'role', label: tr('app.member.role'), icon: 'badge' });
   // 身份组:MA 及以上可设;持「分配身份组」能力的只能给权力低于自己的人设(社区里还没有任何组时不出现;能动哪些组由弹窗与服务端按 canAssignGroup 判断)
   if (!member.temp && (isGlobal(self.role) || (canAssignAnyGroup(self, groupDefs()) && canOutrank(self, member, groupDefs()))) && state.groups?.length) items.push({ action: 'groups', label: tr('app.member.groups'), icon: 'users' });
   if (canModerate(self, member, room, groupDefs(), 'mute', rooms())) {
@@ -3362,13 +3493,13 @@ $('#context-menu').onclick = async event => {
     // 手机「进语音」确认抽屉的两项:切过去(与桌面端双击一样先选中),或只看这个频道的聊天;「取消」不带动作,关掉菜单即可
     if (action === 'room-switch' || action === 'room-chat') {
       if (selected !== id && held?.mode === 'current') stopTalk();
-      selected = id;
+      selectRoom(id);
       render();
       return action === 'room-chat' ? setTab('chat') : enterRoom(id);
     }
     if (action === 'room-share') {
       if (selected !== id && held?.mode === 'current') stopTalk();
-      selected = id;
+      selectRoom(id);
       render();
       return openShare();
     }
@@ -3464,6 +3595,14 @@ const onAction = async event => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (action === 'settings') return openUserSettings();
   if (action === 'voice-blocked') return notify(tr('app.voice.blockedTip'));
+  if (action === 'voice-net') {
+    // 手机语音条也监听模式和信号格的点击,看详情时不同时拉起控制台。
+    event.stopImmediatePropagation();
+    if (!netPop.hidden) return closeNet();
+    hideTooltip();
+    netPop.hidden = false;
+    return renderNet();
+  }
   // 状态栏下拉:说话模式、定向喊话目标(复用右键菜单样式)
   if (action === 'talk-mode') {
     const ptt = settings.mode !== 'vad';
@@ -3912,7 +4051,7 @@ const ctx = {
   get lang() { return lang; }, set lang(value) { lang = value; },
   get state() { return state; }, set state(value) { state = value; },
   get joinedDate() { return joinedDate; },
-  get selected() { return selected; }, set selected(value) { selected = value; },
+  get selected() { return selected; }, set selected(value) { selectRoom(value); },
   get translatedTerm() { return translatedTerm; }, set translatedTerm(value) { translatedTerm = value; },
   get dm() { return dm; },
   get typingSent() { return typingSent; }, set typingSent(value) { typingSent = value; },
@@ -3932,7 +4071,7 @@ const {
     micError,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
-  composers, clearDraft, updateMessage, removeMessage,
+  composers, clearDraft, switchDraft, resetDrafts, updateMessage, removeMessage,
 } = Object.assign(ctx, initComposer(ctx));
 const {
   renderAlerts, receiveAlert, receiveAlertResponse,

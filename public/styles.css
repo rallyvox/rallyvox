@@ -254,6 +254,7 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 @container (width < 231px) {
   .roster .side-head { gap: 0; padding-inline: 6px 2px; }
   .roster-tabs button { gap: 2px; padding-inline: 2px; font-size: var(--fs-xs); }
+  #roster-members-tab:lang(en) { flex-direction: column; justify-content: center; gap: 0; line-height: 1.2; }
 }
 .count { font-weight: 500; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .channels { flex: 1; overflow: auto; padding: 6px 6px 12px; }
@@ -434,6 +435,12 @@ kbd { flex: none; padding: 0 5px; border: 1px solid var(--line); border-bottom-w
 .talk-button.active kbd { color: var(--green-strong); }
 
 /* ===== 右侧成员列表(按马甲分组) ===== */
+.roster-search { display: flex; align-items: center; flex: none; gap: 6px; margin: 8px 10px 0; padding: 0 6px 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); }
+.roster-search:focus-within { border-color: var(--green); }
+.roster-search > svg { flex: none; width: 14px; height: 14px; }
+#member-search { flex: 1; min-width: 0; height: 32px; padding: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: var(--fs-sm); }
+#member-search::-webkit-search-cancel-button { display: none; }
+#member-search-clear { flex: none; width: 24px; height: 24px; }
 .members { flex: 1; overflow: auto; padding: 4px 6px 12px; }
 #roster-logs-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 #roster-logs-scope { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
@@ -926,6 +933,11 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .sb-quality { display: flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; }
 /* 模式标识与信号格的外壳:桌面与手机语音条上不参与排版,只在手机的语音控制台里排成一行(见 mobile.css) */
 .sb-net { display: contents; }
+[data-action="voice-net"] { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; }
+[data-action="voice-net"]:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
+#voice-net-pop { position: fixed; z-index: 40; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; width: min(248px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+#voice-net-pop strong { color: var(--text); text-align: right; }
+#voice-net-pop > :first-child { color: var(--text); font-weight: 600; }
 
 /* 我正在旁听别的频道:状态栏里一颗胶囊,点一下全部停止 */
 .listen-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--text); white-space: nowrap; }
@@ -1058,7 +1070,9 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .room-link.unread .name { color: var(--text); font-weight: 700; }
 .unread-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--green); color: #fff; font-size: var(--fs-xs); font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
 .unread-count.mention { background: var(--danger, #e5484d); }
-.new-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--green); font-size: var(--fs-xs); font-weight: 600; }
+.new-divider, .date-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--green); font-size: var(--fs-xs); font-weight: 600; }
+.date-divider { color: var(--muted); }
+.date-divider::before, .date-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .new-divider::before { content: ''; flex: 1; border-top: 1px solid var(--green); }
 .new-divider + .message { margin-top: 0; }
 .composer { position: relative; }

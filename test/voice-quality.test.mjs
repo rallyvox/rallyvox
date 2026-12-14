@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+// 只调用统计方法,不启动浏览器音频设备和轮询定时器。
+Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null } });
+const { Voice } = await import('../public/voice.js');
+const peer = quality => ({ pc: { connectionState: 'connected' }, quality });
+
+test('SFU 多槽位按采样间隔计算音频收发码率,首帧不估算', t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const sfu = peer(null);
+  const voice = Object.assign(Object.create(Voice.prototype), { state: { sfu: 2 }, sfu });
+  const stats = n => new Map([
+    ['one', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 1000 * n, packetsReceived: 98 * n, packetsLost: 2 * n, jitter: 0.005 }],
+    ['two', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 2000 * n, packetsReceived: 100 * n, jitter: 0.012 }],
+    ['out', { type: 'outbound-rtp', kind: 'audio', bytesSent: 1234 * n }],
+    ['video', { type: 'outbound-rtp', kind: 'video', bytesSent: 50000 * n }],
+    ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
+    ['pair', { remoteCandidateId: 'remote', currentRoundTripTime: 0.024 }],
+    ['remote', { candidateType: 'relay' }],
+  ]);
+  voice.readStats(sfu, stats(1));
+  assert.equal(voice.connectionSummary().inKbps, null);
+  assert.equal(voice.connectionSummary().outKbps, null);
+  now += 1500;
+  voice.readStats(sfu, stats(2));
+  assert.deepEqual(voice.connectionSummary(), { mode: 'sfu', connected: 1, total: 1, rtt: 24, jitter: 12, loss: 0.01, relay: true, inKbps: 16, outKbps: 6.6 });
+});
+
+test('直连只汇总已连接对端,分别取最差质量、合计码率和任一中继', () => {
+  const peers = new Map();
+  const voice = Object.assign(Object.create(Voice.prototype), { peers });
+  assert.equal(voice.connectionSummary(), null);
+  peers.set('a', peer({ rtt: 48, jitter: 2, loss: 0.02, relay: true, inKbps: 4, outKbps: 2.5 }));
+  peers.set('b', peer({ rtt: 36, jitter: 6, loss: 0.05, relay: false, inKbps: 8, outKbps: 3.5 }));
+  peers.set('c', { pc: { connectionState: 'disconnected' }, quality: { rtt: 200, inKbps: 30 } });
+  assert.deepEqual(voice.connectionSummary(), { mode: 'mesh', connected: 2, total: 3, rtt: 48, jitter: 6, loss: 0.05, relay: true, inKbps: 12, outKbps: 6 });
+});

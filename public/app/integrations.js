@@ -39,6 +39,7 @@ export function initIntegrations(ctx) {
 
   // 外部接口令牌(频道所有者与站长):列表只有前缀,明文只在创建后显示一次
   function renderBotTokens() {
+    if (!$('#guild-dialog').open) return;
     $('#bot-token-section').hidden = !ctx.state.botTokens;
     // 不是频道所有者或站长(含被降级、移交)时隐藏整块,并清掉令牌列表与刚生成的明文,不留旧数据在屏幕上
     if (!ctx.state.botTokens) {
