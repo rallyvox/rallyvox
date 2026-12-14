@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { createInterface } from 'node:readline';
 import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank } from '../public/model.js';
-import { guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, roomView, sfuBin, sfuSlots, tell } from './core.mjs';
+import { eventRaw, guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, roomView, sfuBin, sfuSlots, streams, tell } from './core.mjs';
 
 // 成员 id → 收听槽位 [说话者 id | null, ...]
 export const voiceSlots = new Map();
 export const voiceRouteKeys = new Map();
+const pendingVoiceSlots = new Map();
+let slotTimer = null;
 const sfuWaiting = new Map();
 let sfuProcess = null;
 let sfuRequest = 0;
@@ -85,6 +87,7 @@ export function startSfu() {
     sfuProcess = null;
     voiceSlots.clear();
     voiceRouteKeys.clear();
+    pendingVoiceSlots.clear();
     for (const resolve of sfuWaiting.values()) resolve(null);
     sfuWaiting.clear();
     setTimeout(startSfu, delay).unref();
@@ -110,6 +113,7 @@ export function stopSfu() {
 
 // 断开某人的转发连接并清掉其收听槽位(挂到 core 的 voiceHooks.drop)
 export function dropVoice(memberId) {
+  pendingVoiceSlots.delete(memberId);
   voiceSlots.delete(memberId);
   voiceRouteKeys.delete(memberId);
   sfuSend({ op: 'drop', peer: memberId });
@@ -146,9 +150,22 @@ function scheduleHoldExpiry(at) {
   holdTimer?.unref();
 }
 
+export function flushVoiceSlots() {
+  clearTimeout(slotTimer);
+  slotTimer = null;
+  if (!pendingVoiceSlots.size) return;
+  const frames = new Map();
+  for (const [id, slots] of pendingVoiceSlots) {
+    const key = slots.join();
+    if (!frames.has(key)) frames.set(key, `event: voice-slots\ndata: ${JSON.stringify({ slots })}\n\n`);
+    for (const stream of streams.get(id) || []) eventRaw(stream, 'voice-slots', frames.get(key));
+  }
+  pendingVoiceSlots.clear();
+}
+
 // 按谁在说话计算每个收听者的槽位:能听到的说话者按优先级取前 N(喊话 / 广播优先,其次身份高,再次先开口);
 // 已在槽位里的说话者位置不动,变化时通知转发服务与本人
-export function routeVoice() {
+export function routeVoice(withNotify = false) {
   if (!sfuBin) return;
   const speakers = [];
   // 粘滞者:刚因安静停麦、槽位还留着的人。每次重算都在这里校验(没过期、没换频道、仍有发言权),
@@ -158,43 +175,67 @@ export function routeVoice() {
   for (const [id, spot] of presence) {
     if (!spot.talking && spot.slotHoldUntil) {
       const g = guildData(spot.guildId);
-      const holder = g?.members.find(item => item.id === id);
-      const room = g?.rooms.find(item => item.id === spot.room);
+      const holder = g?.memberById.get(id);
+      const room = g?.roomById.get(spot.room);
       if (spot.slotHoldUntil > now && spot.slotHoldRoom === spot.room && holder && room && canSpeakIn(holder, roomView(room), g.rooms)) {
         holders.push({ id, guildId: spot.guildId, room: spot.room, talking: 'current', until: spot.slotHoldUntil });
       } else spot.slotHoldUntil = 0;
       continue;
     }
     // 按说话者语音所在社区的身份计算
-    const g = spot.talking && guildData(spot.guildId);
-    const member = g?.members.find(item => item.id === id);
+    if (!spot.talking) continue;
+    const g = guildData(spot.guildId);
+    const member = g?.memberById.get(id);
     // 优先发言者(喊话 / 分层喊话 / 广播,或开着优先发言的频道管理者)和指挥(MA 及以上、该频道管理者)固定转发,不参与转发服务的音量竞争
-    const room = member && g.rooms.find(item => item.id === spot.room);
+    const room = member && g.roomById.get(spot.room);
     if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups, g.rooms) || isGlobal(member.role) || Boolean(room && manages(member, room, g.rooms)) });
   }
   speakers.sort((a, b) => (a.talking === 'current') - (b.talking === 'current') || rank(a.role) - rank(b.role) || a.since - b.since);
   // 粘滞者排在所有正在说话的人之后(槽位满了就让位),彼此间刚停麦的优先;不固定转发,指挥也一样
   holders.sort((a, b) => b.until - a.until);
   scheduleHoldExpiry(holders.length ? Math.ceil(Math.min(...holders.map(holder => holder.until)) / 1000) * 1000 : Infinity);
-  const candidates = [...speakers, ...holders];
+  const byGuild = new Map();
+  for (const speaker of [...speakers, ...holders]) {
+    if (!byGuild.has(speaker.guildId)) byGuild.set(speaker.guildId, []);
+    byGuild.get(speaker.guildId).push(speaker);
+  }
+  let batch = '';
+  const empty = Array(sfuSlots).fill(null);
+  const emptyKey = empty.join() + '|';
   for (const [id, spot] of presence) {
-    const g = guildData(spot.guildId);
-    // 组内喊话按收听者在语音所在社区持有的身份组判断:漏带 groups 会让转发模式下谁都听不到组内喊话
-    const listenerMember = g?.members.find(item => item.id === id);
-    const listener = { id, room: spot.room, listening: spot.listening || [], groups: listenerMember?.groups || [] };
-    const rooms = g?.rooms || [];
-    // 严格按社区隔离:只转发同一社区的说话者(别的社区的全员广播也听不到);
-    // 粘滞槽位只留给同频道的人;经监听 / 旁听跨频道听到的不占粘滞
-    const chosen = candidates.filter(speaker => speaker.guildId === spot.guildId && (speaker.until ? speaker.id !== id && speaker.room === spot.room : canHear(speaker, listener, rooms))).slice(0, sfuSlots).map(speaker => speaker.id);
-    const before = voiceSlots.get(id) || Array(sfuSlots).fill(null);
-    const slots = before.map(speaker => chosen.includes(speaker) ? speaker : null);
-    for (const speaker of chosen) if (!slots.includes(speaker)) slots[slots.indexOf(null)] = speaker;
-    const pinned = speakers.filter(speaker => speaker.pinned && slots.includes(speaker.id)).map(speaker => speaker.id);
-    const key = slots.join() + '|' + pinned.join();
+    const candidates = byGuild.get(spot.guildId);
+    let slots = empty;
+    let key = emptyKey;
+    const pinned = [];
+    if (candidates) {
+      const g = guildData(spot.guildId);
+      const listener = { id, room: spot.room, listening: spot.listening, groups: g.memberById.get(id)?.groups };
+      const chosen = new Set();
+      for (const speaker of candidates) {
+        // 粘滞只留给同频道的人,不占用跨频道监听与旁听的槽位。
+        const audible = speaker.until ? speaker.id !== id && speaker.room === spot.room : canHear(speaker, listener, g.rooms);
+        if (!audible) continue;
+        chosen.add(speaker.id);
+        if (speaker.pinned) pinned.push(speaker.id);
+        if (chosen.size === sfuSlots) break;
+      }
+      // 原槽位优先保留,剩余说话者按优先级填空。
+      slots = (voiceSlots.get(id) || empty).map(peer => chosen.delete(peer) ? peer : null);
+      let index = 0;
+      for (const peer of chosen) {
+        while (slots[index] !== null) index++;
+        slots[index++] = peer;
+      }
+      key = slots.join() + '|' + pinned.join();
+    }
     if (key === voiceRouteKeys.get(id)) continue;
     voiceRouteKeys.set(id, key);
     voiceSlots.set(id, slots);
-    sfuSend({ op: 'route', peer: id, slots, pinned });
-    tell(id, 'voice-slots', { slots });
+    pendingVoiceSlots.set(id, slots);
+    batch += JSON.stringify({ op: 'route', peer: id, slots, pinned }) + '\n';
   }
+  if (!batch) return;
+  sfuProcess?.stdin.write(batch);
+  // offer 与粘滞到期也会独立重算,不能等下一次状态广播。
+  if (!withNotify) slotTimer ??= setTimeout(flushVoiceSlots, 10);
 }

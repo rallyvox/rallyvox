@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { activeClients, baseDomain, body, clearClient, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, recentVoice, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, text, userById, validHost, voiceHooks, who } from './server/core.mjs';
-import { dropVoice, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
+import { activeClients, baseDomain, body, clearClient, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, eventRaw, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, recentVoice, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, text, userById, validHost, voiceHooks, who } from './server/core.mjs';
+import { dropVoice, flushVoiceSlots, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
 import * as rooms from './server/rooms.mjs';
@@ -13,7 +13,7 @@ import * as alerts from './server/alerts.mjs';
 import * as integrations from './server/integrations.mjs';
 
 // 挂接语音转发钩子并启动转发服务(未配置 SFU_BIN 则退回网状直连)
-Object.assign(voiceHooks, { route: routeVoice, drop: dropVoice });
+Object.assign(voiceHooks, { route: routeVoice, drop: dropVoice, flushSlots: flushVoiceSlots });
 if (sfuBin) startSfu();
 
 // 路由表:各领域模块导出「路径 → 处理函数」。early 在解析请求体之前分发(键为「方法 路径」);
@@ -285,7 +285,7 @@ async function handle(req, res) {
     if (wanted && member.lastGuildId !== wanted) persistUser(member.id, { lastGuildId: wanted });
     openView(res, member.id, viewId);
     notify();
-    const heartbeat = setInterval(() => event(res, 'ping', {}), 15_000);
+    const heartbeat = setInterval(() => eventRaw(res, 'ping', 'event: ping\ndata: {}\n\n'), 15_000);
     res.on('close', () => {
       clearInterval(heartbeat);
       sent.delete(res);
