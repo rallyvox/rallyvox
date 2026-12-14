@@ -626,9 +626,13 @@
           <button type="button" data-section="guilds"><svg aria-hidden="true"><use href="#i-users"/></svg><span class="truncate" data-i18n="ui.adminGuilds"></span></button>
         </nav>
         <div class="hub-body">
-          <!-- 概览与运维:统计、音频转发运行状态、在线备份(立即备份 / 下载快照)、最近运行异常 -->
+          <!-- 概览与运维:统计、服务版本、音频转发运行状态、在线备份(立即备份 / 下载快照)、最近运行异常 -->
           <section class="hub-pane" data-pane="overview">
             <div class="admin-stats" id="admin-stats"></div>
+            <div class="hub-section">
+              <h3 data-i18n="ui.adminServer"></h3>
+              <div class="admin-kv" id="admin-server"></div>
+            </div>
             <div class="hub-section">
               <h3 data-i18n="ui.adminSfu"></h3>
               <div class="admin-kv" id="admin-sfu"></div>

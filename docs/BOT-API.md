@@ -174,7 +174,8 @@ Content-Type: application/json
 
 ```json
 {
-  "version": "0.1.0", "node": "v24.11.0", "uptimeSec": 3600,
+  "version": "0.8.7", "build": "a1b2c3d", "builtAt": "2026-12-14T08:00:00Z",
+  "node": "v24.11.0", "uptimeSec": 3600,
   "memoryMb": { "rss": 64, "heapUsed": 28 },
   "counts": { "members": 120, "online": 45, "inVoice": 38, "streams": 45, "overlays": 4, "rooms": 12 },
   "sfu": { "enabled": true, "running": true, "workers": 4, "port": 3479, "restarts": 0, "lastExitCode": null, "lastExitAt": null,
@@ -186,6 +187,7 @@ Content-Type: application/json
 }
 ```
 
+- `version` 是服务端包版本号。同一版本的热修可用 `build` 区分（提交哈希前 7 位小写或自定义构建标识，缺失时为 `dev`）。`builtAt` 为构建时间（官方镜像使用 UTC ISO 8601），未记录时为 `null`。
 - `counts`:只统计令牌所属社区。`members` 注册成员数;`online` 在线成员数;`inVoice` 在本社区语音频道里的人数;`streams` 实时连接数;`overlays` OBS 叠加页连接数;`rooms` 频道数。
 - `sfu`:`enabled` 是否配置了 `SFU_BIN`;`running` 转发服务是否就绪;`workers` / `port` 工作线程数与起始 UDP 端口;`restarts` 本次启动以来异常退出的次数;`lastExitCode` 最近一次的退出码(被信号结束时为 `null`);`stats` 是各工作线程最近一次统计(每 5 秒一帧)的合计——连接数、每秒收 / 发的音频包数、每秒收到的 UDP 包数,以及 `droppedMedia`(这 5 秒里因积压丢弃的跨线程语音批次数,正常为 0,持续大于 0 说明转发服务过载,要加 CPU 或减少同时说话的人),还没收到统计或转发服务刚退出时为 `null`。
 - `sfu.stats.fleetProtect` 表示是否开启舰队保护。`protectLevel` 为各工作线程上报的普通发言路数上限中的最小值，任一统计帧未提供数字时为 `null`。`protectRooms` 为各线程受保护房间数之和。`protectDrops` 和 `cmdIngressSaved` 分别为最近 5 秒内保护机制丢弃的媒体包数和入站拥塞时保住的优先包数。三项求和时缺失值按 0 计。

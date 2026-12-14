@@ -1,10 +1,9 @@
 // 外部集成:EVE 同步与 SSO 回调、外部管理 Bot API(/api/v1/*)、一次性激活、外部接口令牌
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
 import { activeSeconds, hasSeeRule, holdsReception, isGlobal, levelOf, maxGroups, roles, roomDescendants, ruleGroups, scopeFits } from '../public/model.js';
-import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, requestOrigin, secure, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, requestOrigin, secure, serverBuildInfo, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { alertActive, publishAlert } from './alerts.mjs';
 import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
@@ -180,7 +179,6 @@ setInterval(() => {
 
 // ===== 外部管理 Bot API(/api/v1/*):Bearer 令牌鉴权,供 Alliance Auth、SeAT、Neucore 等外部系统调用 =====
 const botScopes = ['members:read', 'members:write', 'alerts:write', 'ops:read', 'audit:read'];
-const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 // Bot 只能授予这些身份;OW / VP / MA 既不能授予,也不能被 Bot 降级或移出
 const botRoles = ['ca', 'ca2', 'member', 'vip', 'guest'];
 const botProtected = role => ['owner', 'vp', 'ma'].includes(role);
@@ -226,7 +224,7 @@ function diagnostics(g) {
     turnInfo().partial && { id: 'turn_partial', level: 'warn', detail: 'only one of TURN_URLS and TURN_SECRET is set; relay is disabled' },
   ].filter(Boolean);
   return {
-    version, node: process.version, uptimeSec: Math.floor(process.uptime()),
+    ...serverBuildInfo(), node: process.version, uptimeSec: Math.floor(process.uptime()),
     memoryMb: { rss: Math.round(memory.rss / 1_048_576), heapUsed: Math.round(memory.heapUsed / 1_048_576) },
     counts: { members: g.members.length, online: [...streams.keys()].filter(id => ids.has(id)).length, inVoice: [...presence.values()].filter(spot => spot.guildId === g.id).length,
       streams: count(streams), overlays: count(overlays), rooms: g.rooms.length },

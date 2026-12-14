@@ -1,5 +1,6 @@
 // 核心:配置与存储、在线态与推送、HTTP / 安全通用工具(各领域模块只依赖本文件、sfu.mjs 与 public/model.js)
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
@@ -7,6 +8,15 @@ import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf } from '../public/model.js';
 import { canBanMembers, canManageInvites, canRecordVoice, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
+
+export const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+export function serverBuildInfo(env = process.env) {
+  const sha = String(env.RALLYVOX_BUILD_SHA || '').trim();
+  const build = /^[0-9a-f]{7,40}$/i.test(sha) ? sha.slice(0, 7).toLowerCase() : /^[a-z0-9._-]{1,24}$/i.test(sha) ? sha : 'dev';
+  const raw = String(env.RALLYVOX_BUILD_TIME || '').trim();
+  const builtAt = raw && raw.length <= 40 && !Number.isNaN(Date.parse(raw)) ? raw : null;
+  return { version, build, builtAt };
+}
 
 export const host = process.env.HOST || '127.0.0.1';
 export const port = Number(process.env.PORT || 7419);

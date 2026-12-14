@@ -1,0 +1,59 @@
+name: 问题反馈 / Bug report
+description: 报告可复现的问题或语音故障。 / Report a bug or voice issue.
+body:
+  - type: input
+    id: client
+    attributes:
+      label: 客户端与版本 / Client and version
+      placeholder: Web (browser + version), Windows (安装版 / installed, 便携版 / portable), macOS or Android + version
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: 服务端版本与构建号 / Server version and build
+      description: |
+        站长管理 → 概览与运维 / Server admin → Overview & ops
+        或查看 / Or check `sudo rallyvox status` or `GET /api/v1/diagnostics` (`version`, `build`).
+      placeholder: v0.8.7 / a1b2c3d（无法查看请写未知 / enter unknown if unavailable）
+    validations:
+      required: true
+  - type: textarea
+    id: voice
+    attributes:
+      label: 网络与语音链路 / Network and voice
+      description: 点击底部信号格打开「语音连接详情」。 / Click the signal bars at the bottom to open Voice connection details.
+      placeholder: 直连或 TURN 中继 / Direct or TURN, RTT (ms), 丢包率 / packet loss (%), 房间约几人 / approximate room size
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: 按顺序描述操作和出现频率。 / List the actions in order and how often this happens.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果 / Expected result
+      placeholder: 你预期会发生什么？ / What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际现象 / Actual result
+      placeholder: 描述现象和报错。 / Describe what happened and any error messages.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志或截图 / Logs or screenshots
+      placeholder: 仅附脱敏后的相关片段。 / Attach only relevant, redacted excerpts.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私检查 / Privacy check
+      options:
+        - label: 我已移除 OWNER_CODE、API 令牌、邮箱密码和私人域名/IP。 / I removed OWNER_CODE, API tokens, email passwords and private domains/IPs.
+          required: true

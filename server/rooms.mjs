@@ -9,7 +9,7 @@ import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, r
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
 import { listenMax, memberMax, roomMax } from './core.mjs';
-import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearClient, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, recentVoice, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearClient, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, recentVoice, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, serverBuildInfo, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
@@ -1143,6 +1143,7 @@ function adminOverview(user) {
   const voice = new Map();
   for (const spot of presence.values()) voice.set(spot.guildId, (voice.get(spot.guildId) || 0) + 1);
   return {
+    server: serverBuildInfo(),
     stats: { guilds: data.guilds.length, users: data.users.length, online: streams.size, inVoice: presence.size },
     system: { defaultGuildId: defaultGuildId(), siteName: data.system.siteName || '', allowUserCreateGuild: data.system.allowUserCreateGuild === true, envAllowUserCreateGuild: process.env.ALLOW_USER_CREATE_GUILD === '1',
       maxGuildsPerUser: data.system.maxGuildsPerUser, requireEmailVerify: data.system.requireEmailVerify === true, envRequireEmailVerify: process.env.SMTP_REQUIRE_VERIFY === '1',

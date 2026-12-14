@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 提问与建议 / Questions and suggestions
+    url: https://github.com/rallyvox/rallyvox/discussions
+    about: 到讨论区提问、交流或建议新功能。 / Ask questions or suggest features in Discussions.

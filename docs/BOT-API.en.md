@@ -192,7 +192,8 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
 
 ```json
 {
-  "version": "0.1.0", "node": "v24.11.0", "uptimeSec": 3600,
+  "version": "0.8.7", "build": "a1b2c3d", "builtAt": "2026-12-14T08:00:00Z",
+  "node": "v24.11.0", "uptimeSec": 3600,
   "memoryMb": { "rss": 64, "heapUsed": 28 },
   "counts": { "members": 120, "online": 45, "inVoice": 38, "streams": 45, "overlays": 4, "rooms": 12 },
   "sfu": {
@@ -207,6 +208,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
 }
 ```
 
+- `version` is the server package version. Hotfixes can share a version. Use `build` to distinguish them (the first seven characters of the commit SHA in lowercase, a custom build ID, or `dev` if unavailable). `builtAt` is the build time (UTC ISO 8601 for official images) or `null` if unavailable.
 - `counts`: this token's community only. Registered `members`, `online` members, `inVoice` users in this community's voice channels, active SSE `streams`, OBS `overlays`, and `rooms`.
 - `sfu`: whether `SFU_BIN` is configured (`enabled`), currently `running`, `workers` count, base UDP `port`, abnormal `restarts` since boot, `lastExitCode` (`null` if terminated by signal), and aggregated 5-second packet `stats` (`null` until first frame or right after exit). `stats.droppedMedia` counts cross-worker voice batches dropped in that 5-second window because the SFU fell behind; it is normally 0, and a sustained non-zero value means the SFU is overloaded (add CPU or reduce simultaneous speakers).
 - `sfu.stats.fleetProtect` reports whether fleet protection is enabled. `protectLevel` is the lowest ordinary-speaker limit reported by any worker, or `null` if a report lacks a numeric limit. `protectRooms` sums the protected room counts across workers. `protectDrops` counts media packets dropped by protection and `cmdIngressSaved` counts priority packets spared from ingress drops in the latest 5-second window. The three sums treat missing counters as zero.

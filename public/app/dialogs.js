@@ -1205,7 +1205,7 @@ export function initDialogs(ctx) {
   function clearAdmin() {
     adminRun++;
     adminView = null;
-    for (const id of ['#admin-stats', '#admin-sfu', '#admin-backup', '#admin-errors', '#admin-guild-list']) setHtml($(id), '');
+    for (const id of ['#admin-stats', '#admin-server', '#admin-sfu', '#admin-backup', '#admin-errors', '#admin-guild-list']) setHtml($(id), '');
     $('#admin-probe-result').hidden = true;
   }
   $('#admin-dialog').addEventListener('close', clearAdmin);
@@ -1233,10 +1233,13 @@ export function initDialogs(ctx) {
   // 发信与中继表单只回填面板保存的值(密码、密钥不回显,已保存时占位提示「留空不修改」);环境变量生效时表单留空,免得一保存就把环境变量的地址抄进面板
   function renderAdmin(view) {
     adminView = view;
-    const { stats, system, smtp, turn, sfu, backup, errors, guilds } = view;
+    const { stats, server, system, smtp, turn, sfu, backup, errors, guilds } = view;
     const time = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     setHtml($('#admin-stats'), [['guilds', stats.guilds], ['users', stats.users], ['online', stats.online], ['inVoice', stats.inVoice]]
       .map(([key, value]) => `<div class="admin-stat"><strong>${value}</strong><small class="truncate">${tr(`app.admin.stat.${key}`)}</small></div>`).join(''));
+    const serverRows = [['app.admin.server.version', `v${server.version}`], ['app.admin.server.build', server.build]];
+    if (server.builtAt) serverRows.push(['app.admin.server.builtAt', new Date(server.builtAt).toLocaleString(ctx.lang)]);
+    setHtml($('#admin-server'), kvHtml(serverRows));
     const sfuRows = [['app.admin.sfu.mode', tr(sfu.mode === 'sfu' ? 'app.admin.sfu.modeSfu' : 'app.admin.sfu.modeMesh')]];
     if (sfu.mode === 'sfu') sfuRows.push(['app.admin.sfu.status', sfu.running ? tr('app.admin.sfu.running') : tr('app.admin.sfu.down', { count: sfu.restarts }), !sfu.running],
       ['app.admin.sfu.workers', sfu.workers], ['app.admin.sfu.port', sfu.port], ['app.admin.sfu.slots', sfu.slots]);

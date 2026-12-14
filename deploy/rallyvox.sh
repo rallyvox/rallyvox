@@ -357,7 +357,31 @@ offer_firewall() {
 # ---------- [1] 运行状态与语音体检 ----------
 show_status() {
   say "安装目录:$DIR" "Directory: $DIR"
-  say "镜像:    $(env_image)" "Image:     $(env_image)"
+  image=$(env_image)
+  say "镜像:    $image" "Image:     $image"
+  # 标签可能已经指向新镜像。优先看现有容器(含停服),尚未创建才看本地标签。
+  container=$(dc ps -q "$SERVICE" 2>/dev/null || true)
+  [ -n "$container" ] || container=$(dc ps -aq "$SERVICE" 2>/dev/null || true)
+  env_format='{{range .Config.Env}}{{println .}}{{end}}'
+  if [ -n "$container" ]; then
+    info=$(docker inspect --format "{{println .Image}}$env_format" "$container" 2>/dev/null || true)
+  else
+    info=$(docker image inspect --format "{{println .Id}}$env_format" "$image" 2>/dev/null || true)
+  fi
+  id=$(printf '%s\n' "$info" | head -n 1)
+  build=$(printf '%s\n' "$info" | sed -n 's/^RALLYVOX_BUILD_SHA=//p')
+  built_at=$(printf '%s\n' "$info" | sed -n 's/^RALLYVOX_BUILD_TIME=//p')
+  if printf '%s\n' "$build" | grep -Eq '^[0-9a-fA-F]{7,40}$'; then
+    build=$(printf '%.7s' "$build" | tr 'A-F' 'a-f')
+  fi
+  digest=''
+  if [ -n "$id" ]; then
+    digest=$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$id" 2>/dev/null || true)
+    [ -n "$digest" ] || digest=$(printf '%.12s' "${id#sha256:}")
+  fi
+  say "构建号:  ${build:-未记录}" "Build:     ${build:-unknown}"
+  say "构建时间:${built_at:-未记录}" "Built at:  ${built_at:-unknown}"
+  say "摘要/ID: ${digest:-未记录}" "Digest/ID: ${digest:-unknown}"
   say "访问地址:https://$(env_get DOMAIN)" "Address:   https://$(env_get DOMAIN)"
   if [ "$PROXY" = caddy ]; then say '接入方式:Caddy 自动 HTTPS' 'Access:    Caddy automatic HTTPS'; else say "接入方式:仅本机 127.0.0.1:$PORT(自有反代)" "Access:    local 127.0.0.1:$PORT (your own proxy)"; fi
   dc ps

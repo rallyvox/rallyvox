@@ -49,6 +49,11 @@ COPY plugins ./plugins
 COPY --from=sfu-builder /build/rallyvox-sfu /usr/local/bin/rallyvox-sfu
 RUN chmod a+rx /usr/local/bin/rallyvox-sfu && chmod -R a-w /app && mkdir -m 700 data && chown node:node data
 
+ARG BUILD_SHA=dev
+ARG BUILD_TIME=
+ENV RALLYVOX_BUILD_SHA=$BUILD_SHA \
+    RALLYVOX_BUILD_TIME=$BUILD_TIME
+
 # 以非 root 用户运行
 USER node
 EXPOSE 7419/tcp 3479-3486/udp

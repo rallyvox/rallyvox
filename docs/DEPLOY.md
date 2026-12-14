@@ -53,7 +53,7 @@ tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
 
 | 编号 | 功能 |
 | --- | --- |
-| 1 | 运行状态与语音体检:镜像、容器、本机探活、音频转发与 TURN 端口监听、本机防火墙、最近备份 |
+| 1 | 运行状态与语音体检:镜像、构建号、构建时间、镜像摘要（本地镜像可显示短 ID）、容器、本机探活、音频转发与 TURN 端口监听、本机防火墙、最近备份 |
 | 2 | 实时日志(Ctrl+C 回到菜单) |
 | 3 | 一键升级到最新正式版:先热备 `pre-upgrade-<时间>.db`,再拉取镜像、重建并等待就绪 |
 | 4 | 立即在线备份(不停服):容器内导出到 `/app/data/backups`,再拷到宿主机 `<安装目录>/backups/` |
@@ -66,6 +66,30 @@ tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
 | 11 | 卸载:仅卸载容器、配置与命令(保留数据卷与备份),或手动输入 `YES` 后彻底清除 |
 
 也可以直达子命令:`rallyvox status`、`logs`、`update`、`backup`、`restore`、`domain`、`turn`、`code`、`restart`、`clean`、`uninstall`。改写 `compose.yaml` 前会留一份 `compose.yaml.bak-<时间>`。
+
+**升级与失败回退**
+
+升级前运行 `sudo rallyvox status`（菜单 1），记下安装目录、当前构建号和镜像摘要。再运行 `sudo rallyvox upgrade`（菜单 3），脚本先热备 `pre-upgrade-<时间>.db`，再拉取镜像、重建容器并等待就绪。备份失败时先排查。升级后再查一次状态，确认构建号并检查登录和语音。
+
+需要回退时，在安装目录中用 `sudoedit .env` 把镜像改为旧版本标签或 `ghcr.io/rallyvox/rallyvox:sha-<旧7位构建号>`。同一版本可能有多次热修，优先用记录的构建号。标准安装使用 `RALLYVOX_IMAGE=`，例如 `RALLYVOX_IMAGE=ghcr.io/rallyvox/rallyvox:sha-a1b2c3d`。仅当自定义 Compose 引用 `${IMAGE}` 时才改 `IMAGE=`。以下以默认安装目录为例，按需替换。
+
+**仅回退镜像**（旧版本能读取当前数据库）。保留升级后的全部数据。
+
+```sh
+cd /opt/rallyvox && sudo docker compose pull && sudo docker compose up -d
+sudo rallyvox status
+```
+
+**回退镜像并恢复数据库快照**（升级异常或需要撤销数据库变更）。同样先改回旧镜像，拉取后直接恢复。恢复会覆盖快照之后的变更。
+
+```sh
+cd /opt/rallyvox && sudo docker compose pull && sudo rallyvox restore
+sudo rallyvox status
+```
+
+菜单 5 可在停服时直接选择宿主机或数据卷内的升级前快照 `pre-upgrade-*.db`（自动更新选 `pre-deploy-*.db`）。确认后脚本停服，将现有数据库另存为卷内的 `before-restore-*.db`，写入快照，清理 `-wal` 和 `-shm`，再启动服务并等待就绪。
+
+确认稳定后，下次恢复正常升级前，把 `.env` 中同一个镜像变量改回 `ghcr.io/rallyvox/rallyvox:stable`。
 
 **手动部署**
 

@@ -53,7 +53,7 @@ tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
 
 | # | Action |
 | --- | --- |
-| 1 | Status and voice health check: image, containers, local health probe, relay / TURN port listeners, local firewall, recent backups |
+| 1 | Status and voice health check: image, build ID, build time, image digest (or short local ID), containers, local health probe, relay / TURN port listeners, local firewall, recent backups |
 | 2 | Live logs (Ctrl+C returns to the menu) |
 | 3 | Upgrade to the latest release: hot backup `pre-upgrade-<time>.db`, pull, recreate, wait until ready |
 | 4 | Back up now without downtime: export inside the container to `/app/data/backups`, then copy to `<install dir>/backups/` on the host |
@@ -66,6 +66,30 @@ tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
 | 11 | Uninstall: containers, config and the command only (data volume and backups kept), or wipe everything after typing `YES` |
 
 Subcommands work too: `rallyvox status`, `logs`, `update`, `backup`, `restore`, `domain`, `turn`, `code`, `restart`, `clean`, `uninstall`. Before rewriting `compose.yaml` it keeps a copy as `compose.yaml.bak-<time>`.
+
+### Upgrade and Rollback
+
+Run `sudo rallyvox status` (menu 1) and record the install directory, current build ID and image digest. Run `sudo rallyvox upgrade` (menu 3). It creates a hot backup named `pre-upgrade-<time>.db` before pulling the image, recreating the containers and waiting for readiness. Resolve any backup failure before proceeding. Check status again, verify the build ID and test sign-in and voice.
+
+To roll back, run `sudoedit .env` in the install directory and select an old version tag or `ghcr.io/rallyvox/rallyvox:sha-<previous-7-character-build>`. Prefer the recorded build ID when hotfixes share a version. Standard installs use `RALLYVOX_IMAGE=`, for example `RALLYVOX_IMAGE=ghcr.io/rallyvox/rallyvox:sha-a1b2c3d`. Change `IMAGE=` only if your custom Compose file references `${IMAGE}`. Replace the default directory below if needed.
+
+**Roll back the image only** if the old version can read the current database. This preserves all changes since the upgrade.
+
+```sh
+cd /opt/rallyvox && sudo docker compose pull && sudo docker compose up -d
+sudo rallyvox status
+```
+
+**Roll back the image and restore a database snapshot** if the upgrade failed or you need to undo database changes. Switch back to the old image as above, then pull and restore directly. This overwrites changes made after the snapshot.
+
+```sh
+cd /opt/rallyvox && sudo docker compose pull && sudo rallyvox restore
+sudo rallyvox status
+```
+
+Menu 5 works even when the service is stopped. Choose the pre-upgrade `pre-upgrade-*.db` snapshot from the host or volume, or `pre-deploy-*.db` for automatic updates. After confirmation the script stops the service, saves the existing database as `before-restore-*.db` in the volume, restores the snapshot, removes the `-wal` and `-shm` files, restarts and waits for readiness.
+
+Once the server is stable, set the same image variable in `.env` back to `ghcr.io/rallyvox/rallyvox:stable` before resuming normal upgrades.
 
 ### Manual Deployment
 
