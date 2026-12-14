@@ -60,14 +60,20 @@
       <header class="p-hero">
         <p class="kicker" data-i18n="hero.kicker">PRIVACY POLICY</p>
         <h1 data-i18n="hero.title">RallyVox 隐私政策</h1>
-        <p class="lead" data-i18n="hero.sub">适用于 RallyVox 桌面端（Windows / macOS / Microsoft Store）、Android 客户端与网页端。最近更新：2026 年 12 月。</p>
+        <p class="lead" data-i18n="hero.sub">本政策适用于 RallyVox 桌面客户端（Windows、macOS、Microsoft Store 版）、Android 客户端、自托管服务端及其网页端，以及公开项目官网 rallyvox.app。最近更新：2026 年 12 月。</p>
       </header>
-      <p class="g-tip"><svg aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="hero.summary">一句话总结：RallyVox 是开源自托管软件，项目方不运营中心化账号服务器，不收集遥测、分析或广告数据，也不向任何第三方出售或共享你的信息。</span></p>
+      <p class="g-tip"><svg aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="hero.summary">RallyVox 客户端与自托管服务端的源码不含任何遥测、分析或广告追踪代码。仅官网 rallyvox.app 使用无 Cookie 的 Cloudflare Web Analytics 汇总页面加载性能与访问概况。这些统计不会影响你的自建语音实例。</span></p>
 
       <div id="privacy-body">
         <section class="g-section">
-          <h2 data-i18n="s1.title">零遥测与开源透明</h2>
-          <p data-i18n="s1.p1">RallyVox 客户端与服务端源码全部以开源协议公开托管于 GitHub，不含广告 SDK、行为统计、崩溃上报追踪器或第三方数据采集组件。</p>
+          <h2 data-i18n="s1.title">客户端与自托管服务端的零遥测承诺</h2>
+          <p data-i18n="s1.p1">RallyVox 客户端与自托管服务端的源码在 GitHub 上开源，源码和发行包均不含遥测、行为分析、广告追踪、崩溃上报或第三方数据采集组件。项目方不运营中心化账号服务器，也不会出售或分享你的个人信息。</p>
+        </section>
+
+        <section class="g-section">
+          <h2 data-i18n="site.title">公开项目官网（rallyvox.app）</h2>
+          <p data-i18n="site.p1">官网的静态介绍页托管在 Cloudflare Pages 上。Cloudflare Web Analytics 通过 static.cloudflareinsights.com/beacon.min.js 加载统计脚本，将页面性能和访问信息上报至 /cdn-cgi/rum。我们仅用汇总数据了解官网访问概况和页面加载速度，不使用追踪 Cookie，也不做跨站画像。</p>
+          <p data-i18n="site.p2">该脚本仅在公开项目官网运行。RallyVox 自托管服务端镜像、网页语音界面、桌面客户端和 Android 客户端均不包含该脚本，包括各自的源码和发行包。</p>
         </section>
 
         <section class="g-section">
@@ -89,7 +95,8 @@
         <section class="g-section">
           <h2 data-i18n="s4.title">麦克风权限与本地频道录音</h2>
           <ul class="g-list">
-            <li data-i18n="s4.li1">麦克风仅在你主动进入语音频道或打开「个人设置 → 本地试麦」时启用，不会在后台静默采集音频；</li>
+            <li data-i18n="s4.li1">只有在你主动进入语音频道或开启「个人设置 → 本地试麦」时，RallyVox 才会启用麦克风。</li>
+            <li data-i18n="s4.mute">在频道内点击「闭麦」会立即停止发送你的声音。为让你按键说话或重新开麦时无需等待，浏览器或客户端可能保留麦克风采集轨道（软闭麦），系统仍可能显示麦克风占用图标。离开语音频道会立即释放麦克风。若麦克风仅用于本地试麦，结束试麦时也会立即释放。</li>
             <li data-i18n="s4.li2">桌面端全局快捷键轮询仅用于检测你绑定的按键说话热键（如 F7 或鼠标侧键），绝不记录或上传键盘输入内容；</li>
             <li data-i18n="s4.li3">频道录音功能在本地混音并保存为本机文件，开始与结束录音均会向频道内所有成员公开提示，不会上传至 RallyVox 项目方。</li>
           </ul>
