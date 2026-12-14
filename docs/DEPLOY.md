@@ -42,7 +42,14 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 
 **宿主机管理菜单 `sudo rallyvox`**
 
-安装脚本会装好 `/usr/local/bin/rallyvox`;老服务器可手动安装:`curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`。它按 `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → 旧版默认目录的顺序找到同时有 `compose.yaml` 与 `.env` 的目录(老服务器零迁移),不带参数进入数字菜单:
+安装脚本会装好 `/usr/local/bin/rallyvox`。**更新容器镜像不会更新宿主机管理脚本**。老服务器手动覆盖一次即可获得停服恢复等修复:
+
+```sh
+tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
+  sudo install -m 755 "$tmp" /usr/local/bin/rallyvox && rm -f "$tmp"
+```
+
+`sudo rallyvox` 按 `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → 旧版默认目录的顺序找到同时有 `compose.yaml` 与 `.env` 的目录(老服务器零迁移),不带参数进入数字菜单:
 
 | 编号 | 功能 |
 | --- | --- |
@@ -50,7 +57,7 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 | 2 | 实时日志(Ctrl+C 回到菜单) |
 | 3 | 一键升级到最新正式版:先热备 `pre-upgrade-<时间>.db`,再拉取镜像、重建并等待就绪 |
 | 4 | 立即在线备份(不停服):容器内导出到 `/app/data/backups`,再拷到宿主机 `<安装目录>/backups/` |
-| 5 | 从历史备份恢复:同时列出宿主机与数据卷里的快照;停服后先把当前库另存为 `before-restore-<时间>.db` 再覆盖 |
+| 5 | 从历史备份恢复(`sudo rallyvox restore`):同时列出宿主机与数据卷里的快照。服务已停止或无法启动时,也可通过临时容器直接列出并恢复卷内备份。停服后先把当前库另存为 `before-restore-<时间>.db` 再覆盖 |
 | 6 | 更换域名 / 在 Caddy 自动 HTTPS 与仅本机端口之间切换 / 更新音频转发公网 IP |
 | 7 | TURN 中继:开关本机 coturn、查看地址与密钥、打印独立中继节点安装命令 |
 | 8 | 查看(默认脱敏)或重置物理恢复码 `OWNER_CODE` |

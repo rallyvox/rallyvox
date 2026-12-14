@@ -276,24 +276,48 @@ backup_now() {
 
 # ---------- [5] 从历史备份恢复:宿主机 $DIR/backups 与容器内 /app/data/backups 的快照一起列出 ----------
 restore_backup() {
-  list=$(mktemp)
-  for file in $(ls -1t "$DIR"/backups/*.db 2>/dev/null || true); do printf 'host %s\n' "$file" >> "$list"; done
-  for file in $(dc exec -T "$SERVICE" sh -c 'ls -1t /app/data/backups/*.db 2>/dev/null' 2>/dev/null || true); do printf 'volume %s\n' "$file" >> "$list"; done
-  if [ ! -s "$list" ]; then
-    rm -f "$list"
+  # 两端用同一段 sh 枚举。先检查目录权限,否则通配符未展开会把读取失败当成空目录。
+  scan='dir=$1
+    [ -x "${dir%/*}" ] || exit 1
+    [ -e "$dir" ] || exit 0
+    [ -d "$dir" ] && [ -r "$dir" ] && [ -x "$dir" ] || exit 1
+    set --
+    for file in "$dir"/*.db; do
+      [ -f "$file" ] && [ ! -L "$file" ] || continue
+      case "$file" in *[[:cntrl:]]*) exit 1 ;; esac
+      set -- "$@" "$file"
+    done
+    if [ "$#" -gt 0 ]; then ls -1t "$@"; fi'
+  host=$(sh -c "$scan" sh "$DIR/backups") || {
+    warn "无法读取宿主机备份目录 $DIR/backups" "Could not read the host backup directory $DIR/backups"
+    return 1
+  }
+  # 探测后容器也可能崩溃,exec 失败时同样改用临时容器。
+  if ! { dc ps --status running --services | grep -Fxq "$SERVICE" &&
+         volume=$(dc exec -T "$SERVICE" sh -c "$scan" sh /app/data/backups < /dev/null); } &&
+     ! volume=$(dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$scan" sh /app/data/backups < /dev/null); then
+    warn '无法读取容器数据卷中的备份目录 /app/data/backups,请检查卷挂载与权限' 'Could not read /app/data/backups in the container data volume. Check the volume mount and permissions.'
+    [ -n "$host" ] || return 1
+    volume=''
+  fi
+  if [ -z "$host" ] && [ -z "$volume" ]; then
     say '还没有任何备份快照' 'No snapshots yet'
     return 0
   fi
-  awk '{ printf "  %2d) %s %s\n", NR, ($1 == "host" ? "[host]  " : "[volume]"), $2 }' "$list"
+  list=$(
+    printf '%s\n' "$host" | sed '/^$/d; s/^/host /'
+    printf '%s\n' "$volume" | sed '/^$/d; s/^/volume /'
+  )
+  printf '%s\n' "$list" | awk '{ printf "  %2d) %s %s\n", NR, ($1 == "host" ? "[host]  " : "[volume]"), substr($0, length($1) + 2) }'
   input '选择要恢复的编号(回车取消)' 'Number to restore (Enter to cancel)'
-  pick=$(awk -v n="$ANSWER" 'NR == n' "$list")
-  rm -f "$list"
+  case "$ANSWER" in ''|0*|*[!0-9]*) return 0 ;; esac
+  pick=$(printf '%s\n' "$list" | awk -v n="$ANSWER" 'NR == n')
   [ -n "$pick" ] || return 0
   where=${pick%% *}
   file=${pick#* }
   confirm "将用 $file 覆盖当前数据库(会先停服并把当前库另存为 before-restore-*.db),确认" "This replaces the current database with $file (the server stops and the current database is saved as before-restore-*.db). Continue" || return 0
   at=$(stamp)
-  dc stop "$SERVICE"
+  dc stop "$SERVICE" || { warn '停服失败,未写入快照' 'Failed to stop the server. The snapshot was not written.'; return 1; }
   # 临时容器(以服务同一用户、同一数据卷)完成:另存当前库 → 写入快照 → 删掉旧的 -wal / -shm
   script='set -e; mkdir -p /app/data/backups; if [ -f /app/data/guild.db ]; then cp /app/data/guild.db "/app/data/backups/before-restore-$1.db"; fi
     if [ "$2" = host ]; then cat > /app/data/guild.db.restore; else cp "$3" /app/data/guild.db.restore; fi
@@ -302,9 +326,12 @@ restore_backup() {
     dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" host < "$file"
   else
     dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" volume "$file" < /dev/null
+  fi || { warn '恢复失败,无法将快照写入数据卷' 'Restore failed. Could not write the snapshot to the data volume.'; return 1; }
+  if ! dc up -d || ! wait_ready; then
+    warn "快照已写入数据卷,原数据库已另存为 /app/data/backups/before-restore-$at.db,但服务未在时限内就绪。请执行 sudo rallyvox logs 排查,必要时可用该备份再次恢复。" \
+      "The snapshot was written to the data volume and the previous database saved as /app/data/backups/before-restore-$at.db, but the server was not ready in time. Run sudo rallyvox logs to investigate and restore that backup if needed."
+    return 1
   fi
-  dc up -d
-  wait_ready || true
   say "✔ 已恢复;原数据库已另存为容器内 /app/data/backups/before-restore-$at.db" "✔ Restored; the previous database was saved as /app/data/backups/before-restore-$at.db in the volume"
 }
 

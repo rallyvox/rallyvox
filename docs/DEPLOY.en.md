@@ -42,7 +42,14 @@ You are signed in afterwards and the setup endpoint is closed for good. With a c
 
 ### Host Management Menu (`sudo rallyvox`)
 
-The installer puts `/usr/local/bin/rallyvox` in place; on older servers install it with `curl -fsSL https://rallyvox.app/rallyvox.sh -o /usr/local/bin/rallyvox && chmod 755 /usr/local/bin/rallyvox`. It finds the install directory (the first of `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → the legacy default directories that has both `compose.yaml` and `.env`, so older servers need no migration) and opens a numbered menu when run without arguments:
+The installer sets up `/usr/local/bin/rallyvox`. **Updating the container image does not update this host script.** On older servers, replace it once to get the fixes for restoring a stopped server:
+
+```sh
+tmp=$(mktemp) && curl -fsSL https://rallyvox.app/rallyvox.sh -o "$tmp" &&
+  sudo install -m 755 "$tmp" /usr/local/bin/rallyvox && rm -f "$tmp"
+```
+
+`sudo rallyvox` finds the install directory (the first of `RV_DIR` → `/etc/rallyvox.dir` → `/opt/rallyvox` → the legacy default directories that has both `compose.yaml` and `.env`, so older servers need no migration) and opens a numbered menu when run without arguments:
 
 | # | Action |
 | --- | --- |
@@ -50,7 +57,7 @@ The installer puts `/usr/local/bin/rallyvox` in place; on older servers install 
 | 2 | Live logs (Ctrl+C returns to the menu) |
 | 3 | Upgrade to the latest release: hot backup `pre-upgrade-<time>.db`, pull, recreate, wait until ready |
 | 4 | Back up now without downtime: export inside the container to `/app/data/backups`, then copy to `<install dir>/backups/` on the host |
-| 5 | Restore from a backup: lists host and volume snapshots; stops the server and saves the current database as `before-restore-<time>.db` first |
+| 5 | Restore from a backup (`sudo rallyvox restore`). Lists host and volume snapshots. Even if the server is stopped or cannot start, a temporary container can list and restore volume backups. After stopping the server, the script saves the current database as `before-restore-<time>.db` before replacing it. |
 | 6 | Change the domain / switch between Caddy HTTPS and local port only / update the relay public IP |
 | 7 | TURN relay: toggle a local coturn, show its address and secret, print the standalone relay installer |
 | 8 | Show (masked by default) or reset the recovery code `OWNER_CODE` |
