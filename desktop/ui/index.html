@@ -2,34 +2,71 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'">
   <title data-i18n="title"></title>
+  <script>document.documentElement.dataset.theme = window.desktop.theme;</script>
   <style>
-    :root { --green: #0284c7; --bar-text: #fff; --bar-hover: #ffffff2e; --close-hover: #e81123; }
-    body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: 48px 1fr; place-items: center; background: #1a1c1f; color: #eee; font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif; }
-    header { place-self: stretch; display: flex; align-items: center; padding-left: 14px; background: var(--green); color: var(--bar-text); user-select: none; }
-    .win-controls { display: flex; align-self: stretch; margin-left: auto; }
-    .win-controls button { display: grid; place-items: center; width: 46px; padding: 0; border-radius: 0; background: transparent; }
-    .win-controls button:hover { background: var(--bar-hover); }
-    #win-close:hover { background: var(--close-hover); }
-    .win-controls svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-    form { width: 340px; display: grid; gap: 12px; }
-    h1 { margin: 0; font-size: 20px; }
-    input { padding: 8px 10px; border: 1px solid #444; border-radius: 6px; background: #111; color: #eee; font: inherit; }
-    button { padding: 8px; border: 0; border-radius: 6px; background: var(--green); color: var(--bar-text); font: inherit; cursor: pointer; }
+    :root {
+      --fs-xs: 12px; --fs-sm: 13px; --fs-md: 15px; --fs-lg: 17px;
+      --green: #0284c7; --green-strong: #38bdf8; --green-soft: #0c2d42; --white: #fff;
+      --bg: #0b0d11; --panel: #141821; --hover: #222937; --line: #323a48;
+      --text: #e8eef6; --muted: #a1aab9; --danger: #f87171;
+      color-scheme: dark; color: var(--text); background: var(--bg);
+      font: var(--fs-md)/1.5 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light; --green-strong: #0369a1; --green-soft: #e0f2fe;
+      --bg: #eef2f6; --panel: #fff; --hover: #e6edf6; --line: #d6dee8;
+      --text: #0f172a; --muted: #5b6472; --danger: #be123c;
+    }
+    * { box-sizing: border-box; scrollbar-width: none; }
+    [hidden], #error:empty { display: none !important; }
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+    header { display: flex; flex: none; align-items: center; padding-left: 14px; font-size: var(--fs-sm); color: var(--muted); user-select: none; }
+    .win-controls { display: flex; margin-left: auto; }
+    .win-controls button { display: grid; place-items: center; width: 46px; border-radius: 0; }
+    #win-close:hover { background: var(--danger); color: var(--white); }
+    button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    main { display: grid; flex: 1; min-height: 0; padding: 16px; place-items: center; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .auth-card { width: min(380px, 100%); max-height: 100%; overflow: auto; border-radius: 16px; background: var(--panel); }
+    .auth-form, #splash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 22px; }
+    .logo { display: block; margin: auto; width: 48px; height: 48px; fill: var(--green); }
+    #i-logo g { fill: var(--white); }
+    h1, h2, p { margin: 0; }
+    h1, #host { font-size: var(--fs-lg); text-align: center; }
+    h2, p, button { font-size: var(--fs-sm); }
+    p, #recent h2, #size { color: var(--muted); }
+    input, button { color: inherit; font-family: inherit; border: 0; border-radius: 8px; min-height: 38px; }
+    input { min-width: 0; padding: 0 12px; background: var(--panel); border: 1px solid var(--line); font-size: inherit; }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+    button { background: transparent; padding: 6px 10px; cursor: pointer; }
+    button:hover { background: var(--hover); }
+    .primary { background: var(--green); color: var(--white); font-weight: 600; }
+    .primary:hover { background: color-mix(in srgb, var(--green), black 12%); }
     button:disabled { opacity: .5; cursor: default; }
-    small { color: #999; }
-    #error { color: #f87171; min-height: 1.5em; margin: 0; }
-    #status { color: #999; margin: 0; }
-    /* 剪贴板里有链接时的一键填入条:不自动填,点了才填 */
-    #clip { display: flex; gap: 6px; padding: 6px 10px; border: 1px dashed #444; background: transparent; color: #bbb; text-align: left; }
-    #clip b { min-width: 0; overflow: hidden; color: #eee; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-    #clip[hidden] { display: none; }
-    /* 唤起链接要换到另一台服务器:说明从哪换到哪,等用户自己点「连接」 */
-    #switch { margin: 0; padding: 8px 10px; border: 1px solid #854d0e; border-radius: 6px; color: #fcd34d; }
+    #switch { padding: 10px; border-radius: 8px; background: var(--green-soft); color: var(--text); overflow-wrap: anywhere; white-space: pre-line; }
+    #cancel, #clip { color: var(--green-strong); }
+    #error { margin: 0 22px 16px; overflow-wrap: anywhere; color: var(--danger); }
+    #clip { display: flex; align-items: center; justify-content: center; gap: 6px; background: var(--green-soft); }
+    #clip span { flex: none; }
+    .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #recent { border-top: 1px solid var(--line); padding: 12px; }
+    #recent h2 { padding: 0 10px 6px; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .row > :first-child { flex: 1; min-width: 0; display: grid; text-align: left; }
+    .row small { font-size: var(--fs-xs); color: var(--muted); }
+    .remove { display: grid; flex: none; place-items: center; color: var(--muted); }
+    .remove:hover { color: var(--danger); }
+    #splash { width: min(480px, 100%); max-height: 100%; overflow: auto; text-align: center; }
+    #actions, #update { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px; }
+    #update { padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+    progress { width: 120px; height: 8px; accent-color: var(--green); }
   </style>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-logo" viewBox="0 0 512 512"><rect width="512" height="512" rx="112"/><g><rect x="123" y="192" width="44" height="128" rx="22"/><rect x="197" y="128" width="44" height="256" rx="22"/><rect x="271" y="160" width="44" height="192" rx="22"/><rect x="345" y="192" width="44" height="128" rx="22"/></g></symbol>
     <symbol id="i-win-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-win-max" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/></symbol>
     <symbol id="i-win-restore" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
@@ -42,93 +79,200 @@
       <button type="button" id="win-close" data-i18n-title="close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
     </div>
   </header>
-  <form id="form">
-    <h1 data-i18n="heading"></h1>
-    <input name="url" required data-i18n-aria-label="address" placeholder="https://voice.example.com" autocomplete="url">
-    <p id="switch" role="alert" hidden></p>
-    <button type="button" id="clip" hidden><span data-i18n="clipboard"></span><b></b></button>
-    <small data-i18n="hint"></small>
-    <button type="submit" data-i18n="connect" disabled></button>
-    <p id="status" role="status" hidden data-i18n="checking"></p>
-    <p id="error" role="alert"></p>
-  </form>
+  <main>
+    <section class="auth-card" id="picker" hidden>
+      <form id="form" class="auth-form">
+        <svg class="logo" aria-label="RallyVox"><use href="#i-logo"/></svg>
+        <h1 data-i18n="heading"></h1>
+        <p data-i18n="hint"></p>
+        <p id="switch" role="alert" hidden></p>
+        <input name="url" required placeholder="voice.example.com" autocomplete="off" spellcheck="false">
+        <button type="button" id="clip" data-i18n-title="clipboard" hidden><b class="truncate"></b><span></span></button>
+        <button type="submit" class="primary" data-i18n="connect" disabled></button>
+        <button type="button" id="cancel" data-i18n="cancel" hidden></button>
+      </form>
+      <p id="error" role="alert"></p>
+      <section id="recent" hidden><h2 data-i18n="recent"></h2></section>
+    </section>
+    <section id="splash" hidden>
+      <svg class="logo" aria-label="RallyVox"><use href="#i-logo"/></svg>
+      <strong class="truncate" id="host"></strong>
+      <p id="status" role="status" data-i18n="connecting"></p>
+      <div id="actions" hidden>
+        <button class="primary" data-i18n="retry" hidden></button>
+        <button data-i18n="switch"></button>
+        <button data-i18n="show" hidden></button>
+        <button data-i18n="exit"></button>
+      </div>
+    </section>
+  </main>
+  <footer id="update" role="status" hidden>
+    <span></span><progress max="100"></progress><span id="size"></span>
+  </footer>
   <script>
-    const dictionaries = window.desktopTranslations;
-    const saved = localStorage.getItem('echo-lang');
-    const lang = Object.hasOwn(dictionaries, saved) ? saved : (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
-    const words = dictionaries[lang];
+    const { desktop, desktopTranslations, __TAURI__: { event, core, window: windows } } = window;
+    const $ = selector => document.querySelector(selector);
+    const lang = desktop.lang || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
+    const words = desktopTranslations[lang];
     document.documentElement.lang = lang;
     for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = words[node.dataset.i18n];
     for (const button of document.querySelectorAll('[data-i18n-title]')) {
       button.title = words[button.dataset.i18nTitle];
       button.setAttribute('aria-label', button.title);
     }
-    for (const node of document.querySelectorAll('[data-i18n-aria-label]')) node.setAttribute('aria-label', words[node.dataset.i18nAriaLabel]);
-
-    const currentWindow = window.__TAURI__.window.getCurrentWindow();
-    const maximize = document.querySelector('#win-max');
-    document.querySelector('#win-min').onclick = () => currentWindow.minimize();
-    maximize.onclick = () => currentWindow.toggleMaximize();
-    document.querySelector('#win-close').onclick = () => currentWindow.close();
-    async function updateMaximize() {
-      const maximized = await currentWindow.isMaximized();
-      maximize.title = maximized ? words.restore : words.maximize;
-      maximize.setAttribute('aria-label', maximize.title);
-      maximize.querySelector('use').setAttribute('href', maximized ? '#i-win-restore' : '#i-win-max');
-    }
-    currentWindow.onResized(updateMaximize);
-    updateMaximize();
-
-    // 提交后由 Rust 补全协议、预检服务器,通过才保存地址并重启到新服务器;没通过留在本页说明原因(错误是词典的键)
-    const form = document.querySelector('#form');
-    const input = form.elements.url;
-    const submit = form.querySelector('[type=submit]');
-    const clip = document.querySelector('#clip');
-    input.oninput = () => {
-      submit.disabled = !input.value.trim();
-      document.querySelector('#error').textContent = '';
-      document.querySelector('#switch').hidden = true;
-    };
-    form.onsubmit = async event => {
-      event.preventDefault();
-      if (submit.disabled) return;
-      submit.disabled = input.readOnly = true;
-      document.querySelector('#status').hidden = false;
-      document.querySelector('#error').textContent = '';
-      try {
-        await window.__TAURI__.core.invoke('connect', { url: input.value.trim() });
-      } catch (error) {
-        document.querySelector('#error').textContent = words[error] || String(error);
-        submit.disabled = input.readOnly = false;
-        document.querySelector('#status').hidden = true;
+    const current = windows.getCurrentWindow();
+    $('header').hidden = desktop.mac;
+    $('#win-close').onclick = () => current.close();
+    $('#win-min').hidden = $('#win-max').hidden = desktop.view === 'splash';
+    if (!desktop.mac && desktop.view === 'picker') {
+      $('#win-min').onclick = () => current.minimize();
+      const maximize = $('#win-max');
+      maximize.onclick = () => current.toggleMaximize();
+      async function updateMaximize() {
+        const maximized = await current.isMaximized();
+        maximize.title = maximized ? words.restore : words.maximize;
+        maximize.setAttribute('aria-label', maximize.title);
+        maximize.querySelector('use').setAttribute('href', maximized ? '#i-win-restore' : '#i-win-max');
       }
-    };
-    // 地址栏为空时看看剪贴板:是 https 链接就在输入框下方给一键填入(不自动填);回到窗口时再看一次
-    async function checkClipboard() {
-      if (input.value.trim()) return clip.hidden = true;
-      const text = (await navigator.clipboard.readText().catch(() => '')).trim();
-      clip.hidden = !/^https:\/\/\S+$/i.test(text);
-      clip.querySelector('b').textContent = clip.title = text;
+      current.onResized(updateMaximize);
+      updateMaximize();
     }
-    clip.onclick = () => {
-      input.value = clip.title;
-      clip.hidden = true;
-      input.oninput();
-      input.focus();
-    };
-    window.addEventListener('focus', checkClipboard);
-    // rallyvox:// 唤起的地址:还没配置过服务器就填好直接连接;要换掉已保存的服务器时只填好并说明从哪换到哪,等用户点「连接」(防钓鱼)
-    if (window.desktopOpen) {
-      input.value = window.desktopOpen;
-      input.oninput();
-      if (!window.desktopReplacing) form.requestSubmit();
-      else {
-        const host = url => new URL(url).host;
-        document.querySelector('#switch').textContent = words.switching.replace('{from}', host(window.desktopReplacing)).replace('{to}', host(window.desktopOpen));
-        document.querySelector('#switch').hidden = false;
-        input.focus();
+
+    event.listen('desktop-theme', ({ payload }) => document.documentElement.dataset.theme = payload);
+    event.listen('desktop-update-state', ({ payload }) => {
+      const { phase, version, percent, downloaded, total, silent } = payload;
+      $('#update').hidden = phase === 'idle' || (phase === 'checking' && silent);
+      if ($('#update').hidden) return;
+      const downloading = phase === 'downloading';
+      const measured = downloading && percent != null;
+      $('#update span').textContent = (phase === 'checking' ? words.updateChecking : words[phase])
+        + (downloading ? ' v' + version : '') + (measured ? ' ' + percent + '%' : '');
+      $('progress').hidden = !measured;
+      if (measured) $('progress').value = percent;
+      const mb = bytes => (bytes / 1048576).toFixed(1);
+      $('#size').textContent = downloading ? mb(downloaded) + (total ? ' / ' + mb(total) : '') + ' MB' : '';
+    }).then(() => event.emit('desktop-update-ready'));
+
+    function splash() {
+      document.title = words.product;
+      $('#host').textContent = $('#host').title = desktop.host;
+      const send = action => core.invoke('splash_action', { action });
+      for (const button of document.querySelectorAll('#actions button')) button.onclick = () => send(button.dataset.i18n);
+      event.listen('desktop-connection', ({ payload: { slow, recovery, legacy } }) => {
+        $('#status').textContent = recovery ? words.recovery : slow ? words.slow : words.connecting;
+        $('#actions').hidden = !slow && !recovery && !legacy;
+        $('[data-i18n=retry]').hidden = !recovery;
+        $('[data-i18n=show]').hidden = !legacy && !recovery;
+      }).then(() => send('ready'));
+    }
+
+    function picker() {
+      const form = $('#form');
+      const input = form.elements.url;
+      const submit = $('[type=submit]');
+      const clip = $('#clip');
+      input.setAttribute('aria-label', words.address);
+      $('#cancel').hidden = !desktop.cancel;
+      $('#cancel').onclick = () => current.close();
+      input.oninput = () => {
+        submit.disabled = !input.value.trim();
+        $('#error').textContent = '';
+        clip.hidden = $('#switch').hidden = true;
+      };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        if (submit.disabled) return;
+        const url = input.value.trim();
+        const host = url.split(/[/?#]/, 1)[0].replace(/:\d+$/, '');
+        if (!url.includes('://') && !host.includes('.') && !/^localhost$|^\[::1\]$/i.test(host) && url !== '::1') {
+          $('#error').textContent = words.bareCode;
+          return;
+        }
+        submit.disabled = input.readOnly = $('#recent').inert = true;
+        submit.textContent = words.checking;
+        try {
+          await core.invoke('connect', { url });
+        } catch (error) {
+          $('#error').textContent = words[error] || String(error);
+          submit.disabled = input.readOnly = $('#recent').inert = false;
+          submit.textContent = words.connect;
+        }
+      };
+
+      const recent = $('#recent');
+      recent.hidden = !desktop.recent.length;
+      for (const { name, origin } of desktop.recent) {
+        const host = new URL(origin).host;
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = '<button><b class="truncate"></b><small class="truncate"></small></button>'
+          + '<button class="remove"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>';
+        const [connect, remove] = row.children;
+        connect.firstChild.textContent = name || host;
+        connect.lastChild.textContent = name ? host : '';
+        connect.title = origin;
+        connect.onclick = () => {
+          input.value = origin;
+          input.oninput();
+          form.requestSubmit();
+        };
+        remove.title = words.remove.replace('{host}', host);
+        remove.setAttribute('aria-label', remove.title);
+        remove.onclick = async () => {
+          try {
+            await core.invoke('forget', { origin });
+            row.remove();
+            recent.hidden = !recent.querySelector('.row');
+          } catch (error) {
+            $('#error').textContent = String(error);
+          }
+        };
+        recent.append(row);
       }
-    } else checkClipboard();
+
+      const hasParam = (url, key) => [url.search, url.hash.slice(1)].some(part => new URLSearchParams(part).getAll(key).some(Boolean));
+      // 整个链接只留在闭包中,不写入提示、title 或 data 属性。
+      async function checkClipboard() {
+        clip.hidden = true;
+        if (input.value.trim()) return;
+        let text;
+        try {
+          text = (await navigator.clipboard.readText()).trim();
+        } catch (error) {
+          if (error.name === 'NotAllowedError') return;
+          throw error;
+        }
+        if (input.value.trim() || !/^https:\/\/\S+$/i.test(text) || !URL.canParse(text)) return;
+        const url = new URL(text);
+        const type = hasParam(url, 'temp') ? words.guest : hasParam(url, 'invite') ? words.invite : words.server;
+        clip.querySelector('b').textContent = url.host;
+        clip.querySelector('span').textContent = '· ' + type;
+        clip.setAttribute('aria-label', words.clipboard + ' ' + url.host + ' · ' + type);
+        clip.onclick = () => {
+          input.value = text;
+          input.oninput();
+          input.focus();
+        };
+        clip.hidden = false;
+      }
+      window.addEventListener('focus', checkClipboard);
+      input.addEventListener('focus', checkClipboard);
+      if (desktop.open) {
+        input.value = desktop.open;
+        input.oninput();
+        if (!desktop.replacing) form.requestSubmit();
+        else {
+          const target = new URL(desktop.open);
+          const change = words.switching.replace('{from}', new URL(desktop.replacing).host).replace('{to}', target.host);
+          $('#switch').textContent = change + '\n' + words.trust + (hasParam(target, 'temp') ? '\n' + words.temporary : '');
+          $('#switch').hidden = false;
+        }
+      } else checkClipboard();
+    }
+
+    $('#' + desktop.view).hidden = false;
+    if (desktop.view === 'splash') splash();
+    else picker();
   </script>
 </body>
 </html>

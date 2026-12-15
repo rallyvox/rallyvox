@@ -1,14 +1,21 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "本地「连接服务器」页面;远程服务器页面的权限在运行时按服务器地址单独授予",
-  "windows": ["main"],
+  "description": "仅本地选服窗可预检连接、删除最近记录",
+  "windows": [
+    "picker"
+  ],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit",
     "core:window:allow-start-dragging",
+    "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
-    "core:window:allow-close",
-    "allow-connect"
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "allow-connect",
+    "allow-forget"
   ]
 }

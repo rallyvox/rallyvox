@@ -8,12 +8,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 #[cfg(target_os = "windows")]
 use webview2_com::{
@@ -29,6 +30,7 @@ use windows::core::{Interface, HSTRING, PWSTR};
 
 use tauri::{
     ipc::CapabilityBuilder,
+    webview::{Color, PageLoadEvent},
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Listener, Manager, Url, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -162,12 +164,29 @@ fn checked(url: Url) -> Result<Url, String> {
     if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
         return Err("unsupportedScheme".into());
     }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("invalidUrl".into());
+    }
     Ok(url)
+}
+
+/// 纯邀请码不能当成单标签主机交给 DNS。URL 解析器会把纯数字改写为 IPv4,须在此之前判断。
+fn bare_code(text: &str) -> bool {
+    if text.is_empty() || text.contains("://") {
+        return false;
+    }
+    let host = text.split(['/', '?', '#']).next().unwrap();
+    let host = host.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(host, |(host, _)| host);
+    !host.contains('.') && !host.eq_ignore_ascii_case("localhost") && host != "[::1]" && text != "::1"
 }
 
 /// 连接页输入的地址:省略协议时补 https://;保留完整路径、查询与 #片段(社区短链、邀请码),供连接后首次打开
 fn parse_target(address: &str) -> Result<Url, String> {
     let text = address.trim();
+    if bare_code(text) {
+        return Err("bareCode".into());
+    }
+    let text = if text == "::1" { "[::1]" } else { text };
     let text = if text.contains("://") { text.to_string() } else { format!("https://{text}") };
     checked(Url::parse(&text).map_err(|_| "invalidUrl".to_string())?)
 }
@@ -205,7 +224,7 @@ fn launch_link() -> Option<Url> {
 }
 
 /// 先看用户配置目录的 server.txt;没有这个文件时再看程序所在目录的 server.txt(IT 预置后打包的便携版,解压即用)。
-/// 用户配置目录里的文件存在但为空(「更换服务器」清空的)时不再回落,否则永远换不掉预置的服务器
+/// 用户配置目录里的文件存在但为空时不再回落,否则永远换不掉预置的服务器
 fn read_server(file: &Path, portable: Option<&Path>) -> Option<Url> {
     let text = match fs::read_to_string(file) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::read_to_string(portable?).ok()?,
@@ -219,16 +238,114 @@ fn saved_server(app: &AppHandle) -> Option<Url> {
     read_server(&config_file(app).ok()?, portable.as_deref())
 }
 
-/// 一次性的「启动时打开的完整地址」:连接成功后写入(保留路径与邀请码),运行中收到的唤起链接也经它交给重启后的新进程;读出即删
-fn open_file(app: &AppHandle) -> tauri::Result<PathBuf> {
-    app.path().app_config_dir().map(|dir| dir.join("open.txt"))
+fn valid_theme(value: &str) -> Option<&'static str> {
+    match value {
+        "light" => Some("light"),
+        "dark" => Some("dark"),
+        _ => None,
+    }
 }
 
-fn take_open(app: &AppHandle) -> Option<Url> {
-    let file = open_file(app).ok()?;
-    let text = fs::read_to_string(&file).ok()?;
-    let _ = fs::remove_file(&file);
-    parse_target(text.trim()).ok()
+fn saved_theme(app: &AppHandle) -> &'static str {
+    app.path().app_config_dir().ok().and_then(|dir| fs::read_to_string(dir.join("theme.txt")).ok())
+        .and_then(|text| valid_theme(text.trim())).unwrap_or("dark")
+}
+
+fn background(theme: &str) -> Color {
+    if theme == "light" { Color(238, 242, 246, 255) } else { Color(11, 13, 17, 255) }
+}
+
+// 50i-1 从片段读访客码。查询中的临时码也移入片段,不随首个 GET 发给服务器。
+fn guest_target(mut url: Url) -> (Url, bool) {
+    let mut hash = url.clone();
+    hash.set_query(url.fragment());
+    let guest = |url: &Url| url.query_pairs().find(|(key, value)| key == "temp" && !value.is_empty()).map(|(_, value)| value.into_owned());
+    let Some(token) = guest(&hash).or_else(|| guest(&url)) else { return (url, false) };
+    let without_guest = |url: &Url| url.query_pairs().filter(|(key, _)| key != "temp")
+        .map(|(key, value)| (key.into_owned(), value.into_owned())).collect::<Vec<_>>();
+    let query = without_guest(&url);
+    url.set_query(None);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    let fragment = without_guest(&hash);
+    hash.set_query(None);
+    hash.query_pairs_mut().append_pair("temp", &token).extend_pairs(fragment);
+    url.set_fragment(hash.query());
+    (url, true)
+}
+
+/// 只在用户确认并通过预检后跨进程传递。访客标记由 URL 推导,不信任文件里的布尔值。
+#[derive(serde::Deserialize, serde::Serialize, Debug)]
+struct Pending {
+    url: Url,
+    confirmed: bool,
+    ephemeral: bool,
+    name: Option<String>,
+}
+
+impl Pending {
+    fn new(url: Url, name: Option<String>) -> Self {
+        let (url, ephemeral) = guest_target(url);
+        Self { url, confirmed: true, ephemeral, name }
+    }
+}
+
+fn take_pending(dir: &Path) -> Result<Option<Pending>, Box<dyn std::error::Error>> {
+    let file = dir.join("pending.json");
+    let bytes = match fs::read(&file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    fs::remove_file(file)?;
+    let pending: Pending = serde_json::from_slice(&bytes)?;
+    if !pending.confirmed {
+        return Ok(None);
+    }
+    Ok(Some(Pending::new(checked(pending.url)?, pending.name)))
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Recent {
+    origin: String,
+    name: Option<String>,
+    last_used: u64,
+}
+
+fn recents(dir: &Path) -> Result<Vec<Recent>, String> {
+    match fs::read(dir.join("servers.json")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+    }
+}
+
+fn write_recents(dir: &Path, items: &[Recent]) -> Result<(), String> {
+    write_config(Ok(dir.join("servers.json")), &serde_json::to_string(items).expect("最近连接"))
+}
+
+fn remove_recent(dir: &Path, origin: &str) -> Result<(), String> {
+    let mut items = recents(dir)?;
+    items.retain(|item| item.origin != origin);
+    write_recents(dir, &items)
+}
+
+fn remember(dir: &Path, target: &Pending, change_default: bool) -> Result<(), String> {
+    if target.ephemeral {
+        return Ok(());
+    }
+    let origin = target.url.origin().ascii_serialization();
+    if change_default {
+        write_config(Ok(dir.join("server.txt")), &origin)?;
+    }
+    let mut items = recents(dir)?;
+    let name = target.name.clone().or_else(|| items.iter().find(|item| item.origin == origin)?.name.clone());
+    items.retain(|item| item.origin != origin);
+    let last_used = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+    items.insert(0, Recent { origin, name, last_used });
+    items.truncate(8);
+    write_recents(dir, &items)
 }
 
 fn write_config(file: tauri::Result<PathBuf>, text: &str) -> Result<(), String> {
@@ -237,9 +354,21 @@ fn write_config(file: tauri::Result<PathBuf>, text: &str) -> Result<(), String> 
     fs::write(&file, text).map_err(|e| e.to_string())
 }
 
-/// 连前预检:GET <服务器>/api/state(6 秒超时),回的是 RallyVox 的状态(JSON 对象且带 member 字段)才算通过。
-/// 走系统证书库与系统代理;失败分三类:证书有问题 tls、连不上 unreachable、不是 RallyVox 服务 notRallyvox
-async fn probe(server: &Url) -> Result<(), String> {
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 连前只请求来源下的 /api/state,不带深链参数。通过后仍须等待主窗就绪才保存。
+async fn probe(app: &AppHandle, server: &Url) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    return app.state::<win_probe::Probes>().run(server).await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        http_probe(server).await
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn http_probe(server: &Url) -> Result<Option<String>, String> {
     let failed = |error: reqwest::Error| {
         let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
         while let Some(inner) = source {
@@ -250,12 +379,390 @@ async fn probe(server: &Url) -> Result<(), String> {
         }
         "unreachable".to_string()
     };
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).build().map_err(failed)?;
+    let origin = server.origin();
+    let redirects = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.url().origin() != origin || attempt.previous().len() >= 10 { attempt.stop() } else { attempt.follow() }
+    });
+    let client = reqwest::Client::builder().redirect(redirects).timeout(PROBE_TIMEOUT).build().map_err(failed)?;
     let response = client.get(server.join("/api/state").expect("固定路径")).send().await.map_err(failed)?;
+    if !response.status().is_success() || response.url().origin() != server.origin() {
+        return Err("notRallyvox".into());
+    }
     let body = response.bytes().await.map_err(failed)?;
-    match serde_json::from_slice::<serde_json::Value>(&body) {
-        Ok(state) if state.get("member").is_some() => Ok(()),
+    state_name(&body)
+}
+
+fn state_name(body: &[u8]) -> Result<Option<String>, String> {
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(state) if state.get("member").is_some() => {
+            let name = [state.get("siteName"), state.pointer("/guild/name")].into_iter().flatten()
+                .filter_map(|name| name.as_str()).map(str::trim).find(|name| !name.is_empty());
+            Ok(name.map(|name| name.chars().take(48).collect()))
+        }
         _ => Err("notRallyvox".into()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_probe {
+    use super::{state_name, Url, PROBE_TIMEOUT};
+    use std::{
+        fs, path::Path, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc, Arc, Mutex},
+        thread, time::{Duration, Instant},
+    };
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
+    use windows::{
+        core::{w, Interface, HSTRING, PCWSTR, PWSTR, Result},
+        Win32::{
+            Foundation::{E_ABORT, E_ACCESSDENIED, E_OUTOFMEMORY, E_POINTER, HWND, WAIT_FAILED},
+            System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+            UI::{Shell::SHCreateMemStream, WindowsAndMessaging::*},
+        },
+    };
+
+    type Outcome = std::result::Result<Option<String>, String>;
+
+    pub(super) fn sweep(root: &Path) -> std::io::Result<()> {
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((pid, seq)) = name.to_str().and_then(|s| s.strip_prefix("rallyvox-probe-"))
+                .and_then(|s| s.split_once('-')) else { continue };
+            let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), seq.parse::<u64>()) else { continue };
+            if pid == std::process::id() || !entry.file_type()?.is_dir() {
+                continue;
+            }
+            if let Err(error) = fs::remove_dir_all(entry.path()) {
+                if !matches!(error.raw_os_error(), Some(2 | 3 | 5 | 32 | 145)) {
+                    eprintln!("无法清理旧预检目录:{error}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sweep_on_start() {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        thread::spawn(|| {
+            if let Err(error) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) } {
+                eprintln!("无法降低清扫线程优先级:{error}");
+            }
+            if let Err(error) = sweep(&std::env::temp_dir()) {
+                eprintln!("无法扫描旧预检目录:{error}");
+            }
+        });
+    }
+
+    // 重启不等浏览器退出,遗留目录由后续启动清扫。
+    #[derive(Default)]
+    pub(super) struct Probes {
+        exiting: Arc<AtomicBool>,
+        threads: Mutex<Vec<thread::JoinHandle<()>>>,
+    }
+
+    impl Probes {
+        pub(super) async fn run(&self, server: &Url) -> Outcome {
+            let origin = server.origin().ascii_serialization();
+            let (tx, mut rx) = tauri::async_runtime::channel(1);
+            {
+                let mut threads = self.threads.lock().unwrap();
+                if self.exiting.load(Ordering::SeqCst) {
+                    return Err("unreachable".into());
+                }
+                threads.retain(|thread| !thread.is_finished());
+                let exiting = self.exiting.clone();
+                threads.push(thread::spawn(move || {
+                    if let Err(error) = isolated(&origin, &exiting, tx) {
+                        eprintln!("WebView2 预检或清理失败:{error}");
+                    }
+                }));
+            }
+            rx.recv().await.ok_or("unreachable")?
+        }
+
+        pub(super) fn detach_for_restart(&self) {
+            self.exiting.store(true, Ordering::SeqCst);
+            self.threads.lock().unwrap().clear();
+        }
+
+        pub(super) fn shutdown(&self) {
+            self.exiting.store(true, Ordering::SeqCst);
+            self.wait_cleanup();
+        }
+
+        pub(super) fn wait_cleanup(&self) {
+            for thread in self.threads.lock().unwrap().drain(..) {
+                thread.join().expect("预检线程异常退出");
+            }
+        }
+    }
+
+    fn isolated(origin: &str, exiting: &AtomicBool, reply: tauri::async_runtime::Sender<Outcome>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("rallyvox-probe-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&dir)?;
+        let result = unsafe { on_sta(origin, &dir, exiting, reply) };
+        // 启动中断时运行时仍可能短暂持有文件。只等本次新建的目录解锁。
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => break,
+                Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 145)) && Instant::now() < until =>
+                    thread::sleep(Duration::from_millis(50)),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        result.map_err(Into::into)
+    }
+
+    // 在 DispatchMessage 返回后才取结果,绝不在 WebView2 回调栈内 Close 或嵌套泵消息。
+    fn wait<T>(rx: mpsc::Receiver<T>, deadline: Instant, exiting: &AtomicBool) -> Result<T> {
+        let mut msg = MSG::default();
+        loop {
+            if exiting.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                return Err(E_ABORT.into());
+            }
+            if let Ok(value) = rx.try_recv() {
+                return Ok(value);
+            }
+            unsafe {
+                if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return Err(E_ABORT.into());
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                } else {
+                    let ms = deadline.saturating_duration_since(Instant::now()).as_millis().min(100) as u32;
+                    if MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED {
+                        return Err(windows::core::Error::from_thread());
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn on_sta(origin: &str, dir: &Path, exiting: &AtomicBool, reply: tauri::async_runtime::Sender<Outcome>) -> Result<()> {
+        let deadline = Instant::now() + PROBE_TIMEOUT;
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let result = CreateWindowExW(Default::default(), w!("STATIC"), PCWSTR::null(), WS_POPUP,
+            0, 0, 1, 1, None, None, None, None).and_then(|hwnd| {
+            let result = create(hwnd, origin, dir, deadline, exiting, reply);
+            DestroyWindow(hwnd)?;
+            result
+        });
+        CoUninitialize();
+        result
+    }
+
+    unsafe fn create(hwnd: HWND, origin: &str, dir: &Path, deadline: Instant, exiting: &AtomicBool,
+                     reply: tauri::async_runtime::Sender<Outcome>) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let ready = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, env| {
+            tx.send(status.and_then(|_| env.ok_or(E_POINTER.into()))).map_err(|_| E_ABORT.into())
+        }));
+        CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(dir.as_os_str()), None, &ready)?;
+        let env = wait(rx, deadline, exiting)??;
+        // 系统策略可能覆盖用户数据目录,绝不在共享配置下创建控制器。
+        let mut folder = PWSTR::null();
+        env.cast::<ICoreWebView2Environment7>()?.UserDataFolder(&mut folder)?;
+        if Path::new(&take_pwstr(folder)) != dir {
+            return Err(E_ACCESSDENIED.into());
+        }
+
+        let (tx, exited) = mpsc::channel();
+        let mut token = 0;
+        env.cast::<ICoreWebView2Environment5>()?.add_BrowserProcessExited(&BrowserProcessExitedEventHandler::create(
+            Box::new(move |_, _| tx.send(()).map_err(|_| E_ABORT.into()))
+        ), &mut token)?;
+        let (tx, rx) = mpsc::channel();
+        let ready = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |status, controller| {
+            tx.send(status.and_then(|_| controller.ok_or(E_POINTER.into()))).map_err(|_| E_ABORT.into())
+        }));
+        env.CreateCoreWebView2Controller(hwnd, &ready)?;
+        let controller = wait(rx, deadline, exiting)??;
+        let result = fetch(&controller, env.clone(), origin, deadline, exiting);
+        // 初始化失败时发送端随栈释放,接收端立即返回 unreachable。取数结束后清理不再影响结果。
+        let _ = reply.try_send(result.unwrap_or_else(|error| {
+            eprintln!("WebView2 预检失败:{error}");
+            Err("unreachable".into())
+        }));
+        controller.Close()?;
+        drop(controller);
+        // 取数已结束。实站从 Close 到浏览器释放目录超过 6 秒,退出时也要继续泵消息。
+        wait(exited, Instant::now() + Duration::from_secs(30), &AtomicBool::new(false))
+    }
+
+    const HTML: &str = r#"<!doctype html><meta charset="utf-8"><script>
+(async () => {
+  const send = data => chrome.webview.postMessage(data);
+  try {
+    const response = await fetch('/api/state', { method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' });
+    const { ok, status, url } = response;
+    if (!ok || !response.body) return send({ ok, status, url, body: '' });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0, body = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 262144) {
+        reader.cancel();
+        return send({ error: 'tooLarge' });
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    send({ ok, status, url, body: body + decoder.decode() });
+  } catch {
+    send({ error: 'network' });
+  }
+})();
+</script>"#;
+    const HEADERS: &str = "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; script-src 'sha256-cpltr5IGJTnMs72bXKkaaYmW6VYO2+vjKDE4MYP/Oeg='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+    #[test]
+    fn verifies_message_origin_and_final_url() {
+        let page = "https://example.org/__rallyvox_probe__";
+        let api = "https://example.org/api/state";
+        let mut data = serde_json::json!({"ok":true,"status":200,"url":api,"body":"{\"member\":null}"});
+        assert_eq!(message(page, page, api, &data), Ok(None));
+        assert_eq!(message(api, page, api, &data).unwrap_err(), "notRallyvox");
+        data["url"] = format!("{api}?next").into();
+        assert_eq!(message(page, page, api, &data).unwrap_err(), "notRallyvox");
+        data["url"] = api.into();
+        data["status"] = 302.into();
+        assert_eq!(message(page, page, api, &data).unwrap_err(), "notRallyvox");
+    }
+
+    fn message(source: &str, page: &str, api: &str, data: &serde_json::Value) -> Outcome {
+        if source != page {
+            return Err("notRallyvox".into());
+        }
+        let body = data["body"].as_str().ok_or("notRallyvox")?;
+        if data["ok"] != true || data["url"] != api || !matches!(data["status"].as_u64(), Some(200..=299)) || body.len() > 262144 {
+            return Err("notRallyvox".into());
+        }
+        state_name(body.as_bytes())
+    }
+
+    unsafe fn fetch(controller: &ICoreWebView2Controller, env: ICoreWebView2Environment, origin: &str,
+                   deadline: Instant, exiting: &AtomicBool) -> Result<Outcome> {
+        controller.SetIsVisible(false)?;
+        let view = controller.CoreWebView2()?;
+        let settings = view.Settings()?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        settings.SetAreDevToolsEnabled(false)?;
+        let mut token = 0;
+        view.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+            args.ok_or(E_POINTER)?.SetHandled(true)
+        })), &mut token)?;
+        view.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            args.ok_or(E_POINTER)?.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)
+        })), &mut token)?;
+        view.cast::<ICoreWebView2_4>()?.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(|_, args| {
+            args.ok_or(E_POINTER)?.SetCancel(true)
+        })), &mut token)?;
+        view.cast::<ICoreWebView2_5>()?.add_ClientCertificateRequested(&ClientCertificateRequestedEventHandler::create(Box::new(|_, args| {
+            args.ok_or(E_POINTER)?.SetCancel(true)
+        })), &mut token)?;
+        view.cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
+            args.ok_or(E_POINTER)?.SetCancel(true)
+        })), &mut token)?;
+
+        let page = format!("{origin}/__rallyvox_probe__");
+        let api = format!("{origin}/api/state");
+        let document = page.clone();
+        view.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let args = args.ok_or(E_POINTER)?;
+            let mut uri = PWSTR::null();
+            args.SetCancel(true)?;
+            args.Uri(&mut uri)?;
+            args.SetCancel(take_pwstr(uri) != document)
+        })), &mut token)?;
+
+        let document = page.clone();
+        let endpoint = api.clone();
+        let mut sent = false;
+        let stream = SHCreateMemStream(Some(HTML.as_bytes())).ok_or(E_OUTOFMEMORY)?;
+        let local = env.CreateWebResourceResponse(&stream, 200, w!("OK"), &HSTRING::from(HEADERS))?;
+        let denied = env.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!("Cache-Control: no-store"))?;
+        view.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        view.add_WebResourceRequested(&WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let args = args.ok_or(E_POINTER)?;
+            // 先拒绝,即便后续 COM 读取失败也不能把虚拟页发往远端。
+            args.SetResponse(&denied)?;
+            let request = args.Request()?;
+            let mut raw = PWSTR::null();
+            request.Uri(&mut raw)?;
+            let uri = take_pwstr(raw);
+            request.Method(&mut raw)?;
+            let get = take_pwstr(raw) == "GET";
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+            args.ResourceContext(&mut context)?;
+            if get && uri == document && context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                args.SetResponse(&local)
+            } else if get && uri == endpoint && !sent && matches!(context,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST) {
+                sent = true;
+                args.SetResponse(None)
+            } else {
+                Ok(())
+            }
+        })), &mut token)?;
+
+        let (tx, rx) = mpsc::channel();
+        let cert = tx.clone();
+        view.cast::<ICoreWebView2_14>()?.add_ServerCertificateErrorDetected(&ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+            args.ok_or(E_POINTER)?.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL)?;
+            cert.send(Err("tls".into())).map_err(|_| E_ABORT.into())
+        })), &mut token)?;
+        // redirect:error 和网络故障在脚本中都表现为 TypeError,且 302 不触发
+        // WebResourceResponseReceived。此实例只放行一次真实请求,从 Network 事件取状态。
+        let (done, enabled) = mpsc::channel();
+        view.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+            done.send(status).map_err(|_| E_ABORT.into())
+        })))?;
+        wait(enabled, deadline, exiting)??;
+        let mut receivers = Vec::new();
+        for name in ["Network.responseReceivedExtraInfo", "Network.loadingFailed"] {
+            let receiver = view.GetDevToolsProtocolEventReceiver(&HSTRING::from(name))?;
+            let failure = tx.clone();
+            receiver.add_DevToolsProtocolEventReceived(&DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                let mut raw = PWSTR::null();
+                args.ok_or(E_POINTER)?.ParameterObjectAsJson(&mut raw)?;
+                let event: serde_json::Value = serde_json::from_str(&take_pwstr(raw)).map_err(|_| E_ABORT)?;
+                let reason = if matches!(event["statusCode"].as_u64(), Some(300..=599)) {
+                    "notRallyvox"
+                } else if event["type"] == "Fetch" {
+                    match event["errorText"].as_str().ok_or(E_ABORT)? {
+                        "net::ERR_ABORTED" => return Ok(()), // 超限时脚本主动取消读取
+                        error if error.starts_with("net::ERR_CERT_") || error.starts_with("net::ERR_SSL_") => "tls",
+                        _ => "unreachable",
+                    }
+                } else {
+                    return Ok(());
+                };
+                failure.send(Err(reason.into())).map_err(|_| E_ABORT.into())
+            })), &mut token)?;
+            receivers.push(receiver);
+        }
+        let url = HSTRING::from(&page);
+        view.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let args = args.ok_or(E_POINTER)?;
+            let mut raw = PWSTR::null();
+            args.Source(&mut raw)?;
+            let source = take_pwstr(raw);
+            args.WebMessageAsJson(&mut raw)?;
+            let data: serde_json::Value = serde_json::from_str(&take_pwstr(raw)).map_err(|_| E_ABORT)?;
+            if source == page && data["error"] == "network" {
+                return Ok(()); // 等待宿主的具体失败事件,避免 JS 报错抢先盖掉重定向或 TLS。
+            }
+            tx.send(message(&source, &page, &api, &data)).map_err(|_| E_ABORT.into())
+        })), &mut token)?;
+        view.Navigate(&url)?;
+        wait(rx, deadline, exiting)
     }
 }
 
@@ -308,37 +815,325 @@ fn allow_permissions(_window: &tauri::WebviewWindow, _server: Option<&Url>) -> t
     Ok(())
 }
 
-/// 主窗口:有服务器地址就直接加载网页(有待打开的完整地址时打开它),否则显示本地「连接服务器」页。
-/// 带着待打开的地址时自动填好:还没配置过服务器就直接连接;要换掉已保存的服务器(replacing)时只填好并说明,等用户点「连接」(防钓鱼)
-fn build_main(app: &AppHandle, server: Option<&Url>, open: Option<&Url>, replacing: Option<&Url>, lang: &str) -> tauri::Result<()> {
-    let url = match server {
-        Some(server) => WebviewUrl::External(open.unwrap_or(server).clone()),
-        None => WebviewUrl::App("index.html".into()),
-    };
-    let mut window = WebviewWindowBuilder::new(app, "main", url);
-    if server.is_none() {
-        // 连接页在离线时也能读取词典；导航到服务器后无需注入。
-        let dictionary = include_str!("../../../public/i18n/desktop.json");
-        let open = serde_json::to_string(&open.map(Url::as_str)).expect("字符串");
-        let replacing = serde_json::to_string(&replacing.map(Url::as_str)).expect("字符串");
-        let dev_origin = app.config().build.dev_url.as_ref().filter(|_| tauri::is_dev())
-            .map(|url| url.origin().ascii_serialization()).unwrap_or_default();
-        window = window.initialization_script(format!(
-            "if (location.protocol === 'tauri:' || location.hostname === 'tauri.localhost' || location.origin === {dev_origin:?}) {{ window.desktopTranslations = {dictionary}; window.desktopOpen = {open}; window.desktopReplacing = {replacing}; }}"
-        ));
+/// 过渡窗只负责显示。地址、重试轮次和计时都由 Rust 持有。
+struct Startup {
+    target: Pending,
+    change_default: bool,
+    boot: Mutex<Boot>,
+}
+
+#[derive(Default)]
+struct Boot {
+    attempt: u64,
+    shown: bool,
+    ready: bool,
+    slow: bool,
+    recovery: bool,
+    legacy: bool,
+}
+
+impl Boot {
+    fn advance(&mut self, attempt: u64, seconds: u8) -> bool {
+        if self.attempt != attempt || self.shown {
+            return false;
+        }
+        match seconds {
+            3 => self.slow = true,
+            4 => self.legacy = true,
+            10 => self.recovery = true,
+            _ => unreachable!(),
+        }
+        true
     }
-    let window = window
-        .title(tray_labels(lang).product)
+}
+
+fn splash_state(app: &AppHandle) {
+    let startup = app.state::<Startup>();
+    let progress = {
+        let boot = startup.boot.lock().unwrap();
+        serde_json::json!({ "slow": boot.slow, "recovery": boot.recovery, "legacy": boot.legacy })
+    };
+    if let Err(error) = app.emit_to("splash", "desktop-connection", progress) {
+        eprintln!("无法更新连接状态:{error}");
+    }
+}
+
+fn start_timer(app: &AppHandle, finished: bool) {
+    let app = app.clone();
+    let attempt = app.state::<Startup>().boot.lock().unwrap().attempt;
+    std::thread::spawn(move || {
+        let deadlines: &[u8] = if finished { &[4] } else { &[3, 10] };
+        let mut previous = 0;
+        for &seconds in deadlines {
+            std::thread::sleep(Duration::from_secs((seconds - previous) as u64));
+            previous = seconds;
+            if !app.state::<Startup>().boot.lock().unwrap().advance(attempt, seconds) {
+                break;
+            }
+            splash_state(&app);
+        }
+    });
+}
+
+/// picker 活跃时即使后台加载完毕也不抢焦点。站外登录与手动放行仅展示页面,不据此更改默认服。
+fn reveal(app: &AppHandle, ready_attempt: Option<u64>) {
+    let startup = app.state::<Startup>();
+    let show = {
+        let mut boot = startup.boot.lock().unwrap();
+        if ready_attempt.is_some_and(|attempt| attempt != boot.attempt || boot.ready) {
+            return;
+        }
+        let show = !boot.shown;
+        boot.shown = true;
+        boot.ready |= ready_attempt.is_some();
+        show
+    };
+    if show {
+        if !app.state::<Picker>().active.load(Ordering::SeqCst) {
+            focus(app, "main");
+        }
+        if let Some(splash) = app.get_webview_window("splash") {
+            if let Err(error) = splash.destroy() {
+                eprintln!("无法关闭过渡窗:{error}");
+            }
+        }
+    }
+    if ready_attempt.is_some() {
+        let dir = app.path().app_config_dir().expect("配置目录");
+        if let Err(error) = remember(&dir, &startup.target, startup.change_default) {
+            eprintln!("无法保存连接记录:{error}");
+        }
+    }
+}
+
+// 全局 event.emit 不携带发送窗口,emitTo 的目标也不能证明来源。仅主窗在文档启动前将三个
+// 50i-1 事件转交受 origin / 窗口双重约束的命令。旧文档发来的迟到 ready 不能结束新一轮重试。
+const MAIN_EVENTS: &str = r#"
+(() => {
+  const { event, core } = window.__TAURI__;
+  const attempt = core.invoke('main_event', { name: 'document' });
+  let reported = false, observer;
+  window.__TAURI__.event = { ...event, async emit(name, payload) {
+    if (name === 'desktop-app-ready') {
+      reported = true;
+      observer?.disconnect();
+    }
+    if (['desktop-app-ready', 'desktop-theme', 'desktop-switch-server'].includes(name)) {
+      await core.invoke('main_event', { name, payload, attempt: await attempt });
+      return;
+    }
+    return event.emit(name, payload);
+  }};
+
+  // 旧服在首屏状态渲染完成后移除 data-boot。新服由页面自己报告,包括可重试的错误页。
+  const legacyReady = () => {
+    if (reported || document.querySelector('#boot-screen') || document.documentElement.dataset.boot !== undefined) return;
+    if (document.querySelector('#auth, #setup, .app')) {
+      window.__TAURI__.event.emit('desktop-app-ready', { kind: 'ready' });
+    }
+  };
+  document.addEventListener('DOMContentLoaded', () => {
+    if (reported || document.querySelector('#boot-screen')) return;
+    const root = document.documentElement;
+    if (root.dataset.boot !== undefined) {
+      observer = new MutationObserver(legacyReady);
+      observer.observe(root, { attributes: true, attributeFilter: ['data-boot'] });
+    } else {
+      legacyReady();
+    }
+  });
+  window.addEventListener('load', legacyReady);
+})();
+"#;
+
+#[tauri::command]
+fn main_event(window: tauri::WebviewWindow, name: String, payload: Option<serde_json::Value>, attempt: Option<u64>) -> Result<u64, String> {
+    let app = window.app_handle();
+    let startup = app.state::<Startup>();
+    if window.label() != "main" || window.url().map_err(|e| e.to_string())?.origin() != startup.target.url.origin() {
+        return Err("invalidUrl".into());
+    }
+    let current = startup.boot.lock().unwrap().attempt;
+    if attempt != Some(current) {
+        return Ok(current);
+    }
+    match name.as_str() {
+        "desktop-app-ready" => match payload.as_ref().and_then(|p| p["kind"].as_str()) {
+            Some("auth" | "setup" | "ready") => reveal(app, attempt),
+            // 50i-1 已画好可重试的错误页,展示但不把失败连接记作成功。
+            Some("error") => reveal(app, None),
+            _ => {}
+        },
+        "desktop-switch-server" if payload.is_none() => open_picker(app),
+        "desktop-theme" => {
+            if let Some(theme) = payload.as_ref().and_then(|p| p.as_str()).and_then(valid_theme) {
+                write_config(app.path().app_config_dir().map(|dir| dir.join("theme.txt")), theme)?;
+                for label in ["splash", "picker"] {
+                    app.emit_to(label, "desktop-theme", theme).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(current)
+}
+
+fn build_main(app: &AppHandle, server: &Url) -> tauri::Result<()> {
+    let startup = app.state::<Startup>();
+    let origin = server.origin();
+    let script = format!("if (window === window.top && location.origin === {:?}) {{ {MAIN_EVENTS} }}", origin.ascii_serialization());
+    start_timer(app, false);
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(startup.target.url.clone()))
+        .initialization_script(script)
+        .visible(false)
+        .background_color(background(saved_theme(app)))
+        .on_page_load(move |window, load| {
+            let app = window.app_handle();
+            if app.state::<Startup>().boot.lock().unwrap().shown {
+                return;
+            }
+            if load.url().origin() != origin {
+                if matches!(load.url().scheme(), "https" | "http") {
+                    reveal(app, None);
+                }
+            } else if load.event() == PageLoadEvent::Finished {
+                start_timer(app, true);
+            }
+        })
+        .title("RallyVox")
         .inner_size(1200.0, 780.0)
         .min_inner_size(720.0, 480.0)
-        // Windows 用网页自绘的标题栏与右上角三键;macOS 保留系统交通灯(全屏、分屏与系统习惯一致),网页隐藏三键
         .decorations(cfg!(target_os = "macos"))
         .shadow(true)
-        // Tauri 2 默认开启原生文件拖放拦截器,Windows WebView2 下会覆盖 OLE IDropTarget,吞掉网页内全部 HTML5 dragover / drop 事件;
-        // 本客户端不使用 tauri://drag-drop,关闭后恢复网页内拖人、拖频道排序与聊天区拖图,且不影响顶栏 data-tauri-drag-region 与悬浮窗 startDragging()
+        // 关闭原生拦截,保留网页内拖人、拖频道排序与聊天区拖图。
         .disable_drag_drop_handler()
         .build()?;
-    allow_permissions(&window, server)
+    allow_permissions(&window, Some(server))
+}
+
+#[derive(Default)]
+struct Picker {
+    active: AtomicBool,
+    generation: AtomicU64,
+}
+
+fn local_page(url: &Url) -> bool {
+    matches!((url.scheme(), url.host_str()), ("tauri", Some("localhost")) | ("http", Some("tauri.localhost")))
+        && url.port().is_none() && matches!(url.path(), "" | "/" | "/index.html")
+}
+
+fn build_local(app: &AppHandle, label: &str, open: Option<&Url>, replacing: Option<&Url>) -> Result<(), String> {
+    let theme = saved_theme(app);
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let mut data = serde_json::json!({
+        "theme": theme, "lang": fs::read_to_string(dir.join("lang.txt")).ok().and_then(|text| valid_lang(&text)),
+        "mac": cfg!(target_os = "macos"), "view": label,
+    });
+    if label == "picker" {
+        data["recent"] = serde_json::json!(recents(&dir)?);
+        data["open"] = serde_json::json!(open);
+        data["replacing"] = serde_json::json!(replacing);
+        data["cancel"] = serde_json::json!(app.try_state::<Startup>().is_some() || replacing.is_some());
+    } else {
+        data["host"] = serde_json::json!(host(&app.state::<Startup>().target.url));
+    }
+    let dictionary = include_str!("../../../public/i18n/desktop.json");
+    let script = format!("window.desktopTranslations = {dictionary}; window.desktop = {data};");
+    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .on_navigation(local_page)
+        .initialization_script(script)
+        .title("RallyVox")
+        .background_color(background(theme))
+        .inner_size(1200.0, 780.0)
+        .min_inner_size(720.0, 480.0)
+        .decorations(cfg!(target_os = "macos"))
+        .build().map_err(|e| e.to_string())?;
+    if label == "picker" {
+        allow_permissions(&window, None).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn open_picker(app: &AppHandle) {
+    let picker = app.state::<Picker>();
+    if picker.active.swap(true, Ordering::SeqCst) {
+        focus(app, "picker");
+        return;
+    }
+    for label in ["main", "splash"] {
+        if let Some(window) = app.get_webview_window(label) {
+            // 原生窗与 WebView 的可见性分别设置,让网页的 document.hidden 同步生效。
+            if let Err(error) = window.hide().and_then(|_| window.as_ref().hide()) {
+                eprintln!("无法隐藏 {label}:{error}");
+            }
+        }
+    }
+    // Windows 在托盘或同步 IPC 回调里建 WebView 会死锁。
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = build_local(&app, "picker", None, None) {
+            eprintln!("无法打开选服窗:{error}");
+            cancel_picker(&app);
+        }
+    });
+}
+
+fn cancel_picker(app: &AppHandle) {
+    let picker = app.state::<Picker>();
+    picker.generation.fetch_add(1, Ordering::SeqCst);
+    picker.active.store(false, Ordering::SeqCst);
+    if app.try_state::<Startup>().is_none() {
+        // 冷启动异源链接被取消:原配置从未改动,重启不再消费启动参数。
+        if saved_server(app).is_some() {
+            app.request_restart();
+        } else {
+            app.exit(0);
+        }
+        return;
+    }
+    if let Some(window) = app.get_webview_window("picker") {
+        if let Err(error) = window.destroy() {
+            eprintln!("无法关闭选服窗:{error}");
+        }
+    }
+    show_main(app);
+}
+
+#[tauri::command]
+fn forget(app: AppHandle, origin: String) -> Result<(), String> {
+    remove_recent(&app.path().app_config_dir().map_err(|e| e.to_string())?, &origin)
+}
+
+#[tauri::command]
+fn splash_action(app: AppHandle, action: String) -> Result<(), String> {
+    let startup = app.state::<Startup>();
+    let mut boot = startup.boot.lock().unwrap();
+    if boot.shown {
+        return Ok(());
+    }
+    if action == "retry" {
+        *boot = Boot { attempt: boot.attempt + 1, ..Boot::default() };
+    }
+    drop(boot);
+    match action.as_str() {
+        "ready" => splash_state(&app),
+        "retry" => {
+            splash_state(&app);
+            start_timer(&app, false);
+            let main = app.get_webview_window("main").ok_or("missingWindow")?;
+            let target = &startup.target.url;
+            if main.url().as_ref().ok() == Some(target) {
+                main.reload()
+            } else {
+                main.navigate(target.clone())
+            }.map_err(|e| e.to_string())?;
+        }
+        "show" => reveal(&app, None),
+        "switch" => open_picker(&app),
+        "exit" => app.exit(0),
+        _ => return Err("未知启动操作".into()),
+    }
+    Ok(())
 }
 
 /// 透明、置顶、鼠标穿透的游戏内悬浮窗,复用服务器上的 /overlay 页面;位置、大小与显隐按 overlay.json 恢复
@@ -437,29 +1232,129 @@ fn allow_server(app: &AppHandle, server: &Url) -> tauri::Result<()> {
             .permission("core:window:allow-close")
             .permission("core:window:allow-is-maximized")
             // 「无法访问麦克风」引导里的「打开系统麦克风设置」;connect 不给远程页面
-            .permission("allow-open-mic-settings"),
+            .permission("allow-open-mic-settings")
+            .permission("allow-main-event"),
     )
 }
 
-/// 预检通过才保存(只存来源),并记下完整地址供重启后首次打开;
-/// 新进程只给刚保存的来源授权，原进程的窗口、按键绑定和动态权限一起退出。
-#[tauri::command]
-async fn connect(app: AppHandle, url: String) -> Result<(), String> {
-    let target = parse_target(&url)?;
-    let server = server_origin(target.as_str())?;
-    probe(&server).await?;
-    write_config(config_file(&app), server.as_str())?;
-    write_config(open_file(&app), target.as_str())?;
+fn host(url: &Url) -> String {
+    match url.port() {
+        Some(port) => format!("{}:{port}", url.host_str().unwrap()),
+        None => url.host_str().unwrap().into(),
+    }
+}
+
+fn restart_with(app: &AppHandle, pending: Pending) -> Result<(), String> {
+    let file = app.path().app_config_dir().map(|dir| dir.join("pending.json"));
+    write_config(file, &serde_json::to_string(&pending).expect("待打开地址"))?;
+    if let Some(window) = app.get_webview_window("overlay") {
+        save_layout(app, window.is_visible().unwrap_or(true));
+    }
+    #[cfg(target_os = "windows")]
+    app.state::<win_probe::Probes>().detach_for_restart();
     app.request_restart();
     Ok(())
 }
 
-/// 运行中收到唤起链接:记下后重启,由新进程按启动流程打开(同一服务器直接打开,换服务器先回连接页预检)
-fn reopen(app: &AppHandle, target: &Url) {
-    match write_config(open_file(app), target.as_str()) {
-        Ok(()) => app.request_restart(),
-        Err(error) => eprintln!("无法保存唤起链接:{error}"),
+fn is_current(app: &AppHandle, target: &Url) -> bool {
+    app.try_state::<OverlayServer>().is_some_and(|server| server.0 == *target)
+}
+
+/// 取消或重新打开选服窗后,旧预检即使成功也不得重启。
+#[tauri::command]
+async fn connect(app: AppHandle, url: String) -> Result<(), String> {
+    let target = parse_target(&url)?;
+    if is_current(&app, &target) {
+        cancel_picker(&app);
+        return Ok(());
     }
+    let picker = app.state::<Picker>();
+    let generation = picker.generation.load(Ordering::SeqCst);
+    let name = probe(&app, &target).await?;
+    if picker.active.load(Ordering::SeqCst) && picker.generation.load(Ordering::SeqCst) == generation {
+        restart_with(&app, Pending::new(target, name))?;
+    }
+    Ok(())
+}
+
+fn switch_message(en: bool, from: &Url, target: &Pending) -> String {
+    let (from, to) = (host(from), host(&target.url));
+    let mut text = if en {
+        format!("Switch from {from} to {to}? Voice will briefly disconnect.")
+    } else {
+        format!("从 {from} 切换到 {to}？当前语音会暂时断开。")
+    };
+    if target.ephemeral {
+        text.push_str(if en { " This guest link will not change your default server." } else { "本次访客连接不会更改默认服务器。" });
+    }
+    text
+}
+
+/// 运行中先确认、再预检,均在独立线程完成。两个步骤都不会关闭原会话。
+fn reopen(app: &AppHandle, target: &Url) {
+    if is_current(app, target) {
+        show_main(app);
+        return;
+    }
+    let mut pending = Pending::new(target.clone(), None);
+    let saved = saved_server(app);
+    let current = app.try_state::<OverlayServer>();
+    // 临时会话可能与默认服不同,既不静默替换默认服,也不静默中断另一台服的通话。
+    let change = current.as_ref().map(|server| &server.0).into_iter().chain(saved.as_ref())
+        .find(|from| from.origin() != target.origin()).cloned();
+    let needs_probe = change.is_some() || saved.is_none();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let lang = saved_lang(&app);
+        if let Some(from) = change {
+            let en = lang == "en";
+            let (ok, cancel) = if en { ("Switch", "Cancel") } else { ("切换", "取消") };
+            if !app.dialog().message(switch_message(en, &from, &pending)).kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(ok.into(), cancel.into())).blocking_show() {
+                return;
+            }
+        }
+        if needs_probe {
+            match tauri::async_runtime::block_on(probe(&app, &pending.url)) {
+                Ok(name) => pending.name = name,
+                Err(error) => {
+                    let words: serde_json::Value = serde_json::from_str(include_str!("../../../public/i18n/desktop.json")).expect("桌面词典");
+                    app.dialog().message(words[lang][&error].as_str().expect("预检错误")).kind(MessageDialogKind::Error).blocking_show();
+                    return;
+                }
+            }
+        }
+        if let Err(error) = restart_with(&app, pending) {
+            eprintln!("无法保存唤起链接:{error}");
+        }
+    });
+}
+
+/// 直接进入的只可能是已确认候选、已存服务器或它的同源深链。
+fn direct_target(pending: Option<Pending>, link: Option<&Url>, saved: Option<&Url>) -> Option<Pending> {
+    pending.or_else(|| {
+        let server = saved?;
+        let target = link.unwrap_or(server);
+        (server.origin() == target.origin()).then(|| Pending::new(target.clone(), None))
+    })
+}
+
+fn start(app: &AppHandle, link: Option<Url>) -> Result<(), Box<dyn std::error::Error>> {
+    let saved = saved_server(app);
+    let pending = take_pending(&app.path().app_config_dir()?)?;
+    let Some(target) = direct_target(pending, link.as_ref(), saved.as_ref()) else {
+        app.state::<Picker>().active.store(true, Ordering::SeqCst);
+        return Ok(build_local(app, "picker", link.as_ref(), saved.as_ref())?);
+    };
+    let server = server_origin(target.url.as_str())?;
+    let change_default = saved.as_ref() != Some(&server);
+    app.manage(Startup { target, change_default, boot: Mutex::new(Boot::default()) });
+    app.manage(OverlayServer(server.clone()));
+    build_local(app, "splash", None, None)?;
+    allow_server(app, &server)?;
+    build_main(app, &server)?;
+    build_overlay(app, &server, saved_lang(app), false)?;
+    Ok(())
 }
 
 /// 网页「无法访问麦克风」引导里的按钮:打开系统设置的麦克风隐私页(系统级开关关着时网页里恢复不了)
@@ -473,10 +1368,21 @@ fn open_mic_settings() -> Result<(), String> {
 }
 
 fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    let label = if app.state::<Picker>().active.load(Ordering::SeqCst) {
+        "picker"
+    } else if app.try_state::<Startup>().is_some_and(|startup| !startup.boot.lock().unwrap().shown) {
+        "splash"
+    } else {
+        "main"
+    };
+    focus(app, label);
+}
+
+fn focus(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        if let Err(error) = window.unminimize().and_then(|_| window.as_ref().show()).and_then(|_| window.show()).and_then(|_| window.set_focus()) {
+            eprintln!("无法显示 {label}:{error}");
+        }
     }
 }
 
@@ -502,17 +1408,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                 emit_overlay_state(app);
             }
         }
-        "server" => {
-            if let Some(window) = &overlay {
-                save_layout(app, window.is_visible().unwrap_or(true));
-            }
-            // 清空旧地址后重启到本地连接页，同时销毁两个窗口及其来源授权。
-            // 留下空文件而不是删除:程序目录里预置的 server.txt 只在没有这个文件时才采用
-            match write_config(config_file(app), "") {
-                Ok(()) => app.request_restart(),
-                Err(error) => eprintln!("无法清除已保存的服务器地址：{error}"),
-            }
-        }
+        "server" => open_picker(app),
         // 检查 / 安装更新:原生确认框与签名校验都在 updater.rs
         "update" => updater::run(app),
         "quit" => {
@@ -642,7 +1538,10 @@ fn build_tray(app: &AppHandle, lang: &str) -> tauri::Result<()> {
 fn main() {
     let keys = hotkey::default_keys();
     let listener_keys = keys.clone();
+    #[cfg(target_os = "macos")]
+    let mut launch = Some(launch_link());
     tauri::Builder::default()
+        .manage(Picker::default())
         // 只留一个实例:再次启动(包括点了 rallyvox:// 链接)时把参数交给正在运行的实例。须最先注册
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main(app);
@@ -654,24 +1553,15 @@ fn main() {
         // 只供 Rust 侧调用:capabilities 与 allow_server() 都不给任何网页 updater / dialog 权限
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![connect, open_mic_settings])
+        .invoke_handler(tauri::generate_handler![connect, forget, splash_action, main_event, open_mic_settings])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let saved = saved_server(&handle);
-            let lang = saved_lang(&handle);
-            // 待打开的完整地址(唤起链接,或上次连接成功后留下的):与已保存的服务器同源就直接打开;
-            // 不同源(换服务器)回连接页,填好地址等用户确认;还没保存过服务器时连接页直接预检
-            let open = launch_link().or_else(|| take_open(&handle));
-            let (server, replacing) = match &open {
-                Some(target) if saved.as_ref().is_some_and(|server| server.origin() != target.origin()) => (None, saved),
-                _ => (saved, None),
-            };
-            if let Some(server) = &server {
-                allow_server(&handle, server)?;
-                handle.manage(OverlayServer(server.clone()));
-                build_overlay(&handle, server, lang, false)?;
+            #[cfg(target_os = "windows")]
+            {
+                win_probe::sweep_on_start();
+                handle.manage(win_probe::Probes::default());
             }
-            build_main(&handle, server.as_ref(), open.as_ref(), replacing.as_ref(), lang)?;
+            let lang = saved_lang(&handle);
             // 托盘菜单的「更新」项要读更新状态,须在建托盘之前托管
             handle.manage(updater::UpdateState::default());
             build_tray(&handle, lang)?;
@@ -729,12 +1619,22 @@ fn main() {
                 app.listen_any("desktop-update-run", move |_| updater::run(&update_run));
                 updater::spawn_startup_check(&handle);
             }
+            #[cfg(not(target_os = "macos"))]
+            start(&handle, launch_link())?;
             hotkey::spawn(handle, keys.clone());
             Ok(())
         })
         // 关闭主窗口只是隐藏到托盘,语音不断开;关闭悬浮窗(如 Alt+F4)也只是锁定并收起,不销毁,随时能再打开
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "picker" {
+                    api.prevent_close();
+                    cancel_picker(window.app_handle());
+                }
+                if window.label() == "splash" {
+                    api.prevent_close();
+                    window.app_handle().exit(0);
+                }
                 if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
@@ -751,15 +1651,27 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("启动 RallyVox 桌面客户端失败")
-        .run(|_app, _event| {
-            // macOS:点 Dock 图标唤回藏到后台的主窗口;rallyvox:// 唤起走系统 Opened 事件(冷启动时在窗口建好之后才到),
-            // 同样只认 deep_link 校验通过的链接,经 open.txt 重启,换服务器时回连接页等用户确认
+        .run(move |_app, _event| {
+            #[cfg(target_os = "windows")]
+            if let tauri::RunEvent::Exit = _event {
+                _app.state::<win_probe::Probes>().shutdown();
+            }
+            // macOS 冷启动的 Opened 随首轮事件一起到达。收齐再建窗,避免先连接旧服。
             #[cfg(target_os = "macos")]
             match _event {
+                tauri::RunEvent::MainEventsCleared => {
+                    if let Some(link) = launch.take() {
+                        start(_app, link).expect("无法打开启动窗口");
+                    }
+                }
                 tauri::RunEvent::Reopen { .. } => show_main(_app),
                 tauri::RunEvent::Opened { urls } => {
                     if let Some(target) = urls.iter().find_map(|url| deep_link(url.as_str())) {
-                        reopen(_app, &target);
+                        if let Some(link) = &mut launch {
+                            *link = Some(target);
+                        } else {
+                            reopen(_app, &target);
+                        }
                     }
                 }
                 _ => {}
@@ -770,8 +1682,9 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_layout, deep_link, deep_link_arg, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, probe, read_server,
+        clamp_layout, deep_link, deep_link_arg, parse_alert, parse_icon, parse_lang, parse_layout, parse_target, read_server,
         server_origin, tray_labels, tray_menu_entries, OverlayLayout,
+        direct_target, local_page, recents, remember, remove_recent, switch_message, take_pending, valid_theme, Boot, Pending,
     };
     use std::{fs, io::{Read, Write}, net::TcpListener};
     use tauri::Url;
@@ -1003,24 +1916,317 @@ mod tests {
         assert!(!granted(mic, "http://tauri.localhost/index.html", None));
     }
 
+    #[test]
+    fn local_windows_only_load_the_embedded_page() {
+        for url in ["tauri://localhost", "tauri://localhost/index.html", "http://tauri.localhost/", "http://tauri.localhost/index.html"] {
+            assert!(local_page(&Url::parse(url).unwrap()), "{url}");
+        }
+        for url in ["https://voice.example.org/", "http://localhost/", "http://tauri.localhost:3000/", "tauri://other/index.html", "http://tauri.localhost/other"] {
+            assert!(!local_page(&Url::parse(url).unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_bare_codes_before_dns_and_accepts_loopback() {
+        for code in ["AB12", "12345678", "alpha#temp=ok", "xyz/path.html", "localhostX:8080"] {
+            assert_eq!(parse_target(code).unwrap_err(), "bareCode");
+        }
+        for address in ["localhost", "localhost:7419", "::1", "[::1]:7419", "https://intranet", "example.org"] {
+            assert!(parse_target(address).is_ok(), "{address}");
+        }
+        assert!(parse_target("https://user:secret@example.org").is_err());
+    }
+
+    #[test]
+    fn only_known_themes_and_current_timers_are_accepted() {
+        assert_eq!(valid_theme("light"), Some("light"));
+        assert_eq!(valid_theme("dark"), Some("dark"));
+        for invalid in ["", "auto", "Dark", "light\nbad"] {
+            assert_eq!(valid_theme(invalid), None);
+        }
+        let mut boot = Boot::default();
+        assert!(boot.advance(0, 3) && boot.slow && !boot.recovery);
+        assert!(boot.advance(0, 4) && boot.legacy);
+        boot = Boot { attempt: 1, ..Boot::default() };
+        assert!(!boot.advance(0, 10) && !boot.recovery && !boot.slow && !boot.legacy);
+        assert!(boot.advance(1, 10) && boot.recovery);
+        boot.shown = true;
+        assert!(!boot.advance(1, 4));
+    }
+
+    #[test]
+    fn temporary_links_never_replace_default_or_recents() {
+        let dir = std::env::temp_dir().join(format!("rallyvox-guest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let from = parse_target("old.example.org").unwrap();
+        remember(&dir, &Pending::new(from.clone(), None), true).unwrap();
+        let history = fs::read(dir.join("servers.json")).unwrap();
+        for suffix in ["#temp=a%2Bb", "?temp=a%2Bb", "?guild=x&temp=a%2Bb#foo=1", "#x=1&temp=&temp=a%2Bb"] {
+            let guest = Pending::new(parse_target(&format!("guest.example.org/{suffix}")).unwrap(), None);
+            assert!(guest.ephemeral);
+            assert!(guest.url.fragment().unwrap().starts_with("temp=a%2Bb"));
+            assert!(!guest.url.query_pairs().any(|(key, _)| key == "temp"));
+            for en in [true, false] {
+                let text = switch_message(en, &from, &guest);
+                assert!(text.contains("old.example.org") && text.contains("guest.example.org") && !text.contains("a%2Bb"));
+                assert!(text.contains(if en { "default server" } else { "默认服务器" }));
+            }
+            remember(&dir, &guest, true).unwrap();
+            assert_eq!(fs::read_to_string(dir.join("server.txt")).unwrap(), "https://old.example.org");
+            assert_eq!(fs::read(dir.join("servers.json")).unwrap(), history);
+        }
+        for suffix in ["#temp=", "?temp=", "#attempt=token", "?invite=temp"] {
+            assert!(!Pending::new(parse_target(&format!("voice.example.org/{suffix}")).unwrap(), None).ephemeral);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn history_is_origin_only_bounded_and_independent_from_default() {
+        let dir = std::env::temp_dir().join(format!("rallyvox-history-{}", std::process::id()));
+        for i in 0..10 {
+            let url = parse_target(&format!("voice{i}.example.org/g/private?room=7#invite=secret")).unwrap();
+            remember(&dir, &Pending::new(url, Some(format!("社区{i}"))), true).unwrap();
+        }
+        let again = Pending::new(parse_target("voice4.example.org").unwrap(), None);
+        remember(&dir, &again, true).unwrap();
+        let entries = recents(&dir).unwrap();
+        assert_eq!(entries.len(), 8);
+        assert_eq!(entries[0].name.as_deref(), Some("社区4"));
+        assert_eq!(entries[1].name.as_deref(), Some("社区9"));
+        assert_eq!(entries[7].name.as_deref(), Some("社区2"));
+        assert_eq!(entries.iter().filter(|entry| entry.origin.ends_with("4.example.org")).count(), 1);
+        let text = fs::read_to_string(dir.join("servers.json")).unwrap();
+        assert!(text.contains("lastUsed") && !text.contains("private") && !text.contains("room") && !text.contains("secret"));
+        remove_recent(&dir, "https://voice4.example.org").unwrap();
+        assert_eq!(recents(&dir).unwrap().len(), 7);
+        assert_eq!(fs::read_to_string(dir.join("server.txt")).unwrap(), "https://voice4.example.org");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_distinguishes_external_links_from_confirmed_targets() {
+        let saved = parse_target("voice.example.org").unwrap();
+        let same = parse_target("voice.example.org/g/team#invite=ABC").unwrap();
+        let other = parse_target("voice.example.org:8443/g/team#temp=ABC").unwrap();
+        assert!(direct_target(None, None, None).is_none());
+        assert!(direct_target(None, Some(&same), None).is_none());
+        assert_eq!(direct_target(None, None, Some(&saved)).unwrap().url, saved);
+        assert_eq!(direct_target(None, Some(&same), Some(&saved)).unwrap().url, same);
+        assert!(direct_target(None, Some(&other), Some(&saved)).is_none());
+        let confirmed = Pending::new(other.clone(), None);
+        let next = direct_target(Some(confirmed), None, Some(&saved)).unwrap();
+        assert!(next.ephemeral);
+        assert_eq!(next.url, other);
+    }
+
+    #[test]
+    fn main_events_handoff_once() {
+        // 用 Node 执行实际注入脚本,模拟 DOM 生命周期和 Tauri 命令通道。
+        let script = r#"
+const assert = require('node:assert/strict');
+async function page(modern) {
+  const root = { dataset: { boot: 'loading' } };
+  const events = {}, calls = [];
+  let mutation;
+  const listen = (name, fn) => events[name] = fn;
+  const window = { addEventListener: listen, __TAURI__: { event: {}, core: {
+    invoke(command, args) {
+      assert.equal(command, 'main_event');
+      if (args.name === 'document') return Promise.resolve(7);
+      calls.push(args);
+    }
+  }}};
+  const document = { documentElement: root, addEventListener: listen,
+    querySelector: selector => selector === '#boot-screen' ? modern : selector === '#auth, #setup, .app' };
+  class MutationObserver {
+    constructor(fn) { mutation = fn; }
+    observe(node, options) {
+      assert.equal(node, root);
+      assert.deepEqual(options, { attributes: true, attributeFilter: ['data-boot'] });
+    }
+    disconnect() { mutation = undefined; }
+  }
+  MAIN_EVENTS
+  events.DOMContentLoaded();
+  await Promise.resolve();
+  assert.equal(calls.length, 0);
+  delete root.dataset.boot;
+  if (modern) await window.__TAURI__.event.emit('desktop-app-ready', { kind: 'auth' });
+  else mutation();
+  events.load();
+  await Promise.resolve();
+  assert.equal(mutation, undefined);
+  assert.deepEqual(calls, [{ name: 'desktop-app-ready', attempt: 7, payload: { kind: modern ? 'auth' : 'ready' } }]);
+}
+page(false).then(() => page(true));
+"#;
+        let output = std::process::Command::new("node").arg("-e")
+            .arg(script.replace("MAIN_EVENTS", super::MAIN_EVENTS)).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn pending_is_consumed_once_and_does_not_commit_before_ready() {
+        let dir = std::env::temp_dir().join(format!("rallyvox-pending-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pending.json");
+        let server = dir.join("server.txt");
+        fs::write(&server, "old.example.org").unwrap();
+        let mut next = Pending::new(parse_target("new.example.org/#invite=abc").unwrap(), None);
+        next.confirmed = false;
+        fs::write(&file, serde_json::to_vec(&next).unwrap()).unwrap();
+        assert!(take_pending(&dir).unwrap().is_none() && !file.exists());
+        assert_eq!(fs::read_to_string(&server).unwrap(), "old.example.org");
+        next.confirmed = true;
+        fs::write(&file, serde_json::to_vec(&next).unwrap()).unwrap();
+        let opened = take_pending(&dir).unwrap().unwrap();
+        assert_eq!(opened.url, next.url);
+        assert!(take_pending(&dir).unwrap().is_none() && !file.exists());
+        assert_eq!(fs::read_to_string(&server).unwrap(), "old.example.org");
+        remember(&dir, &opened, true).unwrap();
+        assert_eq!(fs::read_to_string(server).unwrap(), "https://new.example.org");
+        assert_eq!(recents(&dir).unwrap()[0].origin, "https://new.example.org");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 本机起一个只答一次的 HTTP 服务,回给定的正文
-    fn serve_once(body: &'static str, kind: &'static str) -> Url {
+    fn serve_once(body: &str, kind: &'static str) -> Url {
+        serve_status("200 OK".into(), body, kind)
+    }
+
+    fn serve_status(status: String, body: &str, kind: &'static str) -> Url {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port())).unwrap();
+        let body = body.to_string();
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            // Chromium 可先建立空 TCP 预连接。只回答真正的 GET。
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_millis(500))).unwrap();
+                let mut buf = [0; 4096];
+                let n = match stream.read(&mut buf) {
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionReset) => continue,
+                    Ok(0) => continue,
+                    result => result.unwrap(),
+                };
+                let headers = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert!(headers.starts_with("get /api/state http/"));
+                assert!(!headers.contains("\r\ncookie:") && !headers.contains("\r\nreferer:"));
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                break;
+            }
         });
         url
     }
 
+    #[cfg(target_os = "windows")]
+    fn check_self_signed(run: impl Fn(&Url) -> Result<Option<String>, String>) {
+        // 仅在内存中生成含回环 IP 的自签证书,不写系统信任库。
+        let pfx = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference = 'Stop'
+$rsa = [System.Security.Cryptography.RSA]::Create(2048)
+$req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=localhost', $rsa,
+    [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+$san.AddIpAddress([ipaddress]::Loopback)
+$req.CertificateExtensions.Add($san.Build())
+$now = [DateTimeOffset]::UtcNow
+$cert = $req.CreateSelfSigned($now.AddMinutes(-1), $now.AddHours(1))
+$pfx = $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'probe')
+[Console]::OpenStandardOutput().Write($pfx, 0, $pfx.Length)
+"#]).output().unwrap();
+        assert!(pfx.status.success(), "{}", String::from_utf8_lossy(&pfx.stderr));
+        let identity = native_tls::Identity::from_pkcs12(&pfx.stdout, "probe").unwrap();
+        let tls = native_tls::TlsAcceptor::new(identity).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("https://{}/", listener.local_addr().unwrap())).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (stop, done) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            while done.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+                        assert!(tls.accept(stream).is_err());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        });
+        let result = run(&url);
+        drop(stop);
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err(), "tls");
+    }
+
+    #[cfg(target_os = "windows")]
+    fn assert_probe_clean() {
+        let prefix = format!("rallyvox-probe-{}-", std::process::id());
+        assert!(!fs::read_dir(std::env::temp_dir()).unwrap().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(&prefix)));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn sweep_only_old_probe_directories() {
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join(format!("rallyvox-sweep-{pid}"));
+        fs::create_dir(&root).unwrap();
+        let old = root.join(format!("rallyvox-probe-{}-2", pid + 1));
+        let current = root.join(format!("rallyvox-probe-{pid}-1"));
+        let unrelated = root.join("rallyvox-probe-1-backup");
+        for dir in [&old, &current, &unrelated] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("data"), "test").unwrap();
+        }
+        super::win_probe::sweep(&root).unwrap();
+        assert!(!old.exists());
+        assert!(current.join("data").exists() && unrelated.join("data").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn probes_for_a_rallyvox_state() {
-        let run = |url: &Url| tauri::async_runtime::block_on(probe(url));
-        assert_eq!(run(&serve_once(r#"{"label":"x","member":null,"account":null}"#, "application/json")), Ok(()));
+        #[cfg(target_os = "windows")]
+        let run = |url: &Url| {
+            let probes = super::win_probe::Probes::default();
+            let result = tauri::async_runtime::block_on(probes.run(url));
+            probes.wait_cleanup();
+            assert_probe_clean();
+            result
+        };
+        #[cfg(not(target_os = "windows"))]
+        let run = |url: &Url| tauri::async_runtime::block_on(super::http_probe(url));
+        assert_eq!(run(&serve_once(r#"{"label":"x","member":null,"account":null}"#, "application/json")), Ok(None));
         assert_eq!(run(&serve_once("<!doctype html><title>nginx</title>", "text/html")).unwrap_err(), "notRallyvox");
         assert_eq!(run(&serve_once(r#"{"status":"ok"}"#, "application/json")).unwrap_err(), "notRallyvox");
+        let state = r#"{"member":null,"guild":{"name":"社区"}}"#;
+        assert_eq!(run(&serve_status("201 Created".into(), state, "application/json")), Ok(Some("社区".into())));
+        let long = r#"{"member":null,"siteName":"123456789012345678901234567890123456789012345678901","guild":{"name":"ignored"}}"#;
+        assert_eq!(run(&serve_once(long, "application/json")).unwrap().unwrap().len(), 48);
+        assert_eq!(run(&serve_status("403 Forbidden".into(), state, "application/json")).unwrap_err(), "notRallyvox");
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let status = format!("302 Found\r\nLocation: http://{}/api/state", other.local_addr().unwrap());
+        assert_eq!(run(&serve_status(status, state, "application/json")).unwrap_err(), "notRallyvox");
+        other.set_nonblocking(true).unwrap();
+        assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        #[cfg(target_os = "windows")]
+        {
+            let deep_link = serve_once(r#"{"member":null,"siteName":"  星海  "}"#, "application/json").join("g/test?temp=private#invite").unwrap();
+            assert_eq!(run(&deep_link), Ok(Some("星海".into())));
+            assert_eq!(run(&serve_status("404 Not Found".into(), state, "application/json")).unwrap_err(), "notRallyvox");
+            let same = "302 Found\r\nLocation: /other".into();
+            assert_eq!(run(&serve_status(same, state, "application/json")).unwrap_err(), "notRallyvox");
+            let oversized = format!("{state}{}", " ".repeat(262145 - state.len()));
+            assert_eq!(run(&serve_once(&oversized[..262144], "application/json")), Ok(Some("社区".into())));
+            assert_eq!(run(&serve_once(&oversized, "application/json")).unwrap_err(), "notRallyvox");
+            let html = format!(r#"<script>fetch('http://{0}/js')</script><img src="http://{0}/img">"#, other.local_addr().unwrap());
+            assert_eq!(run(&serve_once(&html, "text/html")).unwrap_err(), "notRallyvox");
+            assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+            check_self_signed(run);
+        }
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert_eq!(run(&Url::parse(&format!("http://127.0.0.1:{closed}/")).unwrap()).unwrap_err(), "unreachable");
     }

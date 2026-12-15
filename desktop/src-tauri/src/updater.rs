@@ -5,7 +5,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -20,9 +20,9 @@ const RELEASES: &str = "https://github.com/rallyvox/rallyvox/releases/latest";
 pub enum Phase {
     /// 空闲:有已发现的新版本时带版本号
     Idle(Option<String>),
-    Checking,
-    /// 下载中:有总大小时带百分比
-    Downloading(Option<u8>),
+    Checking { silent: bool },
+    Downloading { version: String, percent: Option<u8>, downloaded: u64, total: Option<u64> },
+    Installing { version: String },
 }
 
 /// 托盘「更新」项的文字与是否可点(检查中、下载中置灰)
@@ -31,9 +31,10 @@ pub fn label(lang: &str, phase: &Phase) -> (String, bool) {
     match phase {
         Phase::Idle(None) => ((if en { "Check for Updates" } else { "检查更新" }).into(), true),
         Phase::Idle(Some(ver)) => (if en { format!("Update to v{ver}") } else { format!("更新到 v{ver}") }, true),
-        Phase::Checking => ((if en { "Checking for Updates…" } else { "正在检查更新…" }).into(), false),
-        Phase::Downloading(Some(pct)) => (if en { format!("Downloading Update ({pct}%)…") } else { format!("正在下载更新 ({pct}%)…") }, false),
-        Phase::Downloading(None) => ((if en { "Downloading Update…" } else { "正在下载更新…" }).into(), false),
+        Phase::Checking { .. } => ((if en { "Checking for Updates…" } else { "正在检查更新…" }).into(), false),
+        Phase::Downloading { percent: Some(pct), .. } => (if en { format!("Downloading Update ({pct}%)…") } else { format!("正在下载更新 ({pct}%)…") }, false),
+        Phase::Installing { .. } => ((if en { "Installing Update…" } else { "正在安装更新…" }).into(), false),
+        Phase::Downloading { percent: None, .. } => ((if en { "Downloading Update…" } else { "正在下载更新…" }).into(), false),
     }
 }
 
@@ -92,9 +93,33 @@ pub fn tray_item(app: &AppHandle, lang: &str) -> (String, bool) {
     label(lang, &app.state::<UpdateState>().phase.lock().unwrap())
 }
 
+fn payload(phase: &Phase, portable: bool) -> serde_json::Value {
+    let (phase, version, percent, downloaded, total, silent) = match phase {
+        Phase::Idle(version) => ("idle", version.as_ref(), None, 0, None, false),
+        Phase::Checking { silent } => ("checking", None, None, 0, None, *silent),
+        Phase::Downloading { version, percent, downloaded, total } => ("downloading", Some(version), *percent, *downloaded, *total, false),
+        Phase::Installing { version } => ("installing", Some(version), None, 0, None, false),
+    };
+    serde_json::json!({ "phase": phase, "version": version, "percent": percent, "downloaded": downloaded,
+        "total": total, "portable": portable, "silent": silent })
+}
+
+fn publish(app: &AppHandle) {
+    let state = app.state::<UpdateState>();
+    let progress = payload(&state.phase.lock().unwrap(), portable());
+    for label in ["main", "picker", "splash"] {
+        if app.get_webview_window(label).is_some() {
+            if let Err(error) = app.emit_to(label, "desktop-update-state", &progress) {
+                eprintln!("无法发送更新进度:{error}");
+            }
+        }
+    }
+}
+
 /// 改托盘状态并重建菜单(菜单只能在主线程改)
 fn set_phase(app: &AppHandle, phase: Phase) {
     *app.state::<UpdateState>().phase.lock().unwrap() = phase;
+    publish(app);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || crate::refresh_tray(&handle));
 }
@@ -122,6 +147,7 @@ pub fn replay(app: &AppHandle) {
     if is_msix_packaged() {
         return;
     }
+    publish(app);
     if let Some(update) = app.state::<UpdateState>().update.lock().unwrap().as_ref() {
         announce(app, update);
     }
@@ -139,7 +165,7 @@ pub fn spawn_startup_check(app: &AppHandle) {
         if state.busy.swap(true, Ordering::SeqCst) {
             return;
         }
-        set_phase(&app, Phase::Checking);
+        set_phase(&app, Phase::Checking { silent: true });
         match check(&app) {
             Ok(Some(update)) => {
                 announce(&app, &update);
@@ -192,7 +218,7 @@ fn interact(app: &AppHandle) {
     let update = match cached {
         Some(update) => update,
         None => {
-            set_phase(app, Phase::Checking);
+            set_phase(app, Phase::Checking { silent: false });
             match check(app) {
                 Ok(Some(update)) => {
                     found(app, update.clone());
@@ -235,26 +261,35 @@ fn interact(app: &AppHandle) {
     }
 }
 
-/// 下载(托盘每涨 5% 刷新一次进度)并校验 Ed25519 签名 → 保存悬浮窗布局 → 安装:
+fn should_publish(last: Option<(Instant, Option<u8>)>, now: Instant, percent: Option<u8>) -> bool {
+    let Some((time, shown)) = last else { return true };
+    now.duration_since(time) >= Duration::from_millis(250)
+        || percent.is_some_and(|pct| pct == 100 || shown.is_none_or(|prev| pct >= prev + 2))
+}
+
+/// 下载(首次、每涨 2%、间隔满 250ms 或达到 100% 时刷新)并校验 Ed25519 签名 → 保存悬浮窗布局 → 安装:
 /// Windows 由 NSIS passive 安装器接管(插件拉起安装器后直接退出本进程,装完自动重启);macOS 覆盖 .app 后重启
 fn install(app: &AppHandle, mut update: Update) -> Result<(), String> {
     // 检查用的 10 秒超时会沿用到下载,整包下载放宽到 10 分钟
     update.timeout = Some(Duration::from_secs(600));
-    set_phase(app, Phase::Downloading(None));
-    let (mut received, mut shown) = (0u64, None::<u8>);
+    let version = update.version.clone();
+    let (mut received, mut last) = (0u64, None);
+    set_phase(app, Phase::Downloading { version: version.clone(), percent: None, downloaded: 0, total: None });
     let bytes = tauri::async_runtime::block_on(update.download(
         |chunk, total| {
             received += chunk as u64;
-            let Some(total) = total.filter(|total| *total > 0) else { return };
-            let pct = (received * 100 / total).min(100) as u8;
-            if shown.is_none_or(|last| pct >= last + 5) {
-                shown = Some(pct);
-                set_phase(app, Phase::Downloading(Some(pct)));
+            let total = total.filter(|total| *total > 0);
+            let percent = total.map(|size| (received * 100 / size).min(100) as u8);
+            let now = Instant::now();
+            if should_publish(last, now, percent) {
+                last = Some((now, percent));
+                set_phase(app, Phase::Downloading { version: version.clone(), percent, downloaded: received, total });
             }
         },
         || {},
     ))
     .map_err(|e| e.to_string())?;
+    set_phase(app, Phase::Installing { version });
     if let Some(window) = app.get_webview_window("overlay") {
         crate::save_layout(app, window.is_visible().unwrap_or(true));
     }
@@ -264,7 +299,7 @@ fn install(app: &AppHandle, mut update: Update) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_msix_packaged, is_portable_dir, label, Phase};
+    use super::{is_msix_packaged, is_portable_dir, label, payload, should_publish, Duration, Instant, Phase};
     use std::fs;
 
     #[test]
@@ -297,15 +332,47 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    fn downloading(percent: Option<u8>) -> Phase {
+        Phase::Downloading { version: "1.0.0".into(), percent, downloaded: 45, total: percent.map(|_| 100) }
+    }
+
+    #[test]
+    fn progress_payload_and_throttle() {
+        for silent in [true, false] {
+            let state = payload(&Phase::Checking { silent }, true);
+            assert_eq!(state["phase"], "checking");
+            assert_eq!(state["silent"], silent);
+            assert_eq!(state["portable"], true);
+        }
+        assert_eq!(payload(&downloading(Some(45)), false), serde_json::json!({
+            "phase": "downloading", "version": "1.0.0", "percent": 45, "downloaded": 45, "total": 100, "portable": false, "silent": false
+        }));
+        let unknown = payload(&downloading(None), false);
+        assert!(unknown["total"].is_null() && unknown["percent"].is_null());
+        assert_eq!(unknown["downloaded"], 45);
+        let installing = payload(&Phase::Installing { version: "1.0.0".into() }, false);
+        assert_eq!(installing["phase"], "installing");
+        assert_eq!(installing["version"], "1.0.0");
+        assert_eq!(payload(&Phase::Idle(None), false)["phase"], "idle");
+        let time = Instant::now();
+        assert!(should_publish(None, time, None));
+        let last = Some((time, Some(30)));
+        assert!(!should_publish(last, time + Duration::from_millis(249), Some(31)));
+        assert!(should_publish(last, time, Some(32)));
+        assert!(should_publish(Some((time, None)), time + Duration::from_millis(250), None));
+        assert!(should_publish(Some((time, Some(99))), time, Some(100)));
+    }
+
     #[test]
     fn tray_update_labels_cover_every_phase_in_both_languages() {
         let ver = Some("0.8.6".to_string());
         let cases = [
             (Phase::Idle(None), ("检查更新", "Check for Updates"), true),
             (Phase::Idle(ver), ("更新到 v0.8.6", "Update to v0.8.6"), true),
-            (Phase::Checking, ("正在检查更新…", "Checking for Updates…"), false),
-            (Phase::Downloading(Some(45)), ("正在下载更新 (45%)…", "Downloading Update (45%)…"), false),
-            (Phase::Downloading(None), ("正在下载更新…", "Downloading Update…"), false),
+            (Phase::Installing { version: "1.0.0".into() }, ("正在安装更新…", "Installing Update…"), false),
+            (Phase::Checking { silent: false }, ("正在检查更新…", "Checking for Updates…"), false),
+            (downloading(Some(45)), ("正在下载更新 (45%)…", "Downloading Update (45%)…"), false),
+            (downloading(None), ("正在下载更新…", "Downloading Update…"), false),
         ];
         for (phase, (zh, en), enabled) in cases {
             assert_eq!(label("zh-CN", &phase), (zh.to_string(), enabled), "{phase:?}");
