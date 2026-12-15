@@ -1,5 +1,6 @@
 // 认证、多社区与临时访客契约:开服向导、邀请码注册与登录登出、建社区限制、公开社区发现与加入、
 // 跨社区浏览保语音、临时访客链接、社区所有权转让。整组共用一个临时数据目录 + 随机端口的真实服务端,按顺序推进
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { after, before, describe, test } from 'node:test';
@@ -88,6 +89,22 @@ describe('认证、多社区与临时访客', () => {
     const limit = await s.bob.post('/api/guilds', { name: 'Bob Guild 2' });
     assert.deepEqual([limit.status, limit.data.code], [409, 'err.guildLimit']);
     assert.equal((await s.admin.post('/api/admin/system', { allowUserCreateGuild: false })).status, 200);
+  });
+
+  test('首页和社区入口只允许精确匹配的内联首屏脚本和样式', async () => {
+    assert.equal((await s.admin.post('/api/admin/guild-domain', { guild: s.beta, slug: 'beta-test' })).status, 200);
+    for (const path of ['/', '/g/beta-test']) {
+      const { status, data, headers } = await client(base).get(path);
+      assert.equal(status, 200);
+      const html = data.toString().replaceAll('\r\n', '\n');
+      assert.ok(html.includes('正在连接…') && html.includes('Connecting…'));
+      const csp = headers.get('content-security-policy').split('; ');
+      for (const tag of ['script', 'style']) {
+        const content = html.split(`<${tag}>`)[1].split(`</${tag}>`)[0];
+        const hash = createHash('sha256').update(content).digest('base64');
+        assert.ok(csp.includes(`${tag}-src 'self' 'sha256-${hash}'` + (tag === 'script' ? " 'wasm-unsafe-eval'" : '')));
+      }
+    }
   });
 
   test('公开社区发现与加入:只列开了凭频道号加入的社区(可按名称或频道号搜);凭频道号加入按游客;私密社区的频道号搜不到也进不去', async () => {

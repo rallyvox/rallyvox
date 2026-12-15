@@ -2278,6 +2278,21 @@ $('#auth').onclick = event => {
   const tab = event.target.closest('[data-auth-tab]')?.dataset.authTab;
   if (tab) showAuth(tab);
 };
+$('#auth-host').textContent = $('#auth-host').title = location.host;
+if (desktop) {
+  $('#settings-host').textContent = $('#settings-host').title = location.host;
+  $('#settings-server').hidden = false;
+  const switchServer = () => {
+    desktop.emit('desktop-switch-server');
+    setTimeout(() => {
+      if (!document.hidden) notify(tr('app.switchTray'));
+    }, 600);
+  };
+  for (const button of [$('#switch-server'), $('#settings-switch-server'), $('#empty-switch-server')]) {
+    button.hidden = false;
+    button.onclick = switchServer;
+  }
+}
 // 网页登录页 / 邀请落地页的「在客户端打开」:经 rallyvox:// 把当前完整地址(含 #邀请码)交给已安装的桌面端或 Android App;客户端里不显示
 $('#open-client').hidden = Boolean(desktop || window.RallyVoxMobile);
 $('#open-client').onclick = event => { event.currentTarget.href = `rallyvox://open?url=${encodeURIComponent(location.href)}`; };
@@ -2297,7 +2312,7 @@ let linkTemp = new URLSearchParams(location.hash.slice(1)).get('temp');
 const linkQuery = linkTemp ? `temp=${encodeURIComponent(linkTemp)}` : linkInvite ? `invite=${encodeURIComponent(linkInvite)}` : pageGuild ? `guild=${encodeURIComponent(pageGuild)}` : '';
 if (linkInvite) {
   $('#register-form').elements.invite.value = linkInvite;
-  $('#register-note').hidden = true;
+  $('#register-note span').hidden = true;
   showAuth('register');
 }
 // 注册邮箱验证(state.emailVerify,站长开启且服务器配好发信时为真):显示邮箱、获取验证码与验证码输入框;
@@ -2321,20 +2336,42 @@ function renderEmailButton() {
     emailTimer = null;
   }
 }
+function registrationInvite() {
+  const input = $('#register-form').elements.invite;
+  const value = input.value.trim();
+  if (!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(value)) return value;
+  if (!URL.canParse(value, location.href)) throw new Error(tr('app.invite.badLink'));
+  const url = new URL(value, location.href);
+  if (url.origin !== location.origin) throw new Error(tr('app.invite.otherServer'));
+  const code = new URLSearchParams(url.hash.slice(1)).get('invite') || url.searchParams.get('invite');
+  if (!code) throw new Error(tr('app.invite.badLink'));
+  input.value = code;
+  return code;
+}
+$('#register-form').elements.invite.oninput = event => {
+  if (event.inputType !== 'insertFromPaste') return;
+  try {
+    registrationInvite();
+  } catch (error) {
+    notify(error.message);
+  }
+};
 $('#email-code-send').onclick = async () => {
-  const { invite, email } = $('#register-form').elements;
-  if (!invite.value.trim() || !email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needInvite'));
+  const { email } = $('#register-form').elements;
   const button = $('#email-code-send');
   button.disabled = true;
   try {
-    const { cooldown } = await api('/api/auth/email-code', { invite: invite.value.trim(), email: email.value, lang });
+    const invite = registrationInvite();
+    if (!invite || !email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needInvite'));
+    const { cooldown } = await api('/api/auth/email-code', { invite, email: email.value, lang });
     emailCooldownUntil = Date.now() + cooldown * 1000;
     emailTimer ??= setInterval(renderEmailButton, 1000);
     notify(tr('app.email.sent', { email: email.value.trim() }));
   } catch (error) {
     notify(error.message);
+  } finally {
+    renderEmailButton();
   }
-  renderEmailButton();
 };
 // 忘记密码与改密补绑的「获取验证码」按钮:发码成功后按服务端回的冷却秒数倒计时,倒计时内不能重发
 function codeButton(button) {
@@ -2399,13 +2436,19 @@ $('#bind-code-send').onclick = async () => {
   if (!email.value.trim() || !email.checkValidity()) return notify(tr('app.email.needEmail'));
   if (await bindCode.send('/api/account/email-code', { email: email.value, lang })) notify(tr('app.email.sent', { email: email.value.trim() }));
 };
-// 临时访客入口:info 为 /api/state?temp= 回的链接信息,链接失效(或访客已被清退)时为 null,只留提示
+// 临时访客入口:info 为 /api/state?temp= 回的链接信息,链接失效(或访客已被清退)时为 null,允许返回登录
 function showTemp(info) {
   showAuth('temp');
   const form = $('#temp-form');
   setText($('#temp-target'), info ? `${info.label ? `${info.label} · ` : ''}${tr(info.allowTalk ? 'app.temp.target' : 'app.temp.targetListen', { room: info.roomName })}` : tr('app.temp.invalid'));
+  $('#temp-back').hidden = Boolean(info);
   form.elements.name.disabled = form.querySelector('[type=submit]').disabled = !info;
 }
+$('#temp-back').onclick = () => {
+  linkTemp = null;
+  history.replaceState(null, '', location.pathname + location.search);
+  showAuth('login');
+};
 bindForm('#temp-form', async values => {
   const result = await api('/api/temp-join', { code: linkTemp, name: values.name });
   linkTemp = null;
@@ -2431,8 +2474,15 @@ bindForm('#email-change-form', async values => {
   notify(tr('app.account.emailChanged'));
 }, false);
 // 从社区专属入口登录 / 打开:落到该社区;还不是成员时,社区开放加入就引导一键加入,否则提示后回到自己的社区。
-// 取目标社区不用 api()(它带的 X-Guild-Id 比 ?guild= 优先)
-const stateOf = guildId => fetch(`/api/state?guild=${encodeURIComponent(guildId)}`).then(response => response.json());
+// 入口请求不带 X-Guild-Id,否则会覆盖链接指定的目标。每次请求单独计时,不限制人工确认时间。
+async function entryState(query) {
+  const next = await api('/api/state' + query, undefined, { headers: {}, signal: AbortSignal.timeout(10000) });
+  if (!next?.guild?.name || (next.account !== null && !next.account?.id) || (next.member !== null && !next.member?.id)) {
+    throw new Error(tr('app.boot.invalid'));
+  }
+  return next;
+}
+const stateOf = guildId => entryState(`?guild=${encodeURIComponent(guildId)}`);
 async function enterPortal(next) {
   const target = pageGuild || portal?.guildId;
   if (!target || !next.account || next.account.temp || linkInvite) return next;
@@ -2444,6 +2494,7 @@ async function enterPortal(next) {
   }
   if (next.member) return next;
   accept(next);
+  if (next.guild.publicJoin && document.documentElement.dataset.boot) finishBoot('ready');
   if (!next.guild.publicJoin) notify(tr('app.portal.private', { name: next.guild.name }));
   else if (await confirmBox(tr('app.portal.joinConfirm', { name: next.guild.name }))) {
     try {
@@ -2536,14 +2587,16 @@ function bindForm(id, callback, close = true) {
       if (close) form.closest('dialog')?.close();
     } catch (error) {
       notify(error.message);
+      if (error.code === 'err.tempExpired') showTemp(null);
     } finally {
-      submit.disabled = false;
+      submit.disabled = form.id === 'temp-form' && !$('#temp-back').hidden;
     }
   };
 }
 
 bindForm('#login-form', async values => signedIn(await api('/api/login', { ...values, remember: values.remember === 'on' })));
 bindForm('#register-form', async values => {
+  values.invite = registrationInvite();
   if (values.password !== values.confirm) throw new Error(tr('app.account.passwordMismatch'));
   await signedIn(await api('/api/register', { ...values, remember: true }));
 });
@@ -3720,6 +3773,7 @@ document.addEventListener('input', event => {
 // 明暗主题切换
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
+  desktop?.emit('desktop-theme', theme);
   $('#theme-toggle use').setAttribute('href', theme === 'dark' ? '#i-sun' : '#i-moon');
   // 手机浏览器的状态栏颜色跟着轻顶栏(--bar)走
   document.querySelector('meta[name=theme-color]').setAttribute('content', theme === 'dark' ? '#0b0d11' : '#f4f6f9');
@@ -4038,11 +4092,33 @@ if (desktop) {
   // 桌面端有新版本(检查、签名校验、确认与安装都在 Rust 侧):同一版本每次会话只提示一次,按钮交回托盘同一流程;
   // 监听注册好再报就绪,让 Rust 回放主窗口加载前已发现的新版本
   let notifiedUpdate = '';
-  desktop.listen('desktop-update-available', ({ payload: { version, portable } }) => {
+  const available = desktop.listen('desktop-update-available', ({ payload: { version, portable } }) => {
     if (version === notifiedUpdate) return;
     notifiedUpdate = version;
     notify(tr(portable ? 'app.update.portable' : 'app.update.available', { version }), { label: tr(portable ? 'app.update.download' : 'app.update.now'), run: () => desktop.emit('desktop-update-run') });
-  }).then(() => desktop.emit('desktop-update-ready'));
+  });
+  const progress = desktop.listen('desktop-update-state', ({ payload }) => {
+    const { phase, version, percent, downloaded, total, silent } = payload;
+    const bar = $('#desktop-update');
+    if (phase === 'idle') {
+      bar.hidden = true;
+      return;
+    }
+    // 首次主动检查由桌面端显式传 silent: false,无标记的后台检查不弹条。
+    if (phase === 'checking' && (silent || (bar.hidden && silent !== false))) return;
+    const downloading = phase === 'downloading';
+    const measured = downloading && percent != null;
+    const label = $('#update-phase');
+    label.dataset.i18n = 'app.update.' + phase;
+    setText(label, tr(label.dataset.i18n));
+    setText($('#update-detail'), (downloading && version ? ` v${version}` : '') + (measured ? ` ${percent}%` : ''));
+    $('#update-progress').hidden = !measured;
+    if (measured) $('#update-progress').value = percent;
+    const mb = bytes => (bytes / 1048576).toFixed(1);
+    setText($('#update-size'), downloading && downloaded != null && total ? `${mb(downloaded)} / ${mb(total)} MB` : '');
+    bar.hidden = false;
+  });
+  Promise.all([available, progress]).then(() => desktop.emit('desktop-update-ready'));
   // 主窗口加载完也报一次就绪:Rust 回报悬浮窗当前显隐(启动时可能按上次保存的隐藏态创建)
   desktop.emit('desktop-overlay-ready');
 }
@@ -4082,12 +4158,16 @@ const {
 ({ isMobile, setTab, renderMobile } = Object.assign(ctx, initMobile(ctx)));
 
 render();
-api(pageGuild ? `/api/state?guild=${encodeURIComponent(pageGuild)}` : pageSlug ? `/api/state?slug=${pageSlug}` : '/api/state').then(async next => {
+async function startApp() {
+  document.documentElement.dataset.boot = 'loading';
+  $('#boot-retry').hidden = true;
+  setText($('#boot-status'), tr('ui.connecting'));
+  let next = await entryState(pageGuild ? `?guild=${encodeURIComponent(pageGuild)}` : pageSlug ? `?slug=${pageSlug}` : '');
   hubDomain = next.hubDomain || '';
   portal = next.portal || null;
   pendingRoomGuild = pageGuild || portal?.guildId;
   // 未登录又是点具体社区的链接进来的:换成目标社区的公开资料给登录页展示
-  if (!next.account && linkQuery) next = await api(`/api/state?${linkQuery}`);
+  if (!next.account && (linkInvite || linkTemp)) next = await entryState(`?${linkQuery}`);
   next = await enterPortal(next);
   accept(next);
   renderHub();
@@ -4099,8 +4179,16 @@ api(pageGuild ? `/api/state?guild=${encodeURIComponent(pageGuild)}` : pageSlug ?
     linkTemp = null;
     history.replaceState(null, '', location.pathname + location.search);
   } else if (linkTemp) showTemp(next.tempLink);
-}).catch(error => notify(error.message)).finally(() => {
-  // 首屏门控:首次状态处理完(进主界面、显示登录页或开服向导;取不到也一样)才露出界面;Android App 收起原生加载页
-  delete document.documentElement.dataset.boot;
-  window.RallyVoxMobile?.onAppReady?.();
-});
+  finishBoot(next.account ? 'ready' : setupOpen() ? 'setup' : 'auth');
+}
+function retryBoot() {
+  startApp().catch(error => {
+    const offline = error.name === 'TimeoutError' || error instanceof TypeError;
+    setText($('#boot-status'), tr(offline ? 'app.boot.offline' : 'app.boot.invalid'));
+    $('#boot-retry').hidden = false;
+    finishBoot('error');
+    console.error(error);
+  });
+}
+$('#boot-retry').onclick = retryBoot;
+retryBoot();

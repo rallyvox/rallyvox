@@ -32,10 +32,10 @@ const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/roster-
 
 // 全服同时在线上限(所有社区合计,临时访客也占名额):网状直连约 12 人到顶;配置转发服务后默认 500,可用 MAX_ONLINE 调整
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
-// script-src 的哈希对应 index.html 中的首屏主题脚本。
+// script-src / style-src 的哈希对应 index.html 中的首屏脚本与样式。
 const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
-  + "script-src 'self' 'sha256-P9Z4HoX9vckuQMsexbN1cPECaovO6P/g8ZvsfiGBZzQ=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
-  + "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
+  + "script-src 'self' 'sha256-SqEnOeAu8i3TaC2V45F4OXsh5fpNdLd5nblyXDGgg0A=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+  + "style-src 'self' 'sha256-UqhLyC35Mto99SQWNcFJGZ0Bqj0399wEH1gdapWP+6Y='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -92,7 +92,10 @@ function assetFile(asset) {
   let entry = assetCache.get(asset);
   if (entry?.mtimeMs !== mtimeMs) {
     const raw = readFileSync(url);
-    const bytes = asset.endsWith('.html') ? Buffer.from(raw.toString().replace(/^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*\r?\n/gm, '').replace(/<!--(?:(?!-->)[\s\S])*-->/g, '')) : raw;
+    // 主模块加载前的文案也走共享词典,只替换静态文本节点。
+    const bytes = asset.endsWith('.html') ? Buffer.from(raw.toString()
+      .replace(/\{\{(zh-CN|en):(ui\.\w+)\}\}/g, (_, lang, key) => t(lang, key).replaceAll('&', '&amp;').replaceAll('<', '&lt;'))
+      .replace(/^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*\r?\n/gm, '').replace(/<!--(?:(?!-->)[\s\S])*-->/g, '')) : raw;
     entry = { mtimeMs, bytes, etag: `"${createHash('sha256').update(bytes).digest('base64url').slice(0, 22)}"` };
     assetCache.set(asset, entry);
   }

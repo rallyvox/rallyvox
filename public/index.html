@@ -13,7 +13,47 @@
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <title data-i18n="product.name"></title>
+  <style>
+    :root { --bg: #eef2f6; background: var(--bg); color-scheme: light; }
+    :root[data-theme="dark"] { --bg: #0b0d11; color-scheme: dark; }
+    #boot-screen { display: none; }
+    html[data-boot] #boot-screen { position: fixed; inset: 48px 16px; display: grid; place-items: center; align-content: center; gap: 12px; font-family: system-ui, sans-serif; }
+    #boot-host { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #boot-screen :lang(en)[data-zh], #boot-screen :lang(zh)[data-en] { display: none; }
+    html[data-boot] :is(.app, .auth), html[data-boot] :is(.app, .auth) * { visibility: hidden !important; }
+    html.desktop-app[data-boot] .win-controls, html.desktop-app[data-boot] .win-controls * { visibility: visible !important; }
+  </style>
+</head>
+<body>
+  <section id="boot-screen" role="status">
+    <img src="/icon.svg" width="48" height="48" alt="RallyVox">
+    <strong id="boot-host"></strong>
+    <span id="boot-status"><span data-zh>{{zh-CN:ui.connecting}}</span><span data-en>{{en:ui.connecting}}</span></span>
+    <span id="boot-script-error" hidden><span data-zh>{{zh-CN:ui.scriptError}}</span><span data-en>{{en:ui.scriptError}}</span></span>
+    <button class="button primary" id="boot-retry" type="button" hidden><span data-zh>{{zh-CN:ui.bootRetry}}</span><span data-en>{{en:ui.bootRetry}}</span></button>
+  </section>
   <script>
+    const root = document.documentElement;
+    root.lang = localStorage.getItem('echo-lang') || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
+    document.getElementById('boot-host').textContent = location.host;
+    let announced = false;
+    function finishBoot(kind) {
+      if (kind === 'error') root.dataset.boot = 'error';
+      else delete root.dataset.boot;
+      if (announced) return;
+      announced = true;
+      window.__TAURI__?.event?.emit('desktop-app-ready', { kind });
+      window.RallyVoxMobile?.onAppReady?.();
+    }
+    // 模块或依赖加载失败时没有注册重试处理器,只能重新加载当前地址。
+    addEventListener('DOMContentLoaded', () => {
+      const retry = document.getElementById('boot-retry');
+      if (retry.onclick) return;
+      retry.onclick = () => location.reload();
+      document.getElementById('boot-status').hidden = true;
+      document.getElementById('boot-script-error').hidden = retry.hidden = false;
+      finishBoot('error');
+    });
     document.documentElement.dataset.theme = localStorage.getItem('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const accent = localStorage.getItem('echo-accent') || localStorage.getItem('rallyvox-accent');
     if (accent) document.documentElement.style.setProperty('--accent', accent);
@@ -22,8 +62,11 @@
   <!-- 手机专属界面(≤680px):只在窄屏生效,桌面端不加载这份规则 -->
   <link rel="stylesheet" href="/mobile.css" media="(max-width: 680px)">
   <script type="module" src="/app.js"></script>
-</head>
-<body>
+  <div id="desktop-update" role="status" hidden>
+    <span id="update-label"><span id="update-phase"></span><span id="update-detail"></span></span>
+    <progress id="update-progress" max="100" aria-labelledby="update-label"></progress>
+    <small id="update-size"></small>
+  </div>
   <!-- SVG 图标库 -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></g></symbol>
@@ -197,6 +240,7 @@
         </div>
         <button class="button primary block" type="button" id="empty-admin" data-i18n="ui.setupOpenAdmin" hidden></button>
         <button class="button block" type="button" id="empty-create" data-i18n="ui.guildCreateNew" hidden></button>
+        <button class="text-button" type="button" id="empty-switch-server" data-i18n="ui.switchServer" hidden></button>
         <button class="text-button" type="button" id="empty-logout" data-i18n="ui.logout"></button>
       </div>
     </section>
@@ -582,6 +626,10 @@
             </section>
           </form>
           <section class="hub-pane" data-pane="account" hidden>
+            <div class="auth-server" id="settings-server" hidden>
+              <div><strong class="truncate" id="settings-host"></strong><small data-i18n="ui.localAccount"></small></div>
+              <button class="text-button" id="settings-switch-server" type="button" data-i18n="ui.switchServer"></button>
+            </div>
             <form id="account-form" class="hub-form">
               <h3 id="account-title"></h3>
               <p id="account-hint"></p>
@@ -754,6 +802,10 @@
     <div class="auth-card">
       <div class="pwa-tip" hidden></div>
       <div class="auth-brand"><span class="logo" id="auth-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div><strong id="auth-guild"></strong><small data-i18n="ui.guildVoice"></small></div><button class="lang-switch" type="button" data-lang-toggle></button></div>
+      <div class="auth-server">
+        <div><strong class="truncate" id="auth-host"></strong><small data-i18n="ui.localAccount"></small></div>
+        <button class="text-button" id="switch-server" type="button" data-i18n="ui.switchServer" hidden></button>
+      </div>
       <div class="auth-tabs" role="tablist">
         <button type="button" role="tab" data-auth-tab="login" aria-selected="true" data-i18n="ui.login"></button>
         <button type="button" role="tab" data-auth-tab="register" aria-selected="false" data-i18n="ui.register"></button>
@@ -778,7 +830,7 @@
       </form>
       <form id="register-form" class="auth-form" data-auth-panel="register" hidden>
         <p class="auth-note" id="register-note"><span data-i18n="ui.registerNote"></span> <button class="text-button" type="button" data-auth-tab="login" data-i18n="ui.haveAccount"></button></p>
-        <label><span data-i18n="ui.inviteCode"></span><input name="invite" required maxlength="128" autocomplete="off" data-i18n-placeholder="ui.inviteHint"></label>
+        <label><span data-i18n="ui.inviteCode"></span><input name="invite" required autocomplete="off" data-i18n-placeholder="ui.inviteHint"></label>
         <label><span data-i18n="ui.username"></span><input name="username" required pattern="[a-z0-9_]{3,20}" maxlength="20" autocomplete="username" data-i18n-placeholder="ui.usernameHint"></label>
         <label><span data-i18n="ui.nickname"></span><input name="name" maxlength="128" autocomplete="nickname" data-i18n-placeholder="ui.nicknameHint"></label>
         <label><span data-i18n="ui.password"></span><input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
@@ -801,6 +853,7 @@
         <label><span data-i18n="ui.nickname"></span><input name="name" required maxlength="128" autocomplete="nickname" data-i18n-placeholder="ui.tempNameHint"></label>
         <button class="button primary block" type="submit" data-i18n="ui.tempJoin"></button>
         <small class="admin-hint" data-i18n="ui.tempNote"></small>
+        <button class="text-button" type="button" id="temp-back" data-i18n="ui.backToLogin" hidden></button>
       </form>
       <div class="auth-hub" id="auth-hub" hidden></div>
       <footer><a class="text-button" id="open-client" href="rallyvox://open" hidden data-i18n="ui.openInClient"></a><small><b data-i18n="product.name"></b> · <span data-i18n="product.tagline"></span></small></footer>
