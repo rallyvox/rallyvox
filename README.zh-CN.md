@@ -24,7 +24,10 @@ RallyVox 没有官方中心服。**请先向公会或车队的服主、指挥索
 - **树状多级频道与手机界面**：频道树里直接显示成员、马甲身份与说话状态（说话绿、喊话橙）；手机浏览器里是专门的 App 化界面。
 - **隐私与私密频道**：按身份精细控制频道人数与其他频道成员可见范围，支持对无权进入者完全隐藏的私密频道、最多 100 个横向权限组隔离，以及同设备多号审计提示。
 - **单服多社区与网页热配置**：单台服务器可托管多个独立社区，支持 `/g/<前缀>` 与泛子域名独立门户、4 步首次开服向导、站长后台免重启热配发信 / TURN 中继与在线热备份。
-- **自研 Rust 音频转发（SFU）** 在本机 300 人合成压测（i5-13400F，8 线程）中占用约 147 MB 内存，服务端转发 P99 ≤ 13 ms。该指标不含公网往返和端侧编解码。实际容量、从开口到听见的延迟和听感请用自己的服务器与网络实测。
+- **自研 Rust 音频转发（SFU）** 在 4 核 8G 独立 Linux 云主机上实测，发压机位于同机房内网。转发延迟不含公网往返与端侧编解码。
+  - 500 人同房，25 路抢话加双指挥，收包率 100%，转发 P95 6.59 ms，出口 229 Mbps，总内存约 350 MB。
+  - 1,000 人多房，29 人同时发言，收包率 99.9%，转发 P95 5.56 ms，出口约 220 Mbps，总内存约 565 MB。
+  - 1,000 人双指挥稳态，收包率 100%，出口仅 115 Mbps。
 - **轻量部署与接入**。服务端只用 Node 内置模块、一个容器和一个 SQLite 文件。网页免安装，Windows 桌面端基于 Tauri 2，安装包约 2.2 MB。
 - **六平台一键通知集结**：一键推送到 Discord / Telegram / Slack / 企业微信 / 钉钉 / 飞书，成员点链接直达频道，回应实时统计。
 - **开放插件与 Bot API**：通过 [Bot API v1](docs/BOT-API.md) 对接任意游戏社区与自研认证站。首批官方 Beta 插件支持 [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) 与 [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox)，详情见官网 [插件与集成](https://rallyvox.app/plugins.html?lang=zh) 页。
@@ -84,7 +87,7 @@ npm start
 ## 文档
 
 - [图文使用教程](https://rallyvox.app/guide.html?lang=zh) · [插件与集成](https://rallyvox.app/plugins.html?lang=zh)
-- [部署指南](docs/DEPLOY.md)：Docker / 裸机部署、300 人语音的端口与内核设置、专属子域名、备份与恢复、自动更新
+- [部署指南](docs/DEPLOY.md)：Docker / 裸机部署、大团选型与音频转发调优、专属子域名、备份与恢复、自动更新
 - [机器人接口](docs/BOT-API.md)：外部系统（SeAT、Alliance Auth 或自研平台）同步成员、权限组、黑名单与集结通知
 - [技术架构](docs/ARCHITECTURE.md)
 

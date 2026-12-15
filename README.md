@@ -24,7 +24,10 @@ There is no central RallyVox server. **Ask your guild host or team leader for th
 - **Nested channel tree & mobile UI**: members, roles and who is talking (green) or broadcasting (orange) right in the tree; phones get a dedicated app-like layout right in the browser.
 - **Privacy & private channels**: role-based visibility for headcounts and other channels' rosters, server-side hidden private channels, up to 100 orthogonal access groups, and shared-device audit hints.
 - **Multi-community & live admin**: host multiple communities on one server with standalone portals (`/g/<slug>` or wildcard subdomains), a 4-step web setup wizard, zero-restart SMTP / TURN configuration, and one-click online backups.
-- **Rust audio relay (SFU)** — in a local synthetic test with 300 users on an i5-13400F (8 threads), the SFU used about 147 MB of RAM and server forwarding latency was ≤ 13 ms at P99. This excludes internet round trips and device encoding and decoding. Test your own server and network for capacity, mouth-to-ear latency and audio quality.
+- **Rust audio relay (SFU)** tested on a 4 vCPU / 8 GB Linux cloud VM with a separate load generator on the same LAN. Relay latency excludes internet RTT and device codecs.
+  - 500 users in one room, 25 simultaneous speakers plus two commanders — 100% delivery, 6.59 ms relay P95, 229 Mbps outbound, ~350 MB total RAM.
+  - 1,000 users across rooms, 29 simultaneous speakers — 99.9% delivery, 5.56 ms relay P95, ~220 Mbps outbound, ~565 MB total RAM.
+  - 1,000 users with two commanders speaking steadily — 100% delivery, just 115 Mbps outbound.
 - **Lightweight clients and server** — join from a browser or use the Tauri 2 Windows installer (about 2.2 MB). The server uses only Node built-ins, one container and one SQLite file.
 - **Rally notifications**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
 - **Open plugins & Bot API**: connect any game community or custom auth portal through [Bot API v1](docs/BOT-API.en.md). Official beta plugins are available for [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) and [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox) — see the [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en) page.
@@ -83,7 +86,7 @@ Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server A
 ## Documentation
 
 - [User guide](https://rallyvox.app/guide.html?lang=en) · [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en)
-- [Deployment guide](docs/DEPLOY.en.md) ([Chinese](docs/DEPLOY.md)): Docker and bare-metal deployment, ports and kernel settings for 300-user voice, custom subdomains, backup and restore, auto-update
+- [Deployment guide](docs/DEPLOY.en.md) ([Chinese](docs/DEPLOY.md)): Docker and bare-metal deployment, server sizing and relay tuning for large groups, custom subdomains, backup and restore, auto-update
 - [Bot API](docs/BOT-API.en.md) ([Chinese](docs/BOT-API.md)): sync members, roles, access groups, blacklists and rally notifications from external systems
 - [Architecture](docs/ARCHITECTURE.md) (in Chinese)
 

@@ -253,6 +253,14 @@ SFU_PUBLIC_IP=<your-server-public-ip>
 
   When enabled, it works independently of CPU core count and stays idle until a worker detects sustained queue age, slow loops, ingress saturation, or write backpressure: it prioritizes commander voice across ingress and transmit queues and steps down normal speaker slots only for contested high-load channels without affecting quiet channels. Once load stays stable for ~1 second, degraded channels smoothly step back up to full `SFU_LOUDEST`.
 
+#### Sizing and Linux tuning for large groups
+
+We tested a 4 vCPU / 8 GB Linux cloud VM with a separate load generator on the same LAN. Check both outbound bandwidth and packets per second (PPS).
+
+- For everyday calls with 50–300 users, 2 vCPUs and 2 GB suffice. The 4 vCPU / 8 GB VM handled 500 users in one room with 25 simultaneous speakers plus two commanders (229 Mbps, 200,000 PPS) or 1,000 across rooms with 29 speakers (~220 Mbps, 190,000 PPS). For heavy cross-talk in a single room of 800–1,000 users, choose at least 400,000 PPS.
+- For large groups on Linux Docker, use `network_mode: host` on the `rallyvox` service to bypass bridge NAT. At 1,000 users, CPU time spent on `softirq` under heavy load fell from 27.6% to ~2.4%. Relay P95 with two commanders fell from 7.46 ms to 6.33 ms. Remove the service’s `ports` mappings, restrict port 7419 to the reverse proxy and point the proxy upstream at the host.
+- On four cores, the default `SFU_WORKERS=4` outperformed 3. For overload, consider `SFU_FLEET_PROTECT=1`. With 1,000 users in one room and 25 competing speakers, command audio maintained 100% delivery and its relay P95 fell from 21.34 ms to 12.01 ms.
+
 ### Multiple Entry Nodes and Hiding the Origin (`EXTRA_ORIGINS`, `SFU_PUBLIC_IPS`, Optional)
 
 To let members connect through nearby entry nodes (for example one in Asia and one in North America) that forward web and voice traffic to a single origin server without exposing the origin's IP, add to the origin's `.env`:

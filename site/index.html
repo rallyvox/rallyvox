@@ -107,13 +107,13 @@
       </div>
       <!-- 数据条:数字口径见 i18n.js 顶部注释;手机只留前 3 格 -->
       <ul class="wrap stats">
-        <li><b>300</b><span data-i18n="stat.users">模拟用户</span></li>
-        <li><b>147 MB</b><span data-i18n="stat.mem">SFU 内存</span></li>
-        <li><b>≤ 13 ms</b><span data-i18n="stat.p99">转发 P99</span></li>
+        <li><b>1,000</b><span data-i18n="stat.users">多房在线</span></li>
+        <li><b>5.6 ms</b><span data-i18n="stat.p95">转发 P95</span></li>
+        <li><b>~600 MB</b><span data-i18n="stat.mem">总内存</span></li>
         <li><b>≈ 2.2 MB</b><span data-i18n="stat.client">Windows 安装包</span></li>
         <li><b>0</b><span data-i18n="stat.deps">npm 依赖</span></li>
       </ul>
-      <p class="wrap stats-note" data-i18n="stat.note">本机合成压测（i5-13400F）。SFU 服务端转发 P99 不含公网往返和端侧编解码，不能代表开口到听见的延迟。容量和听感请用自己的服务器与网络实测。</p>
+      <p class="wrap stats-note" data-i18n="stat.note">4 核 8G 独立 Linux 云主机实测：1,000 人多房 99.9% 收包、转发 P95 5.56 ms、总内存约 565 MB；500 人同房 25 路抢话 100% 收包、P95 6.59 ms。以上为服务器转发延迟，实际通话还需加上你的网络 Ping 与设备耗时。</p>
       <div class="wrap stage">
         <figure class="desk glass">
           <img id="shot-desktop" src="assets/app-desktop-zh-dark.webp" width="1920" height="1200" fetchpriority="high" data-i18n-alt="shot.desktop" alt="">
@@ -280,16 +280,17 @@
         <div class="bars glass reveal">
           <div class="bars-grid">
             <div class="bar-group">
-              <h3 data-i18n="bar.sfu">30 人转发内存 · 1 人发言（同机 i5-13400F）</h3>
+              <h3 data-i18n="bar.sfu">转发内存 · 同机对照（30 人，1 人发言）</h3>
               <div class="bar us" style="--w: 5.6%"><span class="bar-name" data-i18n="bar.sfuUs">RallyVox Rust 转发</span><span class="bar-track"><i></i></span><b>20 MB</b></div>
               <div class="bar them" style="--w: 100%"><span class="bar-name" data-i18n="bar.sfuThem">LiveKit</span><span class="bar-track"><i></i></span><b>360 MB</b></div>
               <span class="save" data-i18n="bar.sfuSave">省约 18×</span>
             </div>
-            <div class="bar-group kpis">
-              <h3 data-i18n="bar.load">300 人本机合成压测 · i5-13400F</h3>
-              <div class="kpi"><b>147 MB</b><span data-i18n="bar.loadMem">SFU 内存</span></div>
-              <div class="kpi"><b>≤ 13 ms</b><span data-i18n="bar.loadP99">服务端转发 P99</span></div>
-              <p class="note" data-i18n="bar.note">8 线程合成压测。P99 仅计 SFU 转发，不含公网往返和端侧编解码。容量、开口到听见的延迟和听感请用自己的服务器与网络实测。</p>
+            <div class="bar-group">
+              <h3 data-i18n="bar.load">4 核 8G 独立 Linux 云主机实测</h3>
+              <p><strong data-i18n="bar.single">500 人同房 · 25 路抢话</strong><br><span class="note">100% · P95 6.59 ms · 229 Mbps · ~350 MB</span></p>
+              <p><strong data-i18n="bar.multi">1,000 人多房 · 29 人同时发言</strong><br><span class="note">99.9% · P95 5.56 ms · ~220 Mbps · ~565 MB</span></p>
+              <p class="kpi"><strong data-i18n="bar.dual">1,000 人双指挥稳态</strong><br><span data-i18n="bar.bandwidth">出口仅 115 Mbps，远低于常见的 1 Gbps 上限。</span></p>
+              <p class="note" data-i18n="bar.note">4 核 8G 云主机实测，依次为收包率、转发 P95、出口带宽和总内存；实际通话延迟需加上你的网络 Ping。</p>
             </div>
             <div class="bar-group">
               <h3 data-i18n="bar.client">免安装网页与轻量客户端</h3>
