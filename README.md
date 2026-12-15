@@ -80,7 +80,7 @@ Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server A
 [`desktop/`](desktop/) is a light Tauri 2 shell (it reuses the system WebView2 instead of bundling a browser engine) that loads the web interface from your server and adds global push-to-talk, a click-through in-game overlay and a tray icon.
 
 - **Microsoft Store (recommended, officially signed)**: install directly from [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) with no SmartScreen prompt and automatic store updates.
-- **Windows downloads** — the v0.8.7 installer (`.exe`) is about 2.2 MB and the portable build (`.zip`) about 2.8 MB. See [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) for exact sizes.
+- **Windows downloads** — the v0.9.0 installer (`.exe`) is about 2.3 MB and the portable build (`.zip`) about 2.9 MB. See [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) for exact sizes.
 - **Build from source** (needs Rust MSVC toolchain and Tauri CLI): `cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`.
 
 ## Documentation
