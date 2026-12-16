@@ -58,7 +58,7 @@ let monthDay, fullDate;
 let selected = 'lobby';
 function selectRoom(id) {
   if (selected === id) return;
-  switchDraft(id);
+  switchDraft(composers.chat, id);
   selected = id;
 }
 let target = 'team-b';
@@ -1387,7 +1387,6 @@ function renderMessages(keepPosition = false) {
   const earlier = messages.length < loaded.length;
   const more = `<button class="text-button" type="button" data-earlier>${tr('app.chat.showEarlier')}</button>`;
   // 从没读过的频道(如新成员)不显示分隔线,直接贴底
-  if (entering && composers.chat.draft.reply && composers.chat.draft.reply.room !== selected) clearDraft(composers.chat, 'reply');
   if (entering) divider = { member: state.member?.id, at: (state.member && readAt(selected)) || Infinity };
   let empty = `<p class="empty">${tr(readable ? 'app.chat.empty' : 'err.channelMessages')}</p>`;
   if (earlier) empty = `<p class="empty">${tr('app.chat.emptyEarlier')}<br>${more}</p>`;
@@ -1597,17 +1596,15 @@ function openDm(id) {
   const member = members().find(item => item.id === id)
     || (last && { id, name: tr('app.dm.departedName', { name: (last.author === id && last.authorName) || tr('app.dm.departed') }), online: false });
   if (!member) return;
-  if (dm?.peer !== member.id) clearDraft(composers.dm);
   dm = { peer: member.id, messages: [], more: true, loading: false };
   $('#dm-avatar').innerHTML = avatar(member);
   const name = $('#dm-name');
   name.textContent = name.title = member.name;
   dmList.replaceChildren();
-  const form = $('#dm-form');
-  form.reset();
   if (!dmDialog.open) dmDialog.show();
+  switchDraft(composers.dm, dm.peer);
   placeDm();
-  form.elements.text.focus();
+  composers.dm.form.elements.text.focus();
   markDmRead(dm.peer);
   return loadDm(dm);
 }
@@ -4147,7 +4144,7 @@ const {
     micError,
 } = Object.assign(ctx, initDialogs(ctx));
 const {
-  composers, clearDraft, switchDraft, resetDrafts, updateMessage, removeMessage,
+  composers, switchDraft, resetDrafts, updateMessage, removeMessage,
 } = Object.assign(ctx, initComposer(ctx));
 const {
   renderAlerts, receiveAlert, receiveAlertResponse,
