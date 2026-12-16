@@ -31,6 +31,8 @@
   /* 说话绿与喊话橙:固定色,不随主色变化,选暗主色时也能一眼看出谁在说话 */
   --speak: #16a34a;
   --shout: #ea580c;
+  --shout-active-bg: #c2410c;
+  --shout-active-fg: #fff;
   --danger: #e5484d;
   --status-connecting: #eab308;
   font: var(--fs-md)/1.5 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
@@ -60,6 +62,8 @@
   --shadow: 0 1px 2px #0006, 0 6px 18px #0004;
   --speak: #4ade80;
   --shout: #fb923c;
+  --shout-active-bg: var(--shout);
+  --shout-active-fg: var(--bar);
 }
 
 /* ===== 基础 ===== */
@@ -992,7 +996,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .statusbar .panel-btn.record.on { width: auto; gap: 4px; padding: 0 8px; background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .rec-time { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .statusbar .mic-btn.talking { background: var(--green-soft); }
-.sb-shout .talk-button.active { background: var(--shout); color: #fff; transform: translateY(1px); }
+.statusbar .sb-shout .talk-button.active { background: var(--shout-active-bg); color: var(--shout-active-fg); transform: translateY(1px); transition: none; }
 .sb-shout .talk-button kbd { padding: 0 4px; font-size: var(--fs-xs); line-height: 14px; }
 .statusbar :disabled { opacity: .45; }
 /* 下拉按钮:文字后带小三角 */
@@ -1044,7 +1048,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
   .sb-shout .talk-button, .sb-shout .target { height: 30px; padding: 0 10px; border-radius: 6px; }
   .sb-shout .talk-button { font-weight: 600; }
   .sb-shout .target { background: var(--panel-2); color: var(--muted); }
-  .sb-shout .talk-button.active kbd { border-color: transparent; background: #ffffff38; color: #fff; }
+  .sb-shout .talk-button.active kbd { border-color: currentColor; background: transparent; color: inherit; }
   /* 连接:频道名 + 转发 / 直连 + 信号格与等宽延迟 + 旁听胶囊 + 独立的红色挂断 */
   .sb-link { gap: 8px; }
   .sb-link::before { margin: 0 2px 0 0; }

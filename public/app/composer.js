@@ -28,13 +28,13 @@ export function initComposer(ctx) {
     renderDraft(composer);
     composer.fit();
   }
-  function resetDrafts() {
-    for (const { drafts } of Object.values(composers)) {
+  function resetDrafts(includeDm = true) {
+    for (const drafts of includeDm ? [roomDrafts, peerDrafts] : [roomDrafts]) {
       for (const draft of drafts.values()) clearImage(draft);
       drafts.clear();
     }
     switchDraft(composers.chat, ctx.selected);
-    switchDraft(composers.dm, ctx.dm?.peer);
+    if (includeDm) switchDraft(composers.dm, ctx.dm?.peer);
   }
   const findMessage = id => [...(ctx.state.messages || []), ...[...older.values()].flat(), ...(ctx.dm?.messages || [])].find(item => item.id === id);
 
@@ -165,7 +165,7 @@ export function initComposer(ctx) {
       if (imageToken && draft.image?.token === imageToken) draft.image.submitting = false;
       throw error;
     }
-    if (ctx.state.account?.id !== accountId || ctx.state.guild?.id !== guildId) return false;
+    if (ctx.state.account?.id !== accountId || (chat && ctx.state.guild?.id !== guildId)) return false;
     if (imageToken && draft.image?.token === imageToken) clearImage(draft);
     if (replyId && draft.reply?.id === replyId) draft.reply = null;
     for (const id of mentions) draft.mentions.delete(id);

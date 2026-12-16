@@ -566,6 +566,11 @@ function renderRosterLogs() {
 
 async function loadRosterLogs(older = false) {
   const run = ++rosterLogRun;
+  // 与服务端 rosterLogScope 一致，挂断回执前不能再查询旧房间。
+  if (leavingVoice && !state.superAdmin && !isGlobal(state.member?.role)) {
+    rosterFeed = { scope: 'none', items: [], more: false, loading: false };
+    return renderRosterLogs();
+  }
   if (!older) {
     rosterFeed = { items: [], more: false };
     $('#roster-logs').scrollTop = 0;
@@ -1242,12 +1247,15 @@ function renderTyping() {
     for (const [id, entry] of list) if (now - entry.seen > 6000) list.delete(id);
     if (!list.size) typers.delete(room);
   }
-  const show = (el, names) => {
-    el.toggleAttribute('hidden', !names.length);
-    setText(el, typingText(names));
+  const show = (el, text) => {
+    el.toggleAttribute('hidden', !text);
+    setText(el, text);
   };
-  show($('#chat-form .typing'), state.member ? typingNames(selected, channelMessages(selected)) : []);
-  show($('#dm-form .typing'), state.member && dm && dmDialog.open ? typingNames(convKey(dm.peer), dm.messages) : []);
+  show($('#chat-form .typing'), state.member ? typingText(typingNames(selected, channelMessages(selected))) : '');
+  // 草稿会遮住输入框占位符，改在输入状态行显示只读原因。
+  const input = $('#dm-form').elements.text;
+  const names = state.member && dm && dmDialog.open ? typingNames(convKey(dm.peer), dm.messages) : [];
+  show($('#dm-form .typing'), input.disabled && input.value ? input.placeholder : typingText(names));
   if (typers.size) typingTimer = setTimeout(renderTyping, 1000);
 }
 function sendTyping(input, room) {
@@ -1330,7 +1338,7 @@ function messageRows(messages, oldest, empty, dividerAt = Infinity) {
     }
     // 私聊对方已退团时只读:不能回复和回应,仍可撤回自己的消息
     const peer = message.to && (message.author === state.member?.id ? message.to : message.author);
-    const writable = state.member && (!peer || members().some(member => member.id === peer));
+    const writable = state.member && (!peer || dmMeta.get(peer)?.canSend);
     const deletable = canDeleteMessage(state.member, message, rooms().find(room => room.id === message.room), members().find(member => member.id === message.author), groupDefs(), rooms());
     const own = message.author === state.member?.id;
     const actions = `<div class="message-actions">${writable ? tool('reply-message', 'reply', tr('app.chat.reply')) + tool('react-message', 'smile-plus', tr('app.chat.react')) : ''}${tool('copy-message', 'copy', tr('app.chat.copyText'))}${deletable ? tool('delete-message', 'trash', tr(own ? 'app.chat.recall' : 'app.chat.delete')) : ''}</div>`;
@@ -1467,6 +1475,9 @@ async function showEarlier() {
 const dmDialog = $('#dm-dialog');
 const dmList = $('#dm-messages');
 let dmLast = new Map();
+const dmMeta = new Map();
+const dmHints = { dmStranger: 'app.dm.readonly', muted: 'app.dm.muted', dmRestricted: 'app.dm.restricted' };
+let dmRefreshRun = 0;
 let dm;
 const unreadDm = (peer, last) => last.author !== state.member.id && last.at > readAt(convKey(peer));
 
@@ -1500,20 +1511,55 @@ function markDmRead() {
   renderDmDot();
 }
 
-async function refreshDms() {
-  const lastByPeer = dmLast;
+function dmMembersChanged(before, after) {
+  return before !== after && (before.length !== after.length || after.some((item, i) => {
+    const old = before[i];
+    return old.id !== item.id || old.role !== item.role || old.name !== item.name;
+  }));
+}
+
+async function refreshDms(openList = false) {
+  const run = ++dmRefreshRun;
   const { conversations } = await api('/api/dms');
-  if (lastByPeer !== dmLast) return false;
-  for (const { peer, last } of conversations) rememberDm(peer, last);
+  if (run !== dmRefreshRun) return;
+  for (const { peer, last, ...meta } of conversations) {
+    rememberDm(peer, last);
+    dmMeta.set(peer, meta);
+  }
   renderDmDot();
-  return true;
+  if (dmDialog.open) {
+    // 还没有首条消息的会话不在最近列表里。
+    if (!conversations.some(item => item.peer === dm.peer)) loadDm(dm);
+    else renderDm(true);
+  }
+  if (openList || $('#context-menu[data-target="dms"]:not([hidden])')) renderDmMenu();
+}
+
+function dmMember(peer) {
+  const meta = dmMeta.get(peer);
+  const left = meta?.reason === 'dmStranger';
+  const member = !left && members().find(item => item.id === peer);
+  if (member) return member;
+  const last = dmLast.get(peer);
+  const name = meta?.peerName || (last?.author === peer && last.authorName)
+    || (dm?.peer === peer && dm.messages.findLast(item => item.author === peer)?.authorName);
+  return { id: peer, name: left && name ? tr('app.dm.departedName', { name }) : name || tr('app.dm.departed'), online: false };
+}
+
+function renderDmHeader() {
+  const member = dmMember(dm.peer);
+  $('#dm-avatar').innerHTML = avatar(member);
+  const name = $('#dm-name');
+  name.textContent = name.title = member.name;
+  const meta = dmMeta.get(dm.peer);
+  const form = $('#dm-form');
+  const readonly = meta?.canSend === false;
+  for (const control of [form.elements.text, form.querySelector('[data-attach]'), form.querySelector('[type=submit]')]) control.disabled = readonly;
+  form.elements.text.placeholder = tr(readonly ? dmHints[meta.reason] : 'ui.dmMessageHint');
 }
 
 function renderDm(keepPosition = false) {
-  const form = $('#dm-form');
-  const left = !members().some(item => item.id === dm.peer);
-  for (const control of [form.elements.text, form.querySelector('[data-attach]'), form.querySelector('[type=submit]')]) control.disabled = left;
-  form.elements.text.placeholder = tr(left ? 'app.dm.readonly' : 'ui.dmMessageHint');
+  renderDmHeader();
   const empty = `<p class="empty">${tr('app.dm.empty')}</p>`;
   replaceMessages(dmList, messageRows(dm.messages, !dm.more, empty), keepPosition);
   renderJumps();
@@ -1522,10 +1568,12 @@ function renderDm(keepPosition = false) {
 
 async function loadDm(conversation, before) {
   conversation.loading = true;
+  const previous = dmMeta.get(conversation.peer);
   try {
     const query = new URLSearchParams({ peer: conversation.peer, ...(before && { before }) });
-    const { messages, more } = await api(`/api/dm?${query}`);
+    const { messages, more, ...meta } = await api(`/api/dm?${query}`);
     if (dm !== conversation || !dmDialog.open) return;
+    if (!before && previous === dmMeta.get(dm.peer)) dmMeta.set(dm.peer, meta);
     const byId = new Map([...messages, ...dm.messages].map(message => [message.id, message]));
     dm.messages = [...byId.values()].sort(messageOrder);
     dm.more = more;
@@ -1592,14 +1640,8 @@ function placeDm() {
 
 // 对方已退团时只读查看历史:原昵称取自对方发来的最近一条消息
 function openDm(id) {
-  const last = dmLast.get(id);
-  const member = members().find(item => item.id === id)
-    || (last && { id, name: tr('app.dm.departedName', { name: (last.author === id && last.authorName) || tr('app.dm.departed') }), online: false });
-  if (!member) return;
-  dm = { peer: member.id, messages: [], more: true, loading: false };
-  $('#dm-avatar').innerHTML = avatar(member);
-  const name = $('#dm-name');
-  name.textContent = name.title = member.name;
+  dm = { peer: id, messages: [], more: true, loading: false };
+  renderDmHeader();
   dmList.replaceChildren();
   if (!dmDialog.open) dmDialog.show();
   switchDraft(composers.dm, dm.peer);
@@ -1654,7 +1696,7 @@ function accept(next, incremental = false, reopenedStream = false) {
   }
   if (accountChanged || guildChanged) {
     memberSearch.value = '';
-    resetDrafts();
+    resetDrafts(accountChanged);
   }
   // 首次加载:选中服务端已放进的频道(频道记忆)或语音所在的频道,都没有时选接待频道;#c= 直达链接优先
   if (next.guild && !state.member && !pendingRoom) selectRoom((next.voice?.guildId === next.guild.id ? next.voice.roomId : next.member?.room) || next.guild.reception);
@@ -1709,7 +1751,8 @@ function accept(next, incremental = false, reopenedStream = false) {
     // rooms / groups 已由服务端按本人权限裁剪，撤回可见权限后旧页也要清空。
     const idsChanged = (a, b) => a !== b && (a?.length !== b?.length || a?.some((item, i) => item.id !== b[i].id));
     if (reopenedStream || previous.guild?.id !== next.guild?.id || previousMember !== next.member?.id
-        || previous.member?.room !== next.member?.room || previous.member?.role !== next.member?.role || previous.superAdmin !== next.superAdmin
+        || (previous.member?.room !== next.member?.room && (!leavingVoice || rosterFeed.scope !== 'all'))
+        || previous.member?.role !== next.member?.role || previous.superAdmin !== next.superAdmin
         || idsChanged(previous.rooms, next.rooms) || idsChanged(previous.groups, next.groups)) loadRosterLogs();
     else if (previous.rooms !== next.rooms || previous.guild?.roleNames !== next.guild?.roleNames) renderRosterLogs();
   }
@@ -1724,6 +1767,8 @@ function accept(next, incremental = false, reopenedStream = false) {
   const becameMember = !previousMember && next.member;
   if (accountChanged) {
     dmLast = new Map();
+    ++dmRefreshRun;
+    dmMeta.clear();
     dm = undefined;
     dmDialog.close();
     dmList.replaceChildren();
@@ -1732,9 +1777,11 @@ function accept(next, incremental = false, reopenedStream = false) {
     renderDmDot();
     renderHub();
   }
-  // 登录后,或零社区账号刚加入 / 新建了社区:拉一次私聊列表
-  if ((accountChanged || becameMember) && next.member) {
-    migrateDmReads();
+  if ((accountChanged || becameMember) && next.member) migrateDmReads();
+  // 仅成员关系、身份、昵称和私聊规则影响会话，在线和发言状态变化不拉列表。
+  if (next.member && (accountChanged || becameMember || reopenedStream || guildChanged
+      || previous.member.muted !== next.member.muted || previous.guild.dmPolicy !== next.guild.dmPolicy
+      || dmMembersChanged(previous.members, next.members))) {
     refreshDms().catch(error => notify(error.message));
   }
   if (older.size) {
@@ -2584,9 +2631,10 @@ function bindForm(id, callback, close = true) {
       if (close) form.closest('dialog')?.close();
     } catch (error) {
       notify(error.message);
+      if (id === '#dm-form' && error.status === 403) refreshDms().catch(failure => notify(failure.message));
       if (error.code === 'err.tempExpired') showTemp(null);
     } finally {
-      submit.disabled = form.id === 'temp-form' && !$('#temp-back').hidden;
+      submit.disabled = id === '#dm-form' ? form.elements.text.disabled : form.id === 'temp-form' && !$('#temp-back').hidden;
     }
   };
 }
@@ -3159,23 +3207,16 @@ function showMenu(id, header, items, x, y) {
   menu.querySelector('button:not(:disabled)')?.focus();
 }
 const closeMenu = () => { $('#context-menu').hidden = true; };
-$('#dm-open').onclick = async event => {
-  const button = event.currentTarget;
-  try {
-    if (!await refreshDms()) return;
-    const items = [...dmLast].sort((a, b) => messageOrder(b[1], a[1])).map(([peer, last]) => {
-      const member = members().find(item => item.id === peer);
-      const name = member?.name || tr('app.dm.departedName', { name: (last.author === peer && last.authorName) || tr('app.dm.departed') });
-      const label = `${unreadDm(peer, last) ? '● ' : ''}${name}: ${[...last.text].slice(0, 16).join('')}`;
-      return { action: `dm-peer-${esc(peer)}`, label: `<span class="truncate" title="${esc(label)}">${esc(label)}</span>` };
-    });
-    if (!items.length) items.push({ action: '', label: tr('app.dm.noThreads'), disabled: true });
-    const rect = button.getBoundingClientRect();
-    showMenu('', tr('app.member.dm'), items, rect.left, rect.bottom);
-  } catch (error) {
-    notify(error.message);
-  }
-};
+function renderDmMenu() {
+  const items = [...dmLast].sort((a, b) => messageOrder(b[1], a[1])).map(([peer, last]) => {
+    const label = `${unreadDm(peer, last) ? '● ' : ''}${dmMember(peer).name}: ${[...last.text].slice(0, 16).join('')}`;
+    return { action: `dm-peer-${esc(peer)}`, label: `<span class="truncate" title="${esc(label)}">${esc(label)}</span>` };
+  });
+  if (!items.length) items.push({ action: '', label: tr('app.dm.noThreads'), disabled: true });
+  const rect = $('#dm-open').getBoundingClientRect();
+  showMenu('dms', tr('app.member.dm'), items, rect.left, rect.bottom);
+}
+$('#dm-open').onclick = () => refreshDms(true).catch(error => notify(error.message));
 // 下拉菜单:贴着按钮上方弹出(状态栏在窗口底部)
 function dropMenu(button, header, items) {
   const rect = button.getBoundingClientRect();

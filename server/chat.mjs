@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canDmInGuild, canEnter, canManageRoom, canSeeRoom, canViewAudit, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, withLog } from './core.mjs';
+import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -64,11 +64,21 @@ function conversation(actor, value, g) {
 
 // 私聊双方须至少同在一个社区;发送方在任一共同社区被全社区禁言即不能发(单个频道禁言不影响)。发私聊与「正在输入」共用。
 // 社区级私聊限制:只要有一个共同社区放行就允许(A 社区收紧不影响两人在 B 社区的私聊),全都不放行才拒绝
-function dmAllowed(actor, peer) {
+function dmAccess(actor, peer) {
   const shared = guildIdsOf(actor.id).filter(id => isMemberOf(id, peer));
-  if (!shared.length) reject(403, 'err.dmStranger');
-  if (shared.some(id => memberIn(id, actor.id).muted)) reject(403, 'err.muted');
-  if (!shared.some(id => canDmInGuild(memberIn(id, actor.id), memberIn(id, peer), guildData(id).settings))) reject(403, 'err.dmRestricted');
+  if (!shared.length) return { canSend: false, reason: 'dmStranger' };
+  if (shared.some(id => memberIn(id, actor.id).muted)) return { canSend: false, reason: 'muted' };
+  if (!shared.some(id => canDmInGuild(memberIn(id, actor.id), memberIn(id, peer), guildData(id).settings))) return { canSend: false, reason: 'dmRestricted' };
+  return { canSend: true, reason: null };
+}
+function dmAllowed(actor, peer) {
+  const { reason } = dmAccess(actor, peer);
+  if (reason) reject(403, `err.${reason}`);
+}
+function dmMeta(actor, peer) {
+  const access = dmAccess(actor, peer);
+  const peerName = access.reason !== 'dmStranger' && userById(peer).name;
+  return { ...access, ...(peerName && { peerName }) };
 }
 // 频道定向事件只推给正在看该社区的连接(看别的社区的连接找不到这个频道);私聊事件仍推给双方的全部连接
 function tellIn(id, guildId, name, payload) {
@@ -141,11 +151,12 @@ export const early = {
       messages = store.messagesBefore(key, cursor.at, before, limit);
     }
     const more = messages.length > roomMessageLimit;
-    return reply(res, 200, { messages: more ? messages.slice(1) : messages, more });
+    return reply(res, 200, { messages: more ? messages.slice(1) : messages, more, ...dmMeta(member, peer) });
   },
   'GET /api/dms': ({ res, member }) => {
     if (!member) reject(401, 'err.join', termParams());
-    return reply(res, 200, { conversations: store.dmConversations(member.id) });
+    const conversations = store.dmConversations(member.id).map(item => ({ ...item, ...dmMeta(member, item.peer) }));
+    return reply(res, 200, { conversations });
   },
   'GET /api/roster-logs': ({ res, member, self, g, requestedGuild, searchParams }) => {
     if (!member) reject(401, 'err.join', termParams(g.settings));

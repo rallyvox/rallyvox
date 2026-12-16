@@ -265,7 +265,8 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .statusbar.expanded #voice-card::before { display: none; }
 /* 定向喊话一行(按钮至少放得下自己的文字,目标名占其余宽度、过长截断),全员广播另起一行:英文标签与「含子频道」的目标名在 375px 下并排放不下 */
 .statusbar.expanded #voice-card .talk-group { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto); }
-.statusbar.expanded #voice-card .talk-button, .statusbar.expanded #voice-card .target { min-height: var(--touch); justify-content: center; border-radius: 10px; background: var(--panel-2); touch-action: none; }
+.statusbar.expanded #voice-card .talk-button, .statusbar.expanded #voice-card .target { min-height: var(--touch); justify-content: center; border-radius: 10px; touch-action: none; }
+.statusbar.expanded #voice-card .talk-button:not(.active), .statusbar.expanded #voice-card .target { background: var(--panel-2); }
 .statusbar.expanded #voice-card .talk-group { gap: 4px; }
 .statusbar.expanded #voice-card .target { max-width: none; }
 .statusbar.expanded #voice-card kbd { display: none; }

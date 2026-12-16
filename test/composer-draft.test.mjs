@@ -192,14 +192,36 @@ for (const name of ['chat', 'dm']) {
   });
 }
 
-test('重置销毁所有频道与私聊预览，迟到的上传和回执均不影响新上下文', async t => {
+test('切社区只清频道草稿，私聊草稿保留且发送回执仍消费原附件', async t => {
+  const { ctx, chat, dm, type, ready, switchDraft, resetDrafts, requests, revoked } = setup(t);
+  type(chat, 'room');
+  await ready(chat, 'A');
+  type(dm, 'first');
+  await ready(dm, 'B');
+  const sent = dm.form.send();
+  switchDraft(dm, ctx.dm.peer = 'other');
+  type(dm, 'second');
+  ctx.state.guild = { id: 'other' };
+  resetDrafts(false);
+  assert.equal(chat.form.elements.text.value, '');
+  assert.deepEqual(revoked, ['blob:A']);
+  requests[2].resolve();
+  await sent;
+  assert.equal(dm.form.elements.text.value, 'second');
+  switchDraft(dm, ctx.dm.peer = 'b');
+  assert.equal(dm.form.elements.text.value, '');
+  assert.equal(dm.draft.image, null);
+  assert.deepEqual(revoked, ['blob:A', 'blob:B']);
+});
+
+test('切账号销毁所有频道与私聊预览，迟到的上传和回执均不影响新上下文', async t => {
   const { ctx, chat, dm, type, ready, attach, switchDraft, resetDrafts, requests, notices, revoked } = setup(t);
   await ready(chat, 'A');
   const sent = chat.form.send();
   switchDraft(chat, ctx.selected = 'other');
   const pending = await attach(chat, 'B');
   await ready(dm, 'C');
-  ctx.state.guild = { id: 'other' };
+  ctx.state.account = { id: 'other' };
   resetDrafts();
   type(chat, 'new');
   requests[1].resolve();
