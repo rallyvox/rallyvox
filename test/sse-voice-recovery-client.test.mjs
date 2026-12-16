@@ -543,6 +543,43 @@ test('EventSource 出错后关闭旧流，转到仍有权限的社区续连', as
   assertResumed(page, 'available');
 });
 
+test('首次满员复用退避，只在空位出现后续连，且不带语音位置', async () => {
+  let calls = 0;
+  const page = app(async path => {
+    assert.equal(path, '/api/state');
+    return response({ ...snapshot(null), onlineFull: ++calls <= 4 });
+  });
+  page.run('state = snapshot(null); connectEvents()');
+  page.streams[0].fail();
+  for (const [i, interval] of [2000, 4000, 8000, 15000, 15000].entries()) {
+    await page.time.tick(interval - 1);
+    assert.equal(calls, i);
+    assert.equal(page.streams.length, 1);
+    await page.time.tick(2001);
+    assert.equal(calls, i + 1);
+  }
+  const resumed = assertResumed(page);
+  assert.equal(resumed.url.searchParams.has('vr'), false);
+  resumed.emit('state', snapshot(null));
+  assert.equal(page.run('connected'), true);
+  assert.equal(page.state().member.room, null);
+});
+
+test('重试发现已无社区时，满员字段不能阻止退出重试', async () => {
+  let calls = 0;
+  const page = app(async () => {
+    calls++;
+    return response({ account: { id: 'member' }, member: null, guilds: [], onlineFull: true });
+  });
+  page.run('connectEvents()');
+  page.streams[0].fail();
+  await page.time.tick(4200);
+  await page.time.tick(20000);
+  assert.equal(calls, 1);
+  assert.equal(page.streams.length, 1);
+  assert.equal(page.state().guilds.length, 0);
+});
+
 test('停止重试使在途状态查询失效，迟到回包不再建流', async () => {
   const pending = Promise.withResolvers();
   let stateCalls = 0;

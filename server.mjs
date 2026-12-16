@@ -182,7 +182,8 @@ async function handle(req, res) {
     // portal:经 slug 或子域名命中的社区(社区专属入口);viaHost 为经子域名访问
     const portal = hit && { guildId: hit.id, slug: hit.slug, standalone: Boolean(hit.standalone), viaHost: hit === byHost };
     const tempLink = temp && { roomName: data.rooms.find(room => room.id === temp.roomId).name, label: temp.label, allowTalk: temp.allowTalk, expiresAt: temp.expiresAt };
-    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host), ...(portal && { portal }), ...(temp !== undefined && { tempLink }) });
+    return reply(res, 200, { ...snapshot(member?.id, guildData(guildId)), hubDomain: hubFor(req.headers.host), ...(portal && { portal }), ...(temp !== undefined && { tempLink }),
+      ...(member && { onlineFull: !streams.has(member.id) && streams.size >= maxOnline }) });
   }
   if (early.has(`${req.method} ${path}`)) {
     // 请求体解析前分发的接口:g 为指定或默认的社区,self 为本人在其中的成员视图(不是成员为 undefined),member 为全局账号

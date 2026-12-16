@@ -63,6 +63,8 @@ function selectRoom(id) {
 }
 let target = 'team-b';
 let connected = false;
+let waitingForSeat = false;
+let manualJoin = false; // 首次等位后由本人选择入房、开麦
 let events;
 const clientId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let noticeTimer;
@@ -167,6 +169,7 @@ function notify(message, action) {
 
 function hideNotice() {
   clearTimeout(noticeTimer);
+  noticeTimer = null;
   const box = $('#notice');
   if (supportsPopover) box.hidePopover();
   box.hidden = true;
@@ -464,7 +467,9 @@ function renderTree() {
     }
     return { key: `branch:${room.id}`, html: `<div class="branch" style="--depth:${depth}"></div>`, children };
   };
-  patchRows($('#channels'), sortRooms(kidsByParent.get('') || []).map(room => row(room, 0)));
+  const rows = sortRooms(kidsByParent.get('') || []).map(room => row(room, 0));
+  if (waitingForSeat) rows.unshift({ key: 'full', html: `<div class="listen-bar m-only" role="status">${tr('app.status.full')}</div>` });
+  patchRows($('#channels'), rows);
   renderMobile();
 }
 
@@ -702,12 +707,18 @@ function renderVoice() {
   const occupants = members().filter(member => member.room === selectedRoom.id);
   const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
   const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
-  const joinBar = !joined ? `<div class="stage-empty"><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary" type="button" data-action="connect">${voiceRoom ? tr('app.voice.switch') : tr('app.voice.join')}</button></div>` : '';
   // 频道里的人只在左侧频道树列出(参考 YY,人多时不挤占公屏):桌面端舞台只放麦序面板与进入频道条;手机端没有常驻频道树,仍是单行横滑的成员条
   const stageRows = !isMobile() ? [] : occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
   if (queue) stageRows.unshift({ key: 'queue', html: queue });
-  if (joinBar) stageRows.push({ key: 'join', html: joinBar });
+  // 等位期间用常驻提示替代无法使用的语音入口,不遮挡草稿。
+  if (waitingForSeat) {
+    stageRows.length = 0;
+    stageRows.push({ key: 'full', html: `<div role="status"><span class="stage-empty">${tr('app.status.full')}</span></div>` });
+  } else if (!joined) {
+    const label = esc(voiceRoom ? tr('app.voice.switch') : manualJoin && connected ? tr('app.room.join', { room: selectedRoom.name }) : tr('app.voice.join'));
+    stageRows.push({ key: 'join', html: `<div class="stage-empty"${manualJoin ? ' style="flex-basis:100%"' : ''}><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary truncate" style="max-width:100%" type="button" data-action="connect" title="${label}">${label}</button></div>` });
+  }
   const stage = $('#stage');
   patchRows(stage, stageRows);
   stage.toggleAttribute('hidden', !stageRows.length);
@@ -908,7 +919,7 @@ function render(dirty) {
   const guildName = $('#guild-name');
   setText(guildName, state.label);
   setTip(guildName, state.label);
-  const statusText = self ? (connected ? tr('app.guild.online') : tr('app.status.reconnecting')) : tr('app.status.preview');
+  const statusText = self ? (connected ? tr('app.guild.online') : tr(waitingForSeat ? 'app.status.full' : 'app.status.reconnecting')) : tr('app.status.preview');
   setText($('#status'), statusText);
   // 桌面布局下状态只显示成一个小圆点(见 styles.css 的 .has-card),文字放进悬停提示
   setTip($('#status'), statusText);
@@ -1812,6 +1823,8 @@ function accept(next, incremental = false, reopenedStream = false) {
   applyAccent();
   for (const link of document.querySelectorAll('.eve-login')) link.hidden = !next.guild?.eveLogin;
   if ($('#settings-dialog').open) renderAccountEve();
+  // 首次等位可能持续很久。保留直达链接选中的频道,获准后由用户确认入房。
+  if (reopenedStream && manualJoin) pendingJoin = undefined;
   openPendingRoom();
   if (next.now) clockOffset = next.now - Date.now();
   // 游客离开接待频道(或被降为游客时不在接待频道):收回麦克风,其他频道只能听。
@@ -1825,7 +1838,8 @@ function accept(next, incremental = false, reopenedStream = false) {
   // 进了语音频道:静默预热降噪与门控(之后开麦不用再等加载),并按设置自动开麦
   if (enteredRoom) {
     voice.preloadChain(settings.noise.rnnoise);
-    autoMic();
+    if (!manualJoin) autoMic();
+    manualJoin = false;
   }
   saveHub();
   if (incremental && !accountChanged && !guildChanged && !document.hidden) scheduleRender(previous, next);
@@ -1870,6 +1884,7 @@ function applyPatch(state, patch) {
 // 2s → 4s → 8s → 15s 封顶,另加 0~2 秒随机抖动,避免服务重启后所有人同时涌回
 let retryTimer = null;
 let retryCount = 0;
+let connectionNotice;
 let eventsEpoch = 0;
 let eventWatchdog;
 let lastEventAt;
@@ -1924,9 +1939,20 @@ function closeEvents() {
   cancelVoiceCheck();
 }
 
+function showConnectionNotice(key) {
+  notify(tr(key));
+  connectionNotice = noticeTimer;
+}
+
+function clearConnectionNotice() {
+  if (connectionNotice && noticeTimer === connectionNotice) hideNotice();
+}
+
 function stopRetry() {
   eventsEpoch++;
   closeEvents();
+  clearConnectionNotice();
+  waitingForSeat = manualJoin = false;
   clearTimeout(retryTimer);
   retryTimer = null;
   retryCount = 0;
@@ -1944,7 +1970,7 @@ function acceptEndedSession(next) {
 
 function retryEvents(resume = false) {
   if (retryTimer) return;
-  if (!retryCount) notify(tr('app.status.lost'));
+  if (!retryCount) showConnectionNotice('app.status.lost');
   const epoch = eventsEpoch;
   retryTimer = setTimeout(async () => {
     retryTimer = null;
@@ -1967,6 +1993,15 @@ function retryEvents(resume = false) {
     const guildId = state.guild?.id;
     if (next.account.id !== state.account?.id || !next.member
         || (guildId !== next.guild?.id && !next.guilds.some(item => item.id === guildId))) accept(next);
+    if (next.onlineFull === true) {
+      if (!waitingForSeat) {
+        waitingForSeat = true;
+        if (!inVoice()) manualJoin = true;
+        clearConnectionNotice();
+        render();
+      }
+      return retryEvents(resume);
+    }
     connectEvents(resume);
   }, Math.min(15_000, 2000 * 2 ** retryCount++) + Math.random() * 2000);
 }
@@ -2039,6 +2074,8 @@ function connectEvents(resume = false) {
   listen('state', message => {
     connected = true;
     retryCount = 0;
+    waitingForSeat = false;
+    clearConnectionNotice();
     accept(JSON.parse(message.data), false, true);
     if (state.member?.room && navigator.userActivation?.hasBeenActive === false) {
       if ($('#notice').hidden) notify(tr('app.voice.unlockAudio'));
@@ -2127,7 +2164,7 @@ function needMember() {
     return false;
   }
   if (!connected) {
-    notify(tr('app.guild.wait'));
+    showConnectionNotice(waitingForSeat ? 'app.status.full' : 'app.guild.wait');
     return false;
   }
   return true;

@@ -1,6 +1,6 @@
 // 核心:配置与存储、在线态与推送、HTTP / 安全通用工具(各领域模块只依赖本文件、sfu.mjs 与 public/model.js)
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
@@ -516,11 +516,32 @@ const backupMs = Math.min(2_147_483_647, Number(process.env.BACKUP_INTERVAL_MS) 
 const backupKeep = Math.min(90, Math.max(1, Number(process.env.BACKUP_KEEP) || 7));
 // 给诊断接口的状态,不含目录路径
 export const backupStatus = { enabled: backupMs > 0, intervalHours: backupHours, keep: backupKeep, lastAt: null, lastSize: null, lastError: null };
+// 文件名决定先后(同秒按序号),界面时间统一取落盘时间。关闭定时任务也保留历史文件信息。
+try {
+  let latest = '';
+  let serial = 0;
+  for (const name of readdirSync(backupDir)) {
+    const match = /^guild-(\d{8}-\d{6})(?:-(\d+))?\.db$/.exec(name);
+    if (!match) continue;
+    const stamp = match[1];
+    const number = Number(match[2] ?? 1);
+    if (stamp < latest || (stamp === latest && number <= serial)) continue;
+    const stat = lstatSync(join(backupDir, name));
+    if (!stat.isFile() || !stat.size) continue;
+    latest = stamp;
+    serial = number;
+    backupStatus.lastAt = Math.trunc(stat.mtimeMs);
+    backupStatus.lastSize = stat.size;
+  }
+} catch (error) {
+  if (error.code !== 'ENOENT') backupStatus.lastError = 'Cannot read backup directory';
+}
 // 立即备份一次(定时任务与站长面板「立即备份」共用,导出到同一目录、按同一份数滚动保留);在工作线程里导出,不卡事件循环。
 // 失败记进状态与最近错误后照旧抛出;已有备份在跑时抛出带 busy 的错误(不算失败),由调用方决定回 409 还是跳过本轮
 export async function runBackupNow() {
   try {
     const result = await runOnlineBackup(store.path, backupDir, backupKeep);
+    result.at = Math.trunc(lstatSync(result.file).mtimeMs);
     Object.assign(backupStatus, { lastAt: result.at, lastSize: result.size, lastError: null });
     return result;
   } catch (error) {

@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import { test } from 'node:test';
+import { client, openEvents, ownerCode, password, startServer, tempDir, until } from './helpers.mjs';
+
+test('满员只提示尚无席位的登录账号，释放后首次续连仍由本人选房', async t => {
+  const dir = tempDir();
+  const server = await startServer(dir, { MAX_ONLINE: '1' });
+  t.after(async () => { await server.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const owner = client(server.base);
+  const guest = client(server.base);
+  const setup = await owner.post('/api/setup', { token: ownerCode, username: 'owner', password, createGuild: true, guildName: 'Test' });
+  assert.equal(setup.status, 201);
+  const entry = await guest.post('/api/register', { username: 'guest', name: 'Guest', password, invite: setup.data.inviteCode });
+  assert.equal(entry.status, 201);
+  const first = await openEvents(server.base, owner, '?client=first');
+  assert.equal((await owner.get('/api/state')).data.onlineFull, false);
+  assert.equal((await guest.get('/api/state')).data.onlineFull, true);
+  assert(!Object.hasOwn((await client(server.base).get('/api/state')).data, 'onlineFull'));
+  const denied = await guest.get('/events?client=second');
+  assert.deepEqual([denied.status, denied.data.code], [409, 'err.onlineLimit']);
+  first.close();
+  await first.done;
+  await until(async () => (await guest.get('/api/state')).data.onlineFull === false, '释放席位');
+  const next = await openEvents(server.base, guest, '?client=second&resume=1');
+  await until(() => next.events.some(item => item.event === 'state'), '首次续连快照');
+  const state = next.events.find(item => item.event === 'state').data;
+  assert.equal(state.member.room, null);
+  assert(!Object.hasOwn(state, 'onlineFull'));
+  const joined = await guest.post('/api/room', { room: state.guild.reception });
+  assert.equal(joined.data.member.room, state.guild.reception);
+  next.close();
+  await next.done;
+});

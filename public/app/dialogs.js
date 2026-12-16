@@ -1246,9 +1246,11 @@ export function initDialogs(ctx) {
     if (sfu.stats) sfuRows.push(['app.admin.sfu.traffic', tr('app.admin.sfu.trafficValue', { in: sfu.stats.inPps, out: sfu.stats.outPps, peers: sfu.stats.peers })]);
     setHtml($('#admin-sfu'), kvHtml(sfuRows) + (sfu.mode === 'mesh' ? `<small>${esc(tr('app.admin.sfu.meshHint'))}</small>` : '')
       + (sfu.localOnly ? `<small class="admin-warn">${esc(tr('app.admin.sfu.localOnly'))}</small>` : ''));
+    const unreadable = backup.lastError === 'Cannot read backup directory';
+    const latest = unreadable ? tr('app.admin.backup.unreadable') : backup.lastAt == null ? tr('app.admin.backup.never') : `${time.format(backup.lastAt)} · ${sizeText(backup.lastSize)}`;
     const backupRows = [['app.admin.backup.policy', backup.enabled ? tr('app.admin.backup.every', { hours: backup.intervalHours, keep: backup.keep }) : tr('app.admin.backup.off')],
-      ['app.admin.backup.last', backup.lastAt ? `${time.format(backup.lastAt)} · ${sizeText(backup.lastSize)}` : tr('app.admin.backup.never')]];
-    if (backup.lastError) backupRows.push(['app.admin.backup.error', backup.lastError, true]);
+      ['app.admin.backup.last', latest, unreadable]];
+    if (backup.lastError && !unreadable) backupRows.push(['app.admin.backup.error', backup.lastError, true]);
     setHtml($('#admin-backup'), kvHtml(backupRows));
     setHtml($('#admin-errors'), errors.length ? errors.map(item => `<div class="ban-row"><div><strong class="truncate">${esc(tr(`app.admin.source.${item.source}`))} · ${time.format(item.at)}</strong><small>${esc(item.message)}</small></div></div>`).join('')
       : `<p class="empty">${tr('app.admin.errorsEmpty')}</p>`);
