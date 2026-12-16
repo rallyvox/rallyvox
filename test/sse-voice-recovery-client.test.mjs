@@ -612,3 +612,118 @@ test('旧 SSE 迟到的 replaced 不能退出新流的登录态', async () => {
   assert.equal(page.state().account, undefined);
   assert.equal(resumed.readyState, 2);
 });
+
+// 分别放行首次 offer 和校准，控制它们与换房 patch 的到达顺序。
+async function movingVoice(rejectSecond = false) {
+  const first = Promise.withResolvers();
+  const check = Promise.withResolvers();
+  const offers = [];
+  const checks = [];
+  const page = app(async (path, options) => {
+    if (path === '/api/voice/offer') {
+      const { guildId, roomId } = page.state().voice;
+      offers.push(`${guildId}:${roomId}`);
+      if (offers.length === 1) return first.promise;
+      if (rejectSecond && offers.length === 2) return response(missing, 409);
+      return response(answer);
+    }
+    if (path === '/api/room') {
+      assert.deepEqual(JSON.parse(options.body), { room: null });
+      return response(snapshot(null));
+    }
+    assert.equal(path, '/api/state');
+    checks.push(options.signal);
+    return checks.length === 1 ? check.promise : response(page.state());
+  });
+  page.run('connectEvents()');
+  const [stream] = page.streams;
+  stream.emit('state', snapshot());
+  await setImmediate();
+  assert.deepEqual(offers, ['voice-home:squad']);
+  const move = ({ voice, member }) => stream.emit('patch', { set: { voice, member }, lists: {} });
+  return { page, first, check, offers, checks, move };
+}
+
+const crossGuild = snapshot();
+crossGuild.voice.guildId = crossGuild.guild.id;
+crossGuild.member.room = crossGuild.voice.roomId;
+for (const [name, moves, target] of [
+  ['同社区换房', [snapshot('team-a')], 'voice-home:team-a'],
+  ['跨社区切换到同 ID 频道', [crossGuild], 'browsed:squad'],
+  ['连续换房只连接最后一房', [snapshot('team-a'), snapshot('team-b')], 'voice-home:team-b'],
+]) {
+  test(`${name}的 patch 先于旧 offer 409，校准后立即重发一次`, async () => {
+    const { page, first, check, offers, checks, move } = await movingVoice();
+    moves.forEach(move);
+    first.resolve(response(missing, 409));
+    await setImmediate();
+    assert.equal(checks.length, 1);
+    assert.equal(page.peers.length, 1);
+    assert.equal(page.peers[0].connectionState, 'closed');
+    check.resolve(response(moves.at(-1)));
+    await setImmediate();
+    assert.deepEqual(offers, ['voice-home:squad', target]);
+    assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+    assert.equal(page.voice.retryTimer, null);
+    await page.time.tick(5000);
+    assert.equal(offers.length, 2);
+    assert.equal(page.peers.length, 2);
+    assert.equal(page.voice.sfu.pc, page.peers[1]);
+  });
+}
+
+test('旧 offer 409 先于换房 patch，迟到的校准不重复建连', async () => {
+  const { page, first, check, offers, checks, move } = await movingVoice();
+  first.resolve(response(missing, 409));
+  await setImmediate();
+  assert.equal(page.peers[0].connectionState, 'closed');
+  move(snapshot('team-a'));
+  assert.equal(checks[0].aborted, true);
+  check.resolve(response(snapshot()));
+  await setImmediate();
+  assert.deepEqual(offers, ['voice-home:squad', 'voice-home:team-a']);
+  assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+  await page.time.tick(5000);
+  assert.equal(page.state().voice.roomId, 'team-a');
+  assert.equal(offers.length, 2);
+  assert.equal(page.peers.length, 2);
+});
+
+test('换房 409 校准在途时挂断，迟到的新房快照不再发 offer', async () => {
+  const { page, first, check, offers, checks, move } = await movingVoice();
+  const next = snapshot('team-a');
+  move(next);
+  first.resolve(response(missing, 409));
+  await setImmediate();
+  await page.run('leaveVoice()');
+  assert.equal(checks[0].aborted, true);
+  check.resolve(response(next));
+  await setImmediate();
+  await page.time.tick(5000);
+  assert.equal(page.state().voice, null);
+  assert.equal(offers.length, 1);
+  assert.equal(page.peers.length, 1);
+  assert.equal(page.peers[0].connectionState, 'closed');
+});
+
+for (const [status, code] of [[409, missing.code], [429, 'err.signalRate'], [503, 'err.voiceServer']]) {
+  const repeated = status === 409;
+  test(`换房后${repeated ? '立即重发又收到' : '旧 offer 收到'} ${status}，保留 5 秒退避`, async () => {
+    const { page, first, check, offers, checks, move } = await movingVoice(repeated);
+    const next = snapshot('team-a');
+    move(next);
+    first.resolve(response({ code }, status));
+    check.resolve(response(next));
+    await setImmediate();
+    const failed = repeated ? 2 : 1;
+    assert.equal(checks.length, repeated ? 2 : 0);
+    assert.equal(page.peers.length, failed);
+    assert.ok(page.peers.every(pc => pc.connectionState === 'closed'));
+    await page.time.tick(4999);
+    assert.equal(offers.length, failed);
+    await page.time.tick(1);
+    assert.equal(offers.length, failed + 1);
+    assert.equal(offers.at(-1), 'voice-home:team-a');
+    assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+  });
+}

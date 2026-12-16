@@ -70,6 +70,8 @@ export async function probeVoice(post, config = {}) {
   }
 }
 
+export const voicePosition = view => view?.voice?.roomId ? `${view.voice.guildId}:${view.voice.roomId}` : view?.member?.room ? `${view.guild?.id || ''}:${view.member.room}` : '';
+
 export class Voice {
   constructor(send, update, onVoiceMissing) {
     this.send = send;
@@ -1040,19 +1042,19 @@ export class Voice {
   // ===== 转发模式(自研音频转发服务)=====
   // 进入语音频道即连接,离开或实时连接断开即断开;谁能听到谁由服务端按槽位决定
   syncSfu() {
-    const want = Boolean(this.state?.voice?.roomId || this.state?.member?.room);
-    if (want && !this.sfu && !this.retryTimer) {
+    const origin = voicePosition(this.state);
+    if (origin && !this.sfu && !this.retryTimer) {
       const joining = this.joinSfu();
       const sfu = this.sfu;
       joining.catch(error => {
         if (this.sfu !== sfu) return;
         console.warn('语音服务器连接失败', error);
         this.leaveSfu();
-        if (error?.status === 409 && error?.code === 'err.joinVoice') this.onVoiceMissing?.();
+        if (error?.status === 409 && error?.code === 'err.joinVoice') this.onVoiceMissing?.(origin);
         else this.retrySfu(5000);
       });
     }
-    if (!want && (this.sfu || this.retryTimer)) this.leaveSfu();
+    if (!origin && (this.sfu || this.retryTimer)) this.leaveSfu();
   }
 
   // 延迟后重新接入;同一时间只保留一个重连定时器

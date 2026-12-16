@@ -4,7 +4,7 @@ import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, c
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
 import { currentLanguage, t, termFor, translatePage } from './i18n.js';
 import { setupTerms, termPresets } from './i18n/html.js';
-import { Voice, probeVoice, voiceDebug } from './voice.js';
+import { Voice, probeVoice, voiceDebug, voicePosition } from './voice.js';
 import { applyOverlayStyle, avatarInitial, avatarStyle, gameName, overlayDefaults, overlayHtml, setHtml } from './overlay-view.js';
 import { initDialogs } from './app/dialogs.js';
 import { initComposer } from './app/composer.js';
@@ -1894,7 +1894,6 @@ let leftVoiceAt = 0;
 let resumeVoice = null;
 let voiceCheck;
 
-const voicePosition = view => view.voice?.roomId ? `${view.voice.guildId}:${view.voice.roomId}` : view.member?.room ? `${view.guild?.id}:${view.member.room}` : '';
 const inVoice = () => Boolean(voicePosition(state));
 const withoutVoice = view => ({ ...view, voice: null, member: view.member && { ...view.member, room: null, talking: null } });
 
@@ -2025,7 +2024,7 @@ function checkEventWatchdog() {
 window.addEventListener('online', checkEventWatchdog);
 window.addEventListener('pageshow', checkEventWatchdog);
 
-async function onVoiceMissing() {
+async function onVoiceMissing(origin) {
   const epoch = eventsEpoch;
   const operation = voiceEpoch;
   const current = () => epoch === eventsEpoch && operation === voiceEpoch && connected && state.account && !leavingVoice && inVoice();
@@ -2037,8 +2036,9 @@ async function onVoiceMissing() {
     if (!next) return recoverEvents();
     if (!next.account || !next.guilds?.length) return acceptEndedSession(next);
     if (!next.voice || !next.member || next.guild?.id !== state.guild?.id) return recoverEvents();
-    // 快照仍确认在房,给重新协商留出间隔,避免连续拒绝时紧循环
-    if (next.sfu && !voice.sfu) voice.retrySfu(5000);
+    // 旧房协商过期时由 accept 立即接入新房,同房再次被拒仍需退避
+    const nextOrigin = voicePosition(next);
+    if (next.sfu && !voice.sfu && (!origin || nextOrigin === origin)) voice.retrySfu(5000);
     accept(next);
   } finally {
     if (voiceCheck === check) voiceCheck = null;
