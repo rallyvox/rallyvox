@@ -1,0 +1,21 @@
+RallyVox
+Copyright (c) 2025-2026 The RallyVox Authors
+
+RallyVox is dual-licensed under AGPL-3.0-only (see LICENSE) and a
+separate Commercial License available from licensing@rallyvox.app.
+Trademark rights are reserved. See TRADEMARK.md.
+
+Third-party components retain their own licenses.
+
+Lucide icons (ISC) and Feather-derived icons (MIT)
+  See public/vendor/lucide/LICENSE for both notices and the icon list.
+
+@sapphi-red/web-noise-suppressor 0.4.1 (MIT)
+  See public/vendor/noise/LICENSE and public/vendor/noise/NOTICE.txt
+  for the license and two local patches.
+
+RNNoise (BSD-3-Clause)
+  See public/vendor/noise/LICENSE-RNNOISE.
+
+Rust dependencies of rallyvox-sfu and the desktop shell
+  See THIRD_PARTY_LICENSES.txt for crate versions and declared licenses.

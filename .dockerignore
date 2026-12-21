@@ -9,6 +9,7 @@ node_modules
 desktop
 deploy
 *.md
+!TRADEMARK.md
 sfu/target
 site
 *.rar

@@ -96,6 +96,29 @@ Guilds, squads and self-hosters are welcome to try it. Please report bugs, ideas
 
 ## License
 
-[GNU AGPL-3.0](LICENSE) (`AGPL-3.0-only`). If you run a modified version as a service for others, the license requires you to publish your modified source.
+Copyright (c) 2025-2026 The RallyVox Authors
 
-Third-party components: interface icons from [Lucide](https://lucide.dev) (ISC, see `public/vendor/lucide/LICENSE`); noise suppression from [web-noise-suppressor](https://github.com/sapphi-red/web-noise-suppressor) (MIT) and [RNNoise](https://github.com/xiph/rnnoise) (BSD-3-Clause), see `public/vendor/noise/NOTICE.txt`.
+### Dual licensing
+
+Use RallyVox under the [GNU Affero General Public License](LICENSE)
+(`AGPL-3.0-only`) or contact [licensing@rallyvox.app](mailto:licensing@rallyvox.app)
+for a separate Commercial License. Under the AGPL, if you modify RallyVox,
+you must prominently offer users interacting with that version over a
+network access to its corresponding source at no charge.
+
+### Trademark notice
+
+The open-source license grants no trademark rights. See the
+[trademark policy](TRADEMARK.md) for permitted references and fork branding.
+
+### Contributor agreement
+
+Please sign the [Contributor License Agreement](CLA.md) when prompted on
+your pull request. You retain copyright and allow dual licensing.
+
+### Third-party components
+
+- [Lucide and Feather-derived icons](public/vendor/lucide/LICENSE) use ISC and MIT, respectively.
+- [@sapphi-red/web-noise-suppressor](public/vendor/noise/LICENSE) uses MIT with [local patches](public/vendor/noise/NOTICE.txt).
+- [RNNoise](public/vendor/noise/LICENSE-RNNOISE) uses BSD-3-Clause.
+- See [NOTICE](NOTICE) and the [Rust dependency inventory](THIRD_PARTY_LICENSES.txt) for the SFU and desktop shell.

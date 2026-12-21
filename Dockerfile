@@ -41,7 +41,7 @@ ENV NODE_ENV=production \
     TMPDIR=/app/data \
     DATA_FILE=/app/data/guild.json
 
-COPY package.json server.mjs store.mjs LICENSE ./
+COPY package.json server.mjs store.mjs LICENSE NOTICE TRADEMARK.md THIRD_PARTY_LICENSES.txt ./
 COPY server ./server
 COPY public ./public
 COPY plugins ./plugins
