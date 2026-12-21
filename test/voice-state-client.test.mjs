@@ -218,3 +218,37 @@ test('first mic test denial shows recovery help and retry succeeds after permiss
   assert.equal(voice.testAudio, null);
   assert.ok(tracks.every(item => item.readyState === 'ended'));
 });
+
+test('an ended session closes open dialogs and stops the settings mic test before login', () => {
+  let stops = 0;
+  const open = [];
+  const { $, run } = page({
+    document: { querySelectorAll: selector => selector === 'dialog[open]' ? open : [] },
+    voice: { sync: noop, releaseMic: noop, stopMicTest: () => stops++ },
+    state: {}, stopRetry: noop, stopTalk: noop, withoutVoice: noop, accept: noop,
+  });
+  for (const selector of ['#settings-dialog', '#confirm-dialog']) {
+    const events = new EventTarget();
+    open.push(Object.assign($(selector), {
+      open: true, addEventListener: events.addEventListener.bind(events),
+      close() {
+        this.open = false;
+        events.dispatchEvent(new Event('close'));
+      },
+    }));
+  }
+  $('#auth').hidden = true;
+  $('#login-form').elements = { username: {} };
+  $('[data-auth-panel="login"] input').focus = () => assert.ok(open.every(dialog => !dialog.open));
+  run(`
+    let resumeVoice, capturing = 'talk';
+    ${section(dialogs, "$('#settings-dialog').addEventListener('close'", '  const startMicTest =')}
+    ${section(app, 'function showAuth(tab)', 'fillUsername();')}
+    ${section(app, 'function acceptEndedSession(next)', 'function retryEvents(')}
+    acceptEndedSession({ member: null });
+  `, 'public/app.js');
+  assert.equal($('#auth').hidden, false);
+  assert.ok(open.every(dialog => !dialog.open));
+  assert.equal(run('capturing'), null);
+  assert.equal(stops, 1);
+});

@@ -72,3 +72,23 @@ for (const change of ['password reset', 'rename', 'deletion']) {
     assert.equal(sessions[0].hash, core.digest(key));
   });
 }
+
+test('session cookies prefer active sessions and preserve expired session cleanup', () => {
+  const { digest, sessionKey, who } = core;
+  const key = cookie => sessionKey({ headers: { cookie } });
+  const sessions = [
+    { hash: digest('expired'), expiresAt: 1 },
+    { hash: digest('active'), expiresAt: Date.now() + 60000 },
+  ];
+  core.persist({ ...core.data, users: [{ id: 'local', username: 'local', name: 'Local', sessions }] });
+  assert.equal(key(), undefined);
+  assert.equal(key('echo_session='), undefined);
+  assert.equal(key('echo_session=active'), digest('active'));
+  assert.equal(key('echo_session=; echo_session=active'), digest('active'));
+  assert.equal(key('echo_session=expired; echo_session=active'), digest('active'));
+  assert.equal(key('echo_session=foreign; echo_session=unknown'), digest('foreign'));
+  const expired = key('echo_session=foreign; echo_session=expired');
+  assert.equal(expired, digest('expired'));
+  assert.equal(who(expired), undefined);
+  assert.deepEqual(core.data.users[0].sessions, [sessions[1]]);
+});

@@ -259,3 +259,26 @@ describe('认证、多社区与临时访客', () => {
     assert.equal((await s.admin.post('/api/admin/system', { allowGuildSlug: false })).status, 200);
   });
 });
+
+test('a foreign session cookie before the local cookie allows API access, events and logout', async t => {
+  const dir = tempDir();
+  const { base, stop } = await startServer(dir);
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const admin = client(base);
+  const setup = await admin.post('/api/setup', { token: ownerCode, username: 'admin1', password, createGuild: true, guildName: 'Alpha' });
+  assert.equal(setup.status, 201);
+  const local = admin.cookie();
+  const headers = { Cookie: `echo_session=foreign; ${local}` };
+  assert.equal((await admin.get('/api/state', headers)).data.member.id, setup.data.state.member.id);
+  assert.equal((await admin.get('/api/dms', headers)).status, 200);
+  const stream = await openEvents(base, { cookie: () => headers.Cookie });
+  try {
+    assert.equal((await admin.post('/api/logout', {}, headers)).status, 200);
+    assert.equal((await admin.get('/api/state', { Cookie: local })).data.member, null);
+  } finally {
+    stream.close();
+  }
+});

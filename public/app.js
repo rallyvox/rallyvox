@@ -2337,6 +2337,7 @@ addEventListener('hashchange', () => {
 // ===== 登录窗口 =====
 let promptedAccount = false;
 function showAuth(tab) {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('#auth').hidden = false;
   // 临时访客入口不显示登录 / 注册切换
   $('#auth .auth-tabs').hidden = tab === 'temp';

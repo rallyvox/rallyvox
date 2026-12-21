@@ -588,8 +588,25 @@ export const banned = (g, name, device, userId, devices, identities) => g.bans.s
   || Boolean(identities?.some(item => ban.externalIds?.includes(`${item.provider}:${item.id}`))));
 
 export function sessionKey(req) {
-  const cookie = req.headers.cookie?.split(';').map(part => part.trim()).find(part => part.startsWith(`${cookieName}=`));
-  return cookie && digest(cookie.slice(cookieName.length + 1));
+  const prefix = `${cookieName}=`;
+  const hashes = [];
+  for (const part of req.headers.cookie?.split(';') || []) {
+    const cookie = part.trim();
+    if (!cookie.startsWith(prefix)) continue;
+    const raw = cookie.slice(prefix.length);
+    if (raw !== '') hashes.push(digest(raw));
+  }
+  if (hashes.length < 2) return hashes[0];
+  const { userBySessionHash } = userIndex();
+  const now = Date.now();
+  let known;
+  for (const hash of hashes) {
+    const user = userBySessionHash.get(hash);
+    if (!user) continue;
+    if (user.sessions.some(session => session.hash === hash && session.expiresAt > now)) return hash;
+    known ??= hash;
+  }
+  return known ?? hashes[0];
 }
 
 // 按会话找全局账号(不含任何社区的身份)
