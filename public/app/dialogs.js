@@ -1077,6 +1077,7 @@ export function initDialogs(ctx) {
     $('#mic-fix').textContent = tr(desktop ? 'app.mic.openSettings' : 'app.mic.allow');
     $('#mic-retry-failed').hidden = true;
     if (!micDialog.open) micDialog.showModal();
+    renderMicPermission();
   }
   // 开麦失败:被拒弹引导,其他原因(没有麦克风、被别的程序占用等)照旧轻提示
   function micError(error, retry) {
