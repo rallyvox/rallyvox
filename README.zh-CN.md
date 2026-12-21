@@ -95,8 +95,25 @@ npm start
 
 欢迎游戏公会、开黑车队与自部署玩家试用。问题、建议与实战反馈请提交到 [Issues](https://github.com/rallyvox/rallyvox/issues) 或 [Discussions](https://github.com/rallyvox/rallyvox/discussions)。
 
-## 许可证
+## 许可证与商业授权
 
-[GNU AGPL-3.0](LICENSE)（`AGPL-3.0-only`）。修改后对外提供服务，需要按协议公开修改后的源码。
+Copyright (c) 2025-2026 The RallyVox Authors
 
-第三方组件：界面图标来自 [Lucide](https://lucide.dev)（ISC，见 `public/vendor/lucide/LICENSE`）；降噪来自 [web-noise-suppressor](https://github.com/sapphi-red/web-noise-suppressor)（MIT）与 [RNNoise](https://github.com/xiph/rnnoise)（BSD-3-Clause），见 `public/vendor/noise/NOTICE.txt`。
+### 双重许可
+
+你可以依据 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）免费使用并自托管 RallyVox；如需闭源集成、不公开修改代码的商业托管服务或白标定制，请联系 [licensing@rallyvox.app](mailto:licensing@rallyvox.app) 获取单独的商业授权。依据 AGPL 协议，若你修改了 RallyVox 并通过网络对外提供服务，必须以显眼方式免费向服务用户提供对应的完整源码。
+
+### 商标与品牌声明
+
+本项目的开源协议仅适用于源代码，不授予任何商标或品牌使用权。允许的客观提及方式及衍生分支更名去标要求见 [TRADEMARK.md](TRADEMARK.md)。
+
+### 贡献者协议
+
+提交 Pull Request 时，请按提示签署 [贡献者许可协议（CLA）](CLA.md)。你保留自己贡献代码的著作权，并授权项目在开源协议与商业许可下分发。
+
+### 第三方组件
+
+- [Lucide 与源自 Feather 的图标](public/vendor/lucide/LICENSE)分别采用 ISC 与 MIT 协议。
+- [@sapphi-red/web-noise-suppressor](public/vendor/noise/LICENSE)采用 MIT 协议，并包含[本地补丁说明](public/vendor/noise/NOTICE.txt)。
+- [RNNoise](public/vendor/noise/LICENSE-RNNOISE) 采用 BSD-3-Clause 协议。
+- SFU 与桌面端外壳所含 Rust 依赖清单见 [NOTICE](NOTICE) 与 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
