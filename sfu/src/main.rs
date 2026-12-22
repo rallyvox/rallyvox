@@ -21,7 +21,7 @@ use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{Mid, Pt};
 use str0m::net::{Protocol, Receive};
-use str0m::rtp::{RtpWrite, SeqNo};
+use str0m::rtp::{Extension, RtpWrite, SeqNo};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 type PeerId = usize;
@@ -208,6 +208,8 @@ struct Stats {
     stage_flush: Duration,
     packets_in: u64,
     packets_out: u64,
+    // Successful peer UDP payloads, including control traffic. Excludes local mailbox wakes.
+    tx_bytes: u64,
     udp_in: u64,
     rtp_raw: u64,
     written: u64,
@@ -536,6 +538,7 @@ impl TxQueues {
                     let (finished, result) = batch.send(socket, queue, count, stats);
                     match result {
                         Ok(sent) => {
+                            stats.tx_bytes += batch.msgs[..sent].iter().map(|m| u64::from(m.msg_len)).sum::<u64>();
                             for pkt in queue.drain(..sent) {
                                 stats.sent_media(&pkt, priority, finished);
                             }
@@ -597,6 +600,7 @@ fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) ->
         }
         eprintln!("UDP 发送到 {dest} 失败:{e}");
     }
+    if let Ok(bytes) = result { stats.tx_bytes += bytes as u64; }
     stats.packets_out += 1;
     Some((finished, result.is_ok()))
 }
@@ -715,12 +719,7 @@ impl Sfu {
             Err(e) => return reply_error(format!("offer: {e:?}")),
         };
         let now = Instant::now();
-        let mut rtc = Rtc::builder()
-            .set_ice_lite(true)
-            .set_rtp_mode(true)
-            .clear_codecs()
-            .enable_opus(true, false)
-            .build(now);
+        let mut rtc = sfu_config().build(now);
         let candidate = match Candidate::host(self.host, "udp") {
             Ok(candidate) => candidate,
             Err(e) => return reply_error(format!("host candidate: {e:?}")),
@@ -1693,38 +1692,63 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
             sfu.window.slow |= st.pressure_drops() != sfu.window.last_drops;
             sfu.window.last_drops = 0;
             sfu.tx.note_depth(&mut sfu.stats);
-            let mut stats = json!({
-                "op": "stats", "worker": sfu.index, "peers": sfu.ids.len(),
-                "inPps": (st.packets_in as f64 / seconds).round(), "outPps": (st.packets_out as f64 / seconds).round(),
-                "udpIn": (st.udp_in as f64 / seconds).round(), "rtpRaw": (st.rtp_raw as f64 / seconds).round(),
-                "written": (st.written as f64 / seconds).round(), "droppedMedia": st.dropped_media,
-                "droppedIngress": st.dropped_ingress, "droppedTx": st.dropped_tx_cap + st.dropped_tx_ttl, "txQueueMax": st.tx_queue_max,
-                "loopMaxUs": st.loop_max_us, "skippedFanout": st.skipped_fanout,
-                "droppedBackpressure": st.dropped_backpressure, "droppedTxCap": st.dropped_tx_cap,
-                "droppedTxTtl": st.dropped_tx_ttl, "droppedRevoked": st.dropped_revoked,
-                "txPrioMax": st.tx_prio_max, "txNormMax": st.tx_norm_max,
-                "rxToEncMaxUs": st.rx_to_enc_max_us, "txWaitP95Us": st.tx_wait_p95_us(),
-                "txWaitMaxUs": st.tx_wait_max_us, "sendMaxUs": st.send_max_us,
-                "prioOutPps": (st.prio_out as f64 / seconds).round(),
-                "rxCalls": st.rx_calls, "txCalls": st.tx_calls,
-                "stageCtlUs": st.stage_ctl.as_micros(), "stageRxUs": st.stage_rx.as_micros(), "idleRxUs": st.idle_rx.as_micros(),
-                "stageMediaUs": st.stage_media.as_micros(), "stageRankUs": st.stage_rank.as_micros(),
-                "stagePollUs": st.stage_poll.as_micros(), "stageFlushUs": st.stage_flush.as_micros(),
-                "rtpIn": st.packets_in, "rtpWritten": st.written, "rtpOut": st.media_out, "prioOut": st.prio_out
-            });
-            stats["pollDueUs"] = json!(st.poll_due.as_micros());
-            stats["pollTimeoutUs"] = json!(st.poll_timeout.as_micros());
-            stats["pollOutputUs"] = json!(st.poll_output.as_micros());
-            stats["pollEnqueueUs"] = json!(st.poll_enqueue.as_micros());
-            stats["fleetProtect"] = json!(u8::from(sfu.fleet.enabled));
-            stats["protectLevel"] = json!(sfu.window.room_loudest.values().copied().min().unwrap_or(sfu.loudest));
-            stats["protectRooms"] = json!(sfu.window.room_loudest.len());
-            stats["protectDrops"] = json!(st.protect_drops);
-            stats["cmdIngressSaved"] = json!(st.cmd_ingress_saved);
-            emit(stats);
+            emit(worker_stats(&sfu, &st, seconds));
             stats_at = Instant::now();
         }
     }
+}
+
+fn worker_stats(sfu: &Sfu, st: &Stats, seconds: f64) -> Value {
+    let mut stats = json!({
+        "op": "stats", "worker": sfu.index, "peers": sfu.ids.len(),
+        "inPps": (st.packets_in as f64 / seconds).round(), "outPps": (st.packets_out as f64 / seconds).round(),
+        "udpIn": (st.udp_in as f64 / seconds).round(), "rtpRaw": (st.rtp_raw as f64 / seconds).round(),
+        "written": (st.written as f64 / seconds).round(), "droppedMedia": st.dropped_media,
+        "droppedIngress": st.dropped_ingress, "droppedTx": st.dropped_tx_cap + st.dropped_tx_ttl, "txQueueMax": st.tx_queue_max,
+        "loopMaxUs": st.loop_max_us, "skippedFanout": st.skipped_fanout,
+        "droppedBackpressure": st.dropped_backpressure, "droppedTxCap": st.dropped_tx_cap,
+        "droppedTxTtl": st.dropped_tx_ttl, "droppedRevoked": st.dropped_revoked,
+        "txPrioMax": st.tx_prio_max, "txNormMax": st.tx_norm_max,
+        "rxToEncMaxUs": st.rx_to_enc_max_us, "txWaitP95Us": st.tx_wait_p95_us(),
+        "txWaitMaxUs": st.tx_wait_max_us, "sendMaxUs": st.send_max_us,
+        "prioOutPps": (st.prio_out as f64 / seconds).round(),
+        "rxCalls": st.rx_calls, "txCalls": st.tx_calls, "txBytes": st.tx_bytes,
+        "stageCtlUs": st.stage_ctl.as_micros(), "stageRxUs": st.stage_rx.as_micros(), "idleRxUs": st.idle_rx.as_micros(),
+        "stageMediaUs": st.stage_media.as_micros(), "stageRankUs": st.stage_rank.as_micros(),
+        "stagePollUs": st.stage_poll.as_micros(), "stageFlushUs": st.stage_flush.as_micros(),
+        "rtpIn": st.packets_in, "rtpWritten": st.written, "rtpOut": st.media_out, "prioOut": st.prio_out
+    });
+    stats["pollDueUs"] = json!(st.poll_due.as_micros());
+    stats["pollTimeoutUs"] = json!(st.poll_timeout.as_micros());
+    stats["pollOutputUs"] = json!(st.poll_output.as_micros());
+    stats["pollEnqueueUs"] = json!(st.poll_enqueue.as_micros());
+    stats["fleetProtect"] = json!(u8::from(sfu.fleet.enabled));
+    stats["protectLevel"] = json!(sfu.window.room_loudest.values().copied().min().unwrap_or(sfu.loudest));
+    stats["protectRooms"] = json!(sfu.window.room_loudest.len());
+    stats["protectDrops"] = json!(st.protect_drops);
+    stats["cmdIngressSaved"] = json!(st.cmd_ingress_saved);
+    stats
+}
+
+fn sfu_config() -> str0m::RtcConfig {
+    let mut config = Rtc::builder()
+        .set_ice_lite(true)
+        .set_rtp_mode(true)
+        .clear_codecs()
+        .enable_opus(true, false)
+        .clear_extension_map()
+        .set_extension(1, Extension::AudioLevel)
+        .set_extension(4, Extension::RtpMid);
+    // Opus also advertises transport-cc via rtcp-fb independently of extmap.
+    let codecs = config.codec_config();
+    let mut opus = codecs.params()[0];
+    opus.set_fb_transport_cc(false);
+    *codecs = str0m::format::CodecConfig::new_from_payload_params(vec![opus]);
+    config
+}
+
+fn parse_loudest(value: Option<&str>) -> usize {
+    value.and_then(|v| v.parse().ok()).unwrap_or(4)
 }
 
 fn main() {
@@ -1732,7 +1756,7 @@ fn main() {
     let port: u16 = std::env::var("SFU_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(3479);
     let bind = std::env::var("SFU_BIND").unwrap_or_else(|_| "0.0.0.0".into());
     let public = std::env::var("SFU_PUBLIC_IP").unwrap_or_else(|_| "127.0.0.1".into());
-    let loudest = std::env::var("SFU_LOUDEST").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let loudest = parse_loudest(std::env::var("SFU_LOUDEST").ok().as_deref());
     let fleet = FleetConfig::parse(std::env::var("SFU_FLEET_PROTECT").ok().as_deref(),
         std::env::var("SFU_FLEET_MIN_LOUDEST").ok().as_deref(), loudest);
     let debug = std::env::var("SFU_DEBUG").is_ok();
@@ -2432,23 +2456,295 @@ mod tests {
         assert_eq!(s.stats.packets_out, 1);
     }
 
+    #[test]
+    fn loudest_default_and_overrides() {
+        assert_eq!(parse_loudest(None), 4);
+        assert_eq!(parse_loudest(Some("bad")), 4);
+        for n in 1..=16 {
+            assert_eq!(parse_loudest(Some(&n.to_string())), n);
+        }
+    }
+
+    #[test]
+    fn zero_loudest_forwards_only_pinned_speakers() {
+        let limit = parse_loudest(Some("0"));
+        assert_eq!(limit, 0);
+        let mut s = sfu(limit);
+        let (id, now, _socket, _client) = connected_listener(&mut s);
+        s.route("L", &[Some("normal".into()), Some("pinned".into())], HashSet::from(["pinned".into()]));
+        for step in 0..2 {
+            let at = now + Duration::from_millis(100 * step);
+            s.forward(&"normal".into(), &[Pkt { level: Some(0), ..packet() }], at, BUDGETS);
+            s.forward(&"pinned".into(), &[packet()], at, BUDGETS);
+            s.rank_loudest(at);
+            assert!(active(&s, id).is_empty());
+        }
+        assert_eq!(s.tx.written_normal, 0);
+        assert_eq!(s.tx.written_priority, 2);
+    }
+
+    #[test]
+    fn empty_route_discards_queued_media_without_sending_bytes() {
+        let mut s = sfu(4);
+        let id = peer(&mut s, "L", 1);
+        s.tx.flush(&s.socket, &s.peers, 8, &mut s.stats);
+        assert_eq!(s.stats.tx_bytes, 0);
+        s.route("L", &[Some("A".into())], HashSet::new());
+        let dest = s.host;
+        tx_rtp(&mut s, id, dest, 0, 1, Instant::now());
+        s.route("L", &[None], HashSet::new());
+        s.tx.flush(&s.socket, &s.peers, 8, &mut s.stats);
+        assert_eq!(s.stats.dropped_revoked, 1);
+        assert_eq!(s.stats.tx_bytes, 0);
+    }
+
+    #[test]
+    fn clearing_and_restoring_slots_resumes_srtp_on_the_same_connection() {
+        let mut s = sfu(4);
+        let (id, start, socket, mut client) = connected_listener(&mut s);
+        let remote = socket.local_addr().unwrap();
+        let mut received = Vec::new();
+        for i in 0..3 {
+            let now = start + Duration::from_millis(i * 20);
+            let speaker = (i != 1).then(|| Name::from("A"));
+            s.route("L", &[speaker, None], HashSet::new());
+            s.forward(&"A".into(), &[Pkt { time: i as u32 * 960, ..packet() }], now, BUDGETS);
+            s.poll_peer(id, now, Some(now));
+            s.input(id, Input::Timeout(now));
+            s.poll_peer(id, now, Some(now));
+            if i == 1 {
+                assert!(s.tx.normal.is_empty() && s.tx.priority.is_empty());
+                continue;
+            }
+            let data = s.tx.normal.pop_front().unwrap().data;
+            client.handle_input(Input::Receive(now, Receive {
+                proto: Protocol::Udp, source: s.host, destination: remote, contents: data.as_slice().try_into().unwrap(),
+            })).unwrap();
+            loop {
+                match client.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(Event::RtpPacket(p)) => received.push((p.header.ssrc, p.header.sequence_number)),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[1], (received[0].0, received[0].1.wrapping_add(1)));
+    }
+
+    #[test]
+    fn browser_opus_offer_keeps_only_level_and_mid() {
+        init_crypto();
+        let now = Instant::now();
+        let mut server = sfu_config().build(now);
+        server.add_local_candidate(Candidate::host("127.0.0.1:3479".parse().unwrap(), "udp").unwrap());
+        let offer = "v=0
+o=- 123456789 2 IN IP4 127.0.0.1
+s=-
+t=0 0
+a=group:BUNDLE 0
+a=extmap-allow-mixed
+m=audio 9 UDP/TLS/RTP/SAVPF 111 0 8
+c=IN IP4 0.0.0.0
+a=ice-ufrag:abcd
+a=ice-pwd:abcdefghijklmnopqrstuvwx
+a=ice-options:trickle
+a=fingerprint:sha-256 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F
+a=setup:actpass
+a=mid:0
+a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level
+a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time
+a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01
+a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid
+a=recvonly
+a=rtcp-mux
+a=rtpmap:111 opus/48000/2
+a=rtcp-fb:111 transport-cc
+a=fmtp:111 minptime=10;useinbandfec=1
+a=rtpmap:0 PCMU/8000
+a=rtpmap:8 PCMA/8000
+".replace('\n', "\r\n");
+        let offer = SdpOffer::from_sdp_string(&offer).unwrap();
+        let answer = server.sdp_api().accept_offer(offer).unwrap().to_sdp_string();
+        assert!(answer.contains("a=sendonly") && answer.contains("useinbandfec=1"));
+        assert_eq!(answer.matches("a=extmap:").count(), 2);
+        assert!(answer.contains("a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level"));
+        assert!(answer.contains("a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid"));
+        assert!(!answer.contains("transport-cc"));
+    }
+
+    fn measure_ranked_srtp(legacy: bool, level_id: u8, mid_id: u8) -> usize {
+        let mut s = sfu(1);
+        let (id, now, socket, mut client, mid) = connected_pair(&mut s, legacy, level_id, mid_id);
+        s.route("L", &[Some("quiet".into()), Some("loud".into())], HashSet::new());
+        let pt = s.peers[id].as_ref().unwrap().pt.unwrap();
+        for (i, (name, level)) in [("quiet", -45), ("loud", -12)].into_iter().enumerate() {
+            let at = now + Duration::from_millis(20 * i as u64);
+            let ext = str0m::rtp::ExtensionValues {
+                audio_level: Some(level), voice_activity: Some(true), ..Default::default()
+            };
+            let write = RtpWrite::new(pt, SeqNo::from(i as u64 + 1), i as u32 * 960, at, packet().payload).ext_vals(ext);
+            client.direct_api().stream_tx_by_mid(mid, None).unwrap().write_rtp(write);
+            client.handle_input(Input::Timeout(at)).unwrap();
+            loop {
+                match client.poll_output().unwrap() {
+                    Output::Timeout(_) => break,
+                    Output::Event(_) => {}
+                    Output::Transmit(t) => {
+                        s.input(id, Input::Receive(at, Receive {
+                            proto: Protocol::Udp, source: socket.local_addr().unwrap(), destination: s.host,
+                            contents: t.contents.as_ref().try_into().unwrap(),
+                        }));
+                        s.poll_peer(id, at, None);
+                    }
+                }
+            }
+            let packets = std::mem::take(&mut s.peers[id].as_mut().unwrap().received);
+            assert_eq!(packets.len(), 1);
+            assert_eq!(packets[0].level, Some(level));
+            s.forward(&name.into(), &packets, at, BUDGETS);
+            assert_eq!(s.levels[name].0, level as f32);
+            s.poll_peer(id, at, Some(at));
+            s.input(id, Input::Timeout(at));
+            s.poll_peer(id, at, Some(at));
+        }
+        s.rank_loudest(now + Duration::from_millis(100));
+        assert_eq!(active(&s, id), ["loud"]);
+        let data = &s.tx.normal.front().unwrap().data;
+        // Inspect the clear RFC 8285 one-byte header on the encrypted datagram.
+        assert_eq!(&data[12..14], &[0xbe, 0xde]);
+        let end = 16 + usize::from(u16::from_be_bytes([data[14], data[15]])) * 4;
+        let mut ids = Vec::new();
+        let mut pos = 16;
+        while pos < end {
+            let byte = data[pos];
+            pos += 1;
+            if byte == 0 { continue; }
+            ids.push(byte >> 4);
+            pos += usize::from(byte & 15) + 1;
+        }
+        assert_eq!(pos, end);
+        assert_eq!(ids, if legacy { vec![2, 3, 4] } else { vec![mid_id] });
+        data.len()
+    }
+
+    #[test]
+    fn remapped_level_and_mid_preserve_speaker_ranking() {
+        measure_ranked_srtp(false, 5, 1);
+    }
+
+    #[test]
+    fn forwarded_srtp_size_and_audio_level_ranking() {
+        let before = measure_ranked_srtp(true, 1, 4);
+        let after = measure_ranked_srtp(false, 1, 4);
+        println!("Forwarded SRTP: {before} -> {after} bytes");
+        assert_eq!(before, after + 8);
+    }
+
+    #[test]
+    fn rtcp_sender_and_receiver_reports_without_twcc() {
+        use str0m::rtp::{RawPacket, rtcp::Rtcp};
+        let mut s = sfu(4);
+        let (id, start, socket, mut client, mid) = connected_pair(&mut s, false, 1, 4);
+        let pt = s.peers[id].as_ref().unwrap().pt.unwrap();
+        let uplink_ssrc = client.direct_api().stream_tx_by_mid(mid, None).unwrap().ssrc();
+        let remote = socket.local_addr().unwrap();
+        s.route("L", &[Some("A".into()), None], HashSet::new());
+        let mut sr = false;
+        let mut rr = false;
+        let mut uplink_rr = false;
+        for i in 0..600 {
+            let now = start + Duration::from_millis(i * 20 + (i % 2) * 3);
+            s.forward(&"A".into(), &[Pkt { time: i as u32 * 960, ..packet() }], now, BUDGETS);
+            let write = RtpWrite::new(pt, SeqNo::from(i + 1), i as u32 * 960, now, packet().payload);
+            client.direct_api().stream_tx_by_mid(mid, None).unwrap().write_rtp(write);
+            let server = &mut s.peers[id].as_mut().unwrap().rtc;
+            for outbound in [true, false] {
+                let (from, to, source, destination) = if outbound {
+                    (&mut *server, &mut client, s.host, remote)
+                } else {
+                    (&mut client, &mut *server, remote, s.host)
+                };
+                from.handle_input(Input::Timeout(now)).unwrap();
+                loop {
+                    match from.poll_output().unwrap() {
+                        Output::Timeout(_) => break,
+                        Output::Event(event) => match event.as_raw_packet() {
+                            // str0m can merge reception blocks into a sender report.
+                            Some(RawPacket::RtcpRx(packet)) => {
+                                let reports = match packet {
+                                    Rtcp::SenderReport(r) => {
+                                        sr |= !outbound && r.sender_info.sender_packet_count > 0;
+                                        &r.reports
+                                    }
+                                    Rtcp::ReceiverReport(r) => &r.reports,
+                                    _ => continue,
+                                };
+                                for r in reports.iter() {
+                                    if outbound {
+                                        rr |= r.last_sr_time != 0 && r.packets_lost == 1 && r.jitter > 0;
+                                    } else if r.ssrc == uplink_ssrc {
+                                        uplink_rr |= r.max_seq > 31 && r.packets_lost == 1 && r.fraction_lost > 0;
+                                    }
+                                }
+                            }
+                            Some(RawPacket::RtcpTx(Rtcp::Twcc(_))) => panic!("unexpected TWCC"),
+                            _ => {}
+                        },
+                        Output::Transmit(t) => {
+                            let data = t.contents.as_ref();
+                            if !is_handshake(data) && !is_rtcp(data) {
+                                let (_, seq) = rtp_key(data).unwrap();
+                                if (outbound && i == 20) || (!outbound && seq == 31) { continue; }
+                            }
+                            to.handle_input(Input::Receive(now, Receive {
+                                proto: Protocol::Udp, source, destination, contents: data.try_into().unwrap(),
+                            })).unwrap();
+                        }
+                    }
+                }
+            }
+            if sr && rr && uplink_rr { return; }
+        }
+        panic!("missing RTCP reports: SR={sr}, RR={rr}, uplink RR={uplink_rr}");
+    }
+
     fn connected_listener(s: &mut Sfu) -> (PeerId, Instant, UdpSocket, Rtc) {
+        let (id, now, socket, client, _) = connected_pair(s, false, 1, 4);
+        (id, now, socket, client)
+    }
+
+    fn connected_pair(s: &mut Sfu, legacy: bool, level_id: u8, mid_id: u8) -> (PeerId, Instant, UdpSocket, Rtc, Mid) {
         init_crypto();
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let remote = socket.local_addr().unwrap();
         let start = Instant::now();
-        let rtc = |host| {
-            let mut rtc = Rtc::builder().set_rtp_mode(true).clear_codecs().enable_opus(true, false).build(start);
-            rtc.add_local_candidate(Candidate::host(host, "udp").unwrap());
-            rtc
-        };
-        let mut client = rtc(remote);
-        let mut server = rtc(s.host);
+        let standard = Rtc::builder().set_rtp_mode(true).clear_codecs().enable_opus(true, false);
+        let mut client = standard.clone().enable_raw_packets(true)
+            .clear_extension_map()
+            .set_extension(level_id, Extension::AudioLevel)
+            .set_extension(2, Extension::AbsoluteSendTime)
+            .set_extension(3, Extension::TransportSequenceNumber)
+            .set_extension(mid_id, Extension::RtpMid)
+            .build(start);
+        client.add_local_candidate(Candidate::host(remote, "udp").unwrap());
+        let config = if legacy { standard.set_ice_lite(true) } else { sfu_config() };
+        let mut server = config.enable_raw_packets(true).build(start);
+        server.add_local_candidate(Candidate::host(s.host, "udp").unwrap());
         let mut change = client.sdp_api();
+        let send_mid = change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
         let mids = [(); 2].map(|_| change.add_media(MediaKind::Audio, Direction::RecvOnly, None, None, None));
         let (offer, pending) = change.apply().unwrap();
+        let offered = offer.to_sdp_string();
+        assert!(offered.contains("abs-send-time") && offered.contains("transport-wide-cc") && offered.contains("transport-cc"));
         let answer = server.sdp_api().accept_offer(offer).unwrap();
+        let sdp = answer.to_sdp_string();
+        assert!(sdp.contains(&format!("a=extmap:{level_id} urn:ietf:params:rtp-hdrext:ssrc-audio-level")));
+        assert!(sdp.contains(&format!("a=extmap:{mid_id} urn:ietf:params:rtp-hdrext:sdes:mid")));
+        for ext in ["abs-send-time", "transport-wide-cc", "transport-cc"] {
+            assert_eq!(sdp.contains(ext), legacy, "{sdp}");
+        }
         client.sdp_api().accept_answer(pending, answer).unwrap();
 
         let wire = |from: &mut Rtc, to: &mut Rtc, source, dest, now| loop {
@@ -2477,7 +2773,7 @@ mod tests {
         let now = start + Duration::from_millis(400);
         let id = s.insert("L".into(), 1, server, mids.map(|mid| Slot::new(mid, 0, start)).into(), Some(pt), now);
         s.peers[id].as_mut().unwrap().connected = true;
-        (id, now, socket, client)
+        (id, now, socket, client, send_mid)
     }
 
     #[test]
@@ -2787,6 +3083,9 @@ mod tests {
             s.tx.ctl.push_back((dest, vec![22, 0]));
             s.tx.flush(&s.socket, &s.peers, 4, &mut s.stats);
             assert_eq!((s.stats.packets_out, s.stats.prio_out, s.stats.dropped_revoked), (5, 1, 1));
+            let stats = worker_stats(&s, &s.stats, 5.0);
+            assert_eq!(stats["txBytes"], 2 + 4 * 12);
+            assert!(stats.get("tx_bytes").is_none());
             assert_eq!(s.stats.tx_calls, if enabled { 3 } else { 5 });
             assert!(!s.tx.waiting());
             for (socket, expected) in [(&a, vec![0, 4, 1, 3]), (&b, vec![5])] {
@@ -2818,9 +3117,11 @@ mod tests {
             tx_rtp(&mut s, id, target, 0, i as u16 + 1, Instant::now());
         }
         s.tx.flush(&s.socket, &s.peers, 4, &mut s.stats);
+        assert_eq!(s.stats.tx_bytes, 12);
         assert_eq!((s.stats.tx_calls, s.stats.packets_out), (1, 1));
         assert_eq!(s.tx.normal.iter().map(|p| p.data[3]).collect::<Vec<_>>(), [2, 3, 4]);
         s.tx.flush(&s.socket, &s.peers, 2, &mut s.stats);
+        assert_eq!(s.stats.tx_bytes, 36);
         assert_eq!((s.stats.tx_calls, s.stats.packets_out), (3, 3));
         assert_eq!(s.stats.tx_wait.iter().sum::<u64>(), 3);
         assert!(!s.tx.waiting());

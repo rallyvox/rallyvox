@@ -210,7 +210,7 @@ export function routeVoice(withNotify = false) {
     const candidates = byGuild.get(spot.guildId);
     let slots = empty;
     const pinned = [];
-    if (candidates) {
+    if (candidates && !spot.deafened) {
       const g = guildData(spot.guildId);
       const listener = { id, room: spot.room, listening: spot.listening, groups: g.memberById.get(id)?.groups };
       const chosen = new Set();

@@ -24,7 +24,7 @@ const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat
 // 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
 const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code', '/api/account/change-email-code', '/api/account/change-email']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
-const voiceRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal', '/api/recording']);
+const voiceRoutes = new Set(['/api/voice-state', '/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal', '/api/recording']);
 // 临时访客只能用这些接口(白名单):进出绑定的频道、说话、闭麦 / 闭听状态、语音信令、频道聊天、麦序与退出;其余(私聊、作战通知、跨社区、账号、资料、上传、管理)一律 403。
 // GET 放行频道历史、右栏日志与私聊列表（临时访客的私聊列表恒为空）
 const tempRoutes = new Set(['/api/logout', '/api/room', '/api/talk', '/api/voice-state', '/api/voice/offer', '/api/signal', '/api/message', '/api/read', '/api/typing', '/api/react', '/api/message-delete', '/api/queue']);

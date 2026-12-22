@@ -120,6 +120,7 @@ describe('认证、多社区与临时访客', () => {
     assert.equal(closed.status, 401, '未登录不能加入');
     const denied = await s.bob.post('/api/guilds/join', { number: s.alphaNumber + 1 });
     assert.deepEqual([denied.status, denied.data.code], [403, 'err.guildJoinDenied']);
+    s.betaNumber = listed.number;
     const joined = await s.bob.post('/api/guilds/join', { number: listed.number });
     assert.equal(joined.status, 200, JSON.stringify(joined.data));
     assert.deepEqual([joined.data.guild.id, joined.data.member.role], [s.beta, 'guest']);
@@ -134,6 +135,15 @@ describe('认证、多社区与临时访客', () => {
     assert.deepEqual([away.guild.id, away.member.role], [s.beta, 'guest']);
     assert.deepEqual([away.voice.guildId, away.voice.roomId, away.voice.canTalk, away.voice.canRecord], [s.alpha, 'lobby', true, true]);
     assert.ok(Array.isArray(away.voice.prioritySpeakers), '跨社区时另给语音所在社区的优先发言者');
+    const deafen = await s.bob.post('/api/voice-state', { deafened: true }, inGuild(s.beta));
+    assert.deepEqual([deafen.status, deafen.data.guild.id, deafen.data.voice.deafened], [200, s.beta, true]);
+    assert.equal((await s.bob.post('/api/guilds/leave', { guild: s.beta })).status, 200);
+    const undeafen = await s.bob.post('/api/voice-state', { deafened: false }, inGuild(s.beta));
+    assert.equal(undeafen.status, 200);
+    assert.equal(undeafen.data.guilds.some(guild => guild.id === s.beta), false);
+    assert.deepEqual([undeafen.data.voice.guildId, undeafen.data.voice.deafened], [s.alpha, false]);
+    assert.equal((await s.bob.post('/api/guilds/join', { number: s.betaNumber })).status, 200);
+    assert.equal((await s.bob.get('/api/state', inGuild(s.beta))).data.voice.deafened, false);
     const talk = await s.bob.post('/api/talk', { target: 'current' }, inGuild(s.beta));
     assert.equal(talk.status, 200, JSON.stringify(talk.data));
     assert.deepEqual([talk.data.guild.id, talk.data.voice.talking], [s.beta, 'current'], '回快照仍按正在浏览的 Beta,说话态落在 Alpha');

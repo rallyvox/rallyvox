@@ -926,7 +926,7 @@ export function voiceOf(userId, viewGuildId, priorityByGuild) {
   // canRecord / recording:同样按语音所在社区算好(跨社区浏览时底部录音按钮的显隐与计时靠它)
   const guild = guildView(g);
   const view = { guildId: g.id, guildName: guild.name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms),
-    canRecord: canRecordVoice(self, guild, g.settings.groups), recording: Boolean(spot.recording) };
+    deafened: Boolean(spot.deafened), canRecord: canRecordVoice(self, guild, g.settings.groups), recording: Boolean(spot.recording) };
   // 跨社区浏览时另给 prioritySpeakers:语音所在社区里此刻我听得到的优先发言者(喊话 / 广播 / 开着优先发言的频道管理者),前端据此压低其余人的音量。
   // 只在跨社区时算(同社区时前端按成员表自己算),免得每次推送都给每个在线的人扫一遍在线表
   if (viewGuildId !== undefined && viewGuildId !== g.id) {

@@ -2,7 +2,7 @@
 //! 启动 rallyvox-sfu 子进程,创建 N 个 str0m 客户端走 127.0.0.1 直连,按阶段让不同人数同时说话,
 //! 统计听众收包率、经转发的单程时延,以及转发服务进程的 CPU / 内存。
 //! 用法:loadgen <sfu 程序路径> <人数> [阶段说话人数,逗号分隔,默认 1,2,10,21]
-//! 环境变量:LOAD_THREADS(默认 8)、SFU_SLOTS(16)、SFU_LOUDEST(6)、PHASE_SECS(10)
+//! Defaults: LOAD_THREADS=8, SFU_SLOTS=16, SFU_LOUDEST=4, PHASE_SECS=10.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
@@ -262,7 +262,7 @@ fn main() {
     }
     println!("{count} 个合成客户端全部连通,用时 {:.1} 秒", started.elapsed().as_secs_f64());
 
-    let loudest = env("SFU_LOUDEST", 6);
+    let loudest = env("SFU_LOUDEST", 4);
     let mut failures = 0;
     for &speaking in std::iter::once(&0).chain(phases.iter()) {
         // 路由:全员同频道;说话者按开口顺序进槽位(会长 c0 在 21 人阶段最后开口,固定转发)

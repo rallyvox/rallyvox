@@ -415,3 +415,28 @@ test('原始帧和普通事件共用会话过期与背压阈值', () => {
     assert.deepEqual(result, ['write', 'destroy', 'end']);
   }
 });
+
+test('deafen and undeafen push receive routes without changing speech or renegotiating', t => {
+  const writes = startTestSfu(t);
+  for (const id of ['a', 'b']) enter(id, 'lobby');
+  const listener = connect('b');
+  const current = presence.get('b');
+  Object.assign(current, { talking: 'current', recording: true });
+  persistMembership('default', 'b', { groups: ['private'] });
+  for (const talking of ['current', 'lobby', 'branch:lobby', 'group:private', 'all']) {
+    presence.get('a').talking = talking;
+    flush();
+    assert.equal(sfu.voiceSlots.get('b')[0], 'a');
+    for (const deafened of [true, false]) {
+      writes.length = listener.frames.length = 0;
+      routes['/api/voice-state']({ current, input: { deafened } });
+      notify();
+      const slots = [deafened ? null : 'a', null, null];
+      assert.deepEqual(writes, [[{ op: 'route', peer: 'b', slots, pinned: deafened ? [] : ['a'], room: 'lobby' }]]);
+      assert.equal(sfu.voiceSlots.get('a')[0], 'b');
+      assert.equal(current.recording, true);
+      flushPendingNotify();
+      assert.deepEqual(listener.events('voice-slots'), [{ slots }]);
+    }
+  }
+});

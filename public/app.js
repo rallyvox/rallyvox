@@ -694,6 +694,62 @@ let blockedNoticeRoom = null;
 let mobileVoice = '';
 // 上次报给服务端的闭麦 / 闭听(语音频道|闭麦|闭听,见 renderVoice 末尾);离开语音或断线时清空
 let reportedVoiceState = '';
+let sendingVoiceState = false;
+let voiceRetryTimer;
+let voiceRetryDelay = 1000;
+
+function resetVoiceRetry() {
+  clearTimeout(voiceRetryTimer);
+  voiceRetryTimer = undefined;
+  voiceRetryDelay = 1000;
+}
+
+// An older POST can reach the server after a newer one, even after a timeout.
+function reconcileVoiceState(failed = false) {
+  if (sendingVoiceState) return;
+  const remote = state.voice?.deafened;
+  const mismatch = typeof remote === 'boolean' && remote !== voice.deafened;
+  if (!reportedVoiceState || !connected || (!failed && !mismatch)) {
+    resetVoiceRetry();
+    return;
+  }
+  if (voiceRetryTimer !== undefined) return;
+  voiceRetryTimer = setTimeout(() => {
+    voiceRetryTimer = undefined;
+    if (connected && reportedVoiceState && voicePosition(state)) sendVoiceState();
+  }, voiceRetryDelay);
+  voiceRetryDelay = Math.min(voiceRetryDelay * 2, 30000);
+}
+
+async function sendVoiceState() {
+  if (sendingVoiceState || !reportedVoiceState) return;
+  sendingVoiceState = true;
+  const key = reportedVoiceState;
+  let failed = false;
+  try {
+    await api('/api/voice-state', { selfMuted: !voice.micActive, deafened: voice.deafened }, { signal: AbortSignal.timeout(5000) });
+  } catch (error) {
+    console.warn('Voice state update failed', error);
+    failed = true;
+  } finally {
+    sendingVoiceState = false;
+    if (key !== reportedVoiceState) sendVoiceState();
+    else reconcileVoiceState(failed);
+  }
+}
+
+function syncVoiceState() {
+  const position = connected && voicePosition(state);
+  const key = position ? JSON.stringify([state.account?.id, position, !voice.micActive, voice.deafened]) : '';
+  if (key === reportedVoiceState) {
+    reconcileVoiceState();
+    return false;
+  }
+  reportedVoiceState = key;
+  resetVoiceRetry();
+  sendVoiceState();
+  return true;
+}
 // 网络详情与信号格共用语音引擎已有的采样。
 const netPop = $('#voice-net-pop');
 function closeNet() {
@@ -874,12 +930,7 @@ function renderVoice() {
   }
   // 闭麦 / 闭听报给服务端(队友的频道树与舞台显示小标),没变化不重复报;频道树里本人的小标按本机状态当场重画。
   // 跨社区浏览时照样报(服务端记在本人语音所在的在线位置上);刚离开语音时报晚了会回 409,不打扰用户
-  const voiceState = voiceRoom && connected ? `${voiceRoom}|${!micReady}|${voice.deafened}` : '';
-  if (voiceState !== reportedVoiceState) {
-    reportedVoiceState = voiceState;
-    if (voiceState) api('/api/voice-state', { selfMuted: !micReady, deafened: voice.deafened }).catch(error => console.warn('闭麦状态上报失败', error));
-    renderTree();
-  }
+  if (syncVoiceState()) renderTree();
   renderMobile();
   fillMicTime();
 }

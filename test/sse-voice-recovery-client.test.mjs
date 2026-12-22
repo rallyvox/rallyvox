@@ -743,3 +743,92 @@ test('reconnect banner follows stream loss, recovery and session shutdown', () =
   page.run('stopRetry()');
   assert.equal(page.banner.hidden, true);
 });
+
+test('empty and restored slots mute and resume playback and recording on the same connection', async () => {
+  const { run, peers } = browser();
+  let offers = 0;
+  const voice = new (run('Voice'))(async () => { offers++; return answer; }, noop);
+  voice.sync(snapshot());
+  await setImmediate();
+  const audio = voice.slotAudios[0];
+  let gain;
+  voice.recordSource = (source, value) => { assert.equal(source, audio); gain = value; };
+  for (const [deafened, slot, muted] of [
+    [false, 'a', false], [true, 'a', true], [true, null, true], [false, null, true], [false, 'a', false],
+  ]) {
+    voice.deafened = deafened;
+    voice.setSlots([slot]);
+    assert.equal(audio.muted, muted);
+    assert.equal(gain, muted ? 0 : 1);
+  }
+  assert.equal(offers, 1);
+  assert.equal(peers.length, 1);
+  assert.equal(voice.sfu.pc, peers[0]);
+});
+
+test('rapid deafen updates are ordered and a failed undeafen is retried', async () => {
+  const first = Promise.withResolvers();
+  const updates = [];
+  const page = app(async (path, options) => {
+    assert.equal(path, '/api/voice-state');
+    updates.push(JSON.parse(options.body).deafened);
+    if (updates.length === 1) return first.promise;
+    if (updates.length === 2) throw new Error('offline');
+    return response({});
+  });
+  page.run(section('let reportedVoiceState =', 'const netPop ='));
+  page.run('connected = true; voice.deafened = true; syncVoiceState(); voice.deafened = false; syncVoiceState();');
+  assert.deepEqual(updates, [true]);
+  first.resolve(response({}));
+  await setImmediate();
+  assert.deepEqual(updates, [true, false]);
+  await page.time.tick(1000);
+  assert.deepEqual(updates, [true, false, false]);
+  await page.time.tick(1000);
+  assert.equal(updates.length, 3);
+});
+
+test('undeafen retries 403 and 429 with capped backoff until the voice snapshot matches', async () => {
+  const calls = [];
+  const page = app(async (path, options) => {
+    calls.push(JSON.parse(options.body).deafened);
+    if (calls.length === 1) return response({}, 403);
+    if (calls.length < 8) return response({}, 429);
+    return response({});
+  });
+  page.run(section('let reportedVoiceState =', 'const netPop ='));
+  page.run('connected = true; state.voice.deafened = true; syncVoiceState();');
+  await setImmediate();
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+    const count = calls.length;
+    page.run('syncVoiceState(); syncVoiceState();');
+    await page.time.tick(delay - 1);
+    assert.equal(calls.length, count);
+    await page.time.tick(1);
+    assert.equal(calls.length, count + 1);
+  }
+  page.run('state.voice.deafened = false; syncVoiceState();');
+  await page.time.tick(60000);
+  assert.deepEqual(calls, Array(8).fill(false));
+});
+
+test('a late server deafen triggers one corrective update and stops on convergence or leave', async () => {
+  const calls = [];
+  const page = app(async (path, options) => {
+    calls.push(JSON.parse(options.body).deafened);
+    return response({});
+  });
+  page.run(section('let reportedVoiceState =', 'const netPop ='));
+  page.run('connected = true; state.voice.deafened = false; syncVoiceState();');
+  await setImmediate();
+  page.run('state.voice.deafened = true; syncVoiceState(); syncVoiceState();');
+  await page.time.tick(999);
+  assert.deepEqual(calls, [false]);
+  await page.time.tick(1);
+  assert.deepEqual(calls, [false, false]);
+  page.run('state.voice.deafened = false; syncVoiceState();');
+  await page.time.tick(60000);
+  page.run('state.voice.deafened = true; syncVoiceState(); state.voice = null; syncVoiceState();');
+  await page.time.tick(60000);
+  assert.deepEqual(calls, [false, false]);
+});
