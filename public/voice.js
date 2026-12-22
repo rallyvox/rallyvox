@@ -186,14 +186,31 @@ export class Voice {
   }
 
   // 发送端:提高音频的网络优先级,限制码率
-  tuneSender(peer) {
+  async tuneSender(peer, maxBitrate = 40000) {
     const sender = peer.sender;
-    if (!sender || peer.tuned) return;
-    const params = sender.getParameters();
-    if (!params.encodings?.length) return;
-    params.encodings[0] = { ...params.encodings[0], maxBitrate: 40000, priority: 'high', networkPriority: 'high' };
-    peer.tuned = true;
-    sender.setParameters(params).catch(error => this.report(peer, error));
+    if (!sender || peer.failedBitrate === maxBitrate) return;
+    if (peer.failedBitrate) peer.failedBitrate = undefined;
+    if (peer.bitrate === maxBitrate && !peer.tuning) return;
+    if (peer.tuning) {
+      peer.pendingBitrate = maxBitrate;
+      return;
+    }
+    peer.tuning = true;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings?.length) return;
+      params.encodings[0] = { ...params.encodings[0], maxBitrate, priority: 'high', networkPriority: 'high' };
+      await sender.setParameters(params);
+      peer.bitrate = maxBitrate;
+    } catch (error) {
+      peer.failedBitrate = maxBitrate;
+      this.report(peer, error);
+    } finally {
+      peer.tuning = false;
+      const pending = peer.pendingBitrate;
+      peer.pendingBitrate = undefined;
+      if (pending && this.sfu === peer && peer.pc.connectionState === 'connected') this.tuneSender(peer, pending);
+    }
   }
 
   setVolume(id, value) {
@@ -1081,7 +1098,10 @@ export class Voice {
       this.slotAudios.push(audio);
     }
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') this.tuneSender(sfu);
+      if (pc.connectionState === 'connected' && this.sfu === sfu) {
+        sfu.failedBitrate = undefined;
+        this.tuneSender(sfu, this.state?.voice?.bitrate || 40000);
+      }
       // 连接失败(服务器重启、网络中断):断开后重连
       if (pc.connectionState === 'failed' && this.sfu === sfu) {
         this.leaveSfu();
@@ -1129,6 +1149,7 @@ export class Voice {
   }
 
   routeSfu(self) {
+    if (this.sfu?.pc.connectionState === 'connected') this.tuneSender(this.sfu, this.state?.voice?.bitrate || 40000);
     const away = this.away;
     const room = !away && self?.room && this.state.rooms.find(item => item.id === self.room);
     // 游客只有在接待频道才挂上麦克风轨道(其他频道只能听);跨社区浏览时按语音所在社区算好的 canTalk

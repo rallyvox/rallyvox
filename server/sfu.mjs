@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { createInterface } from 'node:readline';
-import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank } from '../public/model.js';
-import { eventRaw, guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, roomView, sfuBin, sfuSlots, streams, tell } from './core.mjs';
+import { canHear, canSpeakIn, isGlobal, isPrioritySpeaker, manages, rank, voiceTiers } from '../public/model.js';
+import { eventRaw, guildData, iceFor, iceRelayOnly, limitMember, origin, presence, recordError, registerLimiter, reject, reply, refreshRoomTiers, roomTierOf, roomView, sfuAdaptive, sfuBin, sfuSlots, streams, tell } from './core.mjs';
 
 // 成员 id → 收听槽位 [说话者 id | null, ...]
 export const voiceSlots = new Map();
@@ -32,6 +32,25 @@ const entryIps = new Map((process.env.SFU_PUBLIC_IPS || '').split(',').map(item 
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name) || !isIP(ip || '')) throw new Error('SFU_PUBLIC_IPS 格式为「主机名=IP」,多个用逗号分隔(如 cn.voice.example.com=1.2.3.4)。');
   return [name, ip];
 }));
+export function applyAnswerPtime(sdp, ptime) {
+  if (!ptime || ptime <= 20) return sdp;
+  const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(newline);
+  const start = lines.findIndex(line => line.startsWith('m=audio '));
+  if (start < 0) return sdp;
+  let fmtp, rtpmap;
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('m='); i++) {
+    if (lines[i].startsWith('a=ptime:')) {
+      lines[i] = `a=ptime:${ptime}`;
+      return lines.join(newline);
+    }
+    if (lines[i].startsWith('a=fmtp:')) fmtp = i;
+    if (lines[i].startsWith('a=rtpmap:')) rtpmap = i;
+  }
+  lines.splice((fmtp ?? rtpmap ?? start) + 1, 0, `a=ptime:${ptime}`);
+  return lines.join(newline);
+}
+
 export function entryAnswer(req, sdp) {
   const ip = entryIps.get((req.headers.host || '').toLowerCase().replace(/:\d+$/, ''));
   return ip ? sdp.replace(/^(a=candidate:\S+ \d+ udp \d+ )\S+( \d+ typ host)/gim, `$1${ip}$2`) : sdp;
@@ -47,6 +66,7 @@ export function sfuStatus() {
   const levels = workers.map(item => item.protectLevel);
   return { enabled: Boolean(sfuBin), running: Boolean(sfuProcess && sfuReadyAt), ...info,
     stats: statsAt && { updatedAt: statsAt, peers: sum('peers'), inPps: sum('inPps'), outPps: sum('outPps'), udpIn: sum('udpIn'), droppedMedia: sum('droppedMedia'),
+      txBytes: sum('txBytes'), egressBps: sum('egressBps'), egressLimited: workers.some(item => Boolean(item.egressLimited)),
       fleetProtect, protectLevel: levels.every(Number.isFinite) ? Math.min(...levels) : null,
       protectRooms: sum('protectRooms'), protectDrops: sum('protectDrops'), cmdIngressSaved: sum('cmdIngressSaved') } };
 }
@@ -171,6 +191,7 @@ export function flushVoiceSlots() {
 // 按谁在说话计算每个收听者的槽位:能听到的说话者按优先级取前 N(喊话 / 广播优先,其次身份高,再次先开口);
 // 已在槽位里的说话者位置不动,变化时通知转发服务与本人
 export function routeVoice(withNotify = false) {
+  refreshRoomTiers();
   if (!sfuBin) return;
   const speakers = [];
   // 粘滞者:刚因安静停麦、槽位还留着的人。每次重算都在这里校验(没过期、没换频道、仍有发言权),
@@ -193,7 +214,10 @@ export function routeVoice(withNotify = false) {
     const member = g?.memberById.get(id);
     // 优先发言者(喊话 / 分层喊话 / 广播,或开着优先发言的频道管理者)和指挥(MA 及以上、该频道管理者)固定转发,不参与转发服务的音量竞争
     const room = member && g.roomById.get(spot.room);
-    if (member) speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, pinned: isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups, g.rooms) || isGlobal(member.role) || Boolean(room && manages(member, room, g.rooms)) });
+    if (!member) continue;
+    const priority = isPrioritySpeaker({ ...member, talking: spot.talking, priority: spot.priority }, room, g.settings.groups, g.rooms);
+    const pinned = priority || isGlobal(member.role) || Boolean(room && manages(member, room, g.rooms));
+    speakers.push({ id, guildId: spot.guildId, role: member.role, room: spot.room, talking: spot.talking, since: spot.since || 0, priority, pinned });
   }
   speakers.sort((a, b) => (a.talking === 'current') - (b.talking === 'current') || rank(a.role) - rank(b.role) || a.since - b.since);
   // 粘滞者排在所有正在说话的人之后(槽位满了就让位),彼此间刚停麦的优先;不固定转发,指挥也一样
@@ -210,6 +234,7 @@ export function routeVoice(withNotify = false) {
     const candidates = byGuild.get(spot.guildId);
     let slots = empty;
     const pinned = [];
+    const priority = [];
     if (candidates && !spot.deafened) {
       const g = guildData(spot.guildId);
       const listener = { id, room: spot.room, listening: spot.listening, groups: g.memberById.get(id)?.groups };
@@ -220,6 +245,7 @@ export function routeVoice(withNotify = false) {
         if (!audible) continue;
         chosen.add(speaker.id);
         if (speaker.pinned) pinned.push(speaker.id);
+        if (speaker.priority) priority.push(speaker.id);
         if (chosen.size === sfuSlots) break;
       }
       // 原槽位优先保留,剩余说话者按优先级填空。
@@ -230,12 +256,13 @@ export function routeVoice(withNotify = false) {
         slots[index++] = peer;
       }
     }
-    const key = `${spot.room}|${slots.join()}|${pinned.join()}`;
+    const roomLoudest = sfuAdaptive ? voiceTiers[roomTierOf(spot.guildId, spot.room)].loudest : undefined;
+    const key = `${spot.room}|${slots.join()}|${pinned.join()}|${priority.join()}|${roomLoudest}`;
     if (key === voiceRouteKeys.get(id)) continue;
     voiceRouteKeys.set(id, key);
     voiceSlots.set(id, slots);
     pendingVoiceSlots.set(id, slots);
-    batch += JSON.stringify({ op: 'route', peer: id, slots, pinned, room: spot.room }) + '\n';
+    batch += JSON.stringify({ op: 'route', peer: id, slots, pinned, priority, room: spot.room, ...(roomLoudest !== undefined && { roomLoudest }) }) + '\n';
   }
   if (!batch) return;
   sfuProcess?.stdin.write(batch);

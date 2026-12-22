@@ -11,7 +11,7 @@ use std::io::{BufRead, ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,6 +37,7 @@ struct Slot {
     offset_for: Option<Name>,
     seq: u64,
     last_time: u32,
+    last_step: u32,
     ssrc: Option<u32>,
     revoke_gen: u64,
     valid_from_seq: u16,
@@ -49,7 +50,7 @@ struct Slot {
 impl Slot {
     fn new(mid: Mid, seq: u64, now: Instant) -> Self {
         Self {
-            mid, speaker: None, offset: 0, offset_for: None, seq, last_time: 0,
+            mid, speaker: None, offset: 0, offset_for: None, seq, last_time: 0, last_step: 960,
             ssrc: None, revoke_gen: 0, valid_from_seq: seq.wrapping_add(1) as u16,
             last_written_at: now, is_pinned: false, timing_head: 0, timing_tail: 0,
         }
@@ -75,6 +76,9 @@ struct Peer {
     name: Name,
     room: Name,
     is_pinned_source: bool,
+    priority_mask: u32,
+    room_loudest: usize,
+    base_loudest: usize,
     effective_loudest: usize,
     // 原路数独立保留迟滞与首帧补位，统计保护实际拦下的包。
     full_gate: Gate,
@@ -378,6 +382,7 @@ impl Messages {
 }
 
 struct TxQueues {
+    wire_bytes: u64,
     fleet: bool,
     #[cfg(target_os = "linux")]
     batch: Option<Box<Messages>>,
@@ -396,7 +401,7 @@ struct TxQueues {
 impl TxQueues {
     fn new(norm_cap: usize, prio_cap: usize) -> Self {
         Self {
-            fleet: false,
+            wire_bytes: 0, fleet: false,
             #[cfg(target_os = "linux")]
             batch: None,
             ctl: VecDeque::new(), priority: VecDeque::with_capacity(prio_cap), normal: VecDeque::with_capacity(norm_cap),
@@ -504,7 +509,7 @@ impl TxQueues {
 
     fn flush(&mut self, socket: &UdpSocket, peers: &[Option<Peer>], mut budget: usize, stats: &mut Stats) {
         while let Some((dest, data)) = self.ctl.front() {
-            if send(socket, *dest, data, stats).is_none() {
+            if send(socket, *dest, data, stats, &mut self.wire_bytes).is_none() {
                 return;
             }
             self.ctl.pop_front();
@@ -538,7 +543,9 @@ impl TxQueues {
                     let (finished, result) = batch.send(socket, queue, count, stats);
                     match result {
                         Ok(sent) => {
-                            stats.tx_bytes += batch.msgs[..sent].iter().map(|m| u64::from(m.msg_len)).sum::<u64>();
+                            let bytes = batch.msgs[..sent].iter().map(|m| u64::from(m.msg_len)).sum::<u64>();
+                            stats.tx_bytes += bytes;
+                            self.wire_bytes += bytes + 28 * sent as u64;
                             for pkt in queue.drain(..sent) {
                                 stats.sent_media(&pkt, priority, finished);
                             }
@@ -558,7 +565,7 @@ impl TxQueues {
                     continue;
                 }
                 budget -= 1;
-                let Some((finished, sent)) = send(socket, pkt.dest, &pkt.data, stats) else { return };
+                let Some((finished, sent)) = send(socket, pkt.dest, &pkt.data, stats, &mut self.wire_bytes) else { return };
                 if sent {
                     stats.sent_media(pkt, priority, finished);
                 }
@@ -588,7 +595,7 @@ impl TxMedia {
     }
 }
 
-fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) -> Option<(Instant, bool)> {
+fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats, wire_bytes: &mut u64) -> Option<(Instant, bool)> {
     stats.tx_calls += 1;
     let started = Instant::now();
     let result = socket.send_to(data, dest);
@@ -600,7 +607,10 @@ fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) ->
         }
         eprintln!("UDP 发送到 {dest} 失败:{e}");
     }
-    if let Ok(bytes) = result { stats.tx_bytes += bytes as u64; }
+    if let Ok(bytes) = result {
+        stats.tx_bytes += bytes as u64;
+        *wire_bytes += bytes as u64 + 28;
+    }
     stats.packets_out += 1;
     Some((finished, result.is_ok()))
 }
@@ -619,16 +629,22 @@ struct FleetConfig {
     min_loudest: usize,
 }
 
+fn speaker_limit(value: Option<&str>, default: i64, loudest: usize) -> usize {
+    let n = value.and_then(|s| s.parse::<i64>().ok()).unwrap_or(default);
+    (n.max(0) as usize).min(loudest)
+}
+
 impl FleetConfig {
     fn parse(enabled: Option<&str>, min: Option<&str>, loudest: usize) -> Self {
-        let min = min.and_then(|s| s.parse::<i64>().ok()).unwrap_or(1);
-        Self { enabled: enabled == Some("1"), min_loudest: (min.max(0) as usize).min(loudest) }
+        Self { enabled: enabled == Some("1"), min_loudest: speaker_limit(min, 1, loudest) }
     }
 }
 
 #[derive(Default)]
 struct RoomLoad {
-    occupied: bool,
+    cap: usize,
+    tier_cap: usize,
+    listeners: usize,
     written: u64,
     backpressure: u64,
     active: HashSet<Name>,
@@ -642,6 +658,121 @@ struct FleetWindow {
     stable: usize,
     rooms: HashMap<Name, RoomLoad>,
     room_loudest: HashMap<Name, usize>,
+}
+
+#[derive(Default)]
+struct WorkerEgress {
+    bps: AtomicU64,
+    streams: AtomicU64,
+    reducible_busy: AtomicBool,
+    limited: AtomicBool,
+}
+
+#[derive(Clone)]
+struct Egress {
+    mbps: f64,
+    budget_bps: u64,
+    workers: Arc<Vec<WorkerEgress>>,
+    last_bytes: u64,
+    last_at: Instant,
+    smoothed_bps: f64,
+    backoff_ticks: usize,
+    last_raise_at: Option<Instant>,
+    last_pressure_at: Option<Instant>,
+}
+
+impl Egress {
+    fn new(value: Option<&str>, workers: usize) -> Self {
+        let mbps = value.and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0).unwrap_or(0.0);
+        Self {
+            mbps, budget_bps: (mbps * 1_000_000.0 / 8.0).round() as u64,
+            workers: Arc::new((0..workers).map(|_| WorkerEgress::default()).collect()),
+            last_bytes: 0, last_at: Instant::now(), smoothed_bps: 0.0,
+            backoff_ticks: 10, last_raise_at: None, last_pressure_at: None,
+        }
+    }
+
+    fn sample(&mut self, index: usize, bytes: u64, now: Instant) {
+        let dt = now.saturating_duration_since(self.last_at);
+        if dt < Duration::from_millis(10) { return; }
+        let seconds = dt.as_secs_f64();
+        let rate = (bytes.saturating_sub(self.last_bytes) as f64 / seconds).round() as u64;
+        self.workers[index].bps.store(rate, Ordering::Relaxed);
+        self.last_at = now;
+        self.last_bytes = bytes;
+        let total: f64 = self.workers.iter().map(|w| w.bps.load(Ordering::Relaxed) as f64).sum();
+        self.smoothed_bps += (total - self.smoothed_bps) * (1.0 - (-seconds / 0.5).exp());
+    }
+
+    fn pressure(&self) -> bool {
+        self.budget_bps > 0 && self.smoothed_bps >= self.budget_bps as f64 * 0.9
+    }
+
+    fn recovery_allowance(&self) -> (u64, u64) {
+        let mut total_streams = 0;
+        let mut limited_workers = 0;
+        for worker in self.workers.iter() {
+            total_streams += worker.streams.load(Ordering::Relaxed);
+            limited_workers += u64::from(worker.limited.load(Ordering::Relaxed));
+        }
+        let rate = self.smoothed_bps.round() as u64;
+        let per_stream = rate.checked_div(total_streams).unwrap_or(0);
+        let budget_90 = (self.budget_bps as f64 * 0.9) as u64;
+        let headroom = budget_90.saturating_sub(rate);
+        (per_stream, headroom / limited_workers.max(1))
+    }
+
+    fn update_backoff(&mut self, now: Instant) {
+        let recent_raise = self.last_raise_at.is_some_and(|at| now.duration_since(at) < Duration::from_secs(2));
+        if self.pressure() {
+            if recent_raise {
+                self.backoff_ticks = (self.backoff_ticks * 2).min(300);
+            }
+            self.last_raise_at = None;
+            self.last_pressure_at = Some(now);
+        } else if self.last_pressure_at.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(90))
+            || self.last_raise_at.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(5)) {
+            self.backoff_ticks = 10;
+            self.last_raise_at = None;
+            self.last_pressure_at = None;
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.budget_bps > 0 && self.smoothed_bps >= self.budget_bps as f64 * 0.75
+    }
+}
+
+struct LevelEntry {
+    level: f32,
+    seen: Instant,
+    voiced_at: Option<Instant>,
+}
+
+impl LevelEntry {
+    fn new(level: f32, now: Instant) -> Self {
+        Self { level, seen: now, voiced_at: (level >= -60.0).then_some(now) }
+    }
+}
+
+impl Peer {
+    fn update_base(&mut self, now: Instant, levels: &HashMap<Name, LevelEntry>, adaptive: bool, loudest: usize, duck: usize) {
+        let tier = if adaptive { self.room_loudest.min(loudest) } else { loudest };
+        let priority = adaptive && self.priority_mask != 0 && self.slots.iter().enumerate().any(|(i, slot)| {
+            self.priority_mask & (1 << i) != 0 && slot.speaker.as_ref().and_then(|name| levels.get(name))
+                .and_then(|entry| entry.voiced_at).is_some_and(|at| now.duration_since(at) < Duration::from_millis(300))
+        });
+        self.base_loudest = if priority { tier.min(duck) } else { tier };
+    }
+
+    fn update_limit(&mut self, window: &FleetWindow, protect: bool) {
+        self.effective_loudest = self.base_loudest;
+        if protect {
+            if let Some(&cap) = window.room_loudest.get(&self.room) {
+                self.effective_loudest = self.base_loudest.min(cap);
+            }
+        }
+    }
 }
 
 struct Sfu {
@@ -660,8 +791,11 @@ struct Sfu {
     /// 说话者 → [(收听者槽位, 接收流序号)]
     listeners: HashMap<Name, Listeners>,
     sub_masks: HashMap<Name, u64>,
-    levels: HashMap<Name, (f32, Instant)>,
+    levels: HashMap<Name, LevelEntry>,
     loudest: usize,
+    adaptive: bool,
+    duck_loudest: usize,
+    egress: Egress,
     fleet: FleetConfig,
     window: FleetWindow,
     pinned_sources: HashSet<Name>,
@@ -675,7 +809,7 @@ struct Sfu {
 }
 
 impl Sfu {
-    fn new(index: usize, others: Vec<Mailbox>, main: Sender<MainEvent>, socket: UdpSocket, host: SocketAddr, loudest: usize, fleet: FleetConfig, debug: bool, mut tx: TxQueues) -> Self {
+    fn new(index: usize, others: Vec<Mailbox>, main: Sender<MainEvent>, socket: UdpSocket, host: SocketAddr, loudest: usize, fleet: FleetConfig, egress: Egress, debug: bool, mut tx: TxQueues) -> Self {
         tx.fleet = fleet.enabled;
         Self {
             index, others, main, socket, host, debug,
@@ -687,7 +821,7 @@ impl Sfu {
             listeners: HashMap::new(),
             sub_masks: HashMap::new(),
             levels: HashMap::new(),
-            loudest,
+            loudest, adaptive: true, duck_loudest: 2.min(loudest), egress,
             fleet, window: FleetWindow::default(), pinned_sources: HashSet::new(), normal_inbox: Vec::new(),
             written_buf: Vec::new(),
             next_due_at: None,
@@ -755,10 +889,10 @@ impl Sfu {
         self.next_due_at = Some(self.next_due_at.map_or(now, |t| t.min(now)));
         self.peers[id] = Some(Peer {
             room: "".into(), is_pinned_source: self.pinned_sources.contains(&name),
-            effective_loudest: self.loudest, full_gate: Gate::default(),
+            room_loudest: self.loudest, base_loudest: self.loudest, effective_loudest: self.loudest, full_gate: Gate::default(),
             name, session, rtc, slots, pt, timeout: now, connected: false,
             peer_gen: self.generation,
-            gate: Gate::default(),
+            priority_mask: 0, gate: Gate::default(),
             dirty: false, last_spoke_at: None, opening_batches: 0, received: Vec::new(),
         });
         id
@@ -777,7 +911,17 @@ impl Sfu {
         }
     }
 
+    fn protect_enabled(&self) -> bool {
+        self.fleet.enabled || self.egress.budget_bps > 0
+    }
+
+    #[cfg(test)]
     fn route(&mut self, name: &str, speakers: &[Option<Name>], pinned: HashSet<Name>) {
+        self.apply_route(name, speakers, pinned, HashSet::new());
+    }
+
+    fn apply_route(&mut self, name: &str, speakers: &[Option<Name>], pinned: HashSet<Name>, priority: HashSet<Name>) {
+        let protect = self.protect_enabled();
         // 已迁走/接入失败的连接不留路由,重连由主线程补发。
         let Some(&id) = self.ids.get(name) else { return };
         let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { return };
@@ -795,13 +939,15 @@ impl Sfu {
             active_mask
         };
         let active_mask = migrate(peer.gate.active_mask);
-        if self.fleet.enabled {
+        if protect {
             peer.full_gate.active_mask = migrate(peer.full_gate.active_mask);
         }
         assign_slots(&mut peer.slots, speakers);
+        peer.priority_mask = 0;
         peer.gate = Gate { pinned_mask: 0, active_mask };
         for (i, slot) in peer.slots.iter().enumerate() {
             if let Some(speaker) = &slot.speaker {
+                if priority.contains(speaker) { peer.priority_mask |= 1 << i; }
                 if pinned.contains(speaker) {
                     peer.gate.pinned_mask |= 1 << i;
                 }
@@ -810,92 +956,131 @@ impl Sfu {
                 list.blocked = false;
             }
         }
-        if self.fleet.enabled {
+        peer.update_base(Instant::now(), &self.levels, self.adaptive, self.loudest, self.duck_loudest);
+        peer.update_limit(&self.window, protect);
+        peer.gate.trim(peer.effective_loudest);
+        if protect {
             peer.full_gate.pinned_mask = peer.gate.pinned_mask;
-            peer.effective_loudest = self.window.room_loudest.get(&peer.room).copied().unwrap_or(self.loudest);
+            peer.full_gate.trim(peer.base_loudest);
             self.window.rooms.entry(peer.room.clone()).or_default();
-            // 换到已降级的房间时，旧名单不能绕过新上限。
-            if peer.gate.active_mask.count_ones() as usize > peer.effective_loudest {
-                peer.gate.active_mask = 0;
-            }
         }
     }
 
-    fn adjust_rooms(&mut self, now: Instant) {
+    fn adjust_rooms(&mut self, now: Instant) -> bool {
         let w = &mut self.window;
         for pkt in [self.tx.priority.front(), self.tx.normal.front()].into_iter().flatten() {
             w.age = w.age.max(now.duration_since(pkt.enqueued_at));
         }
         let drops = self.stats.pressure_drops();
-        let pressure = w.slow || w.age >= Duration::from_millis(25) || drops != w.last_drops;
-        if pressure {
+        let fleet_pressure = self.fleet.enabled && (w.slow || w.age >= Duration::from_millis(25) || drops != w.last_drops);
+        let egress_pressure = self.egress.pressure();
+        let pressure = fleet_pressure || egress_pressure;
+        if fleet_pressure {
             self.tx.normal.retain(|p| !p.expired_or_revoked(&self.peers, now, Duration::from_millis(40), &mut self.stats));
             self.tx.priority.retain(|p| !p.discarded(&self.peers, now, &mut self.stats));
         }
         w.last_drops = self.stats.pressure_drops();
-        if pressure || w.age >= Duration::from_millis(10) {
-            w.stable = 0;
-        } else if !w.room_loudest.is_empty() {
-            w.stable += 1;
-            if w.stable == 10 {
-                w.room_loudest.retain(|_, n| {
-                    *n += 1;
-                    *n < self.loudest
-                });
-                w.stable = 5;
-            }
-        }
+        let hold = pressure || (self.fleet.enabled && w.age >= Duration::from_millis(10)) || self.egress.busy();
+        w.stable = if hold || w.room_loudest.is_empty() { 0 } else { w.stable + 1 };
         w.slow = false;
         w.age = Duration::ZERO;
 
         // 按听众所在房间去重，同一来源的跨线程订阅只在本 worker 算一次。
         for peer in self.peers.iter().flatten() {
             let room = w.rooms.entry(peer.room.clone()).or_default();
-            room.occupied = true;
+            room.listeners += 1;
+            room.tier_cap = room.tier_cap.max(if self.adaptive { peer.room_loudest } else { self.loudest });
+            room.cap = room.cap.max(peer.base_loudest);
             for (i, slot) in peer.slots.iter().enumerate() {
                 let Some(name) = &slot.speaker else { continue };
                 if peer.gate.pinned_mask & (1 << i) == 0
-                    && self.levels.get(name).is_some_and(|(_, seen)| now.duration_since(*seen) < Duration::from_millis(300)) {
+                    && self.levels.get(name).is_some_and(|entry| now.duration_since(entry.seen) < Duration::from_millis(300)) {
                     room.active.insert(name.clone());
                 }
             }
         }
+        let floor = self.fleet.min_loudest;
+        let recover = w.stable >= self.egress.backoff_ticks;
+        let mut target = None;
+        for (name, room) in &w.rooms {
+            let n = w.room_loudest.get(name).copied().unwrap_or(room.cap).min(room.cap);
+            let active = room.active.len();
+            if n <= floor { continue; }
+            if fleet_pressure {
+                let heavy = active >= 3 && room.backpressure * 10 > room.written + room.backpressure;
+                if active > n || heavy { w.room_loudest.insert(name.clone(), n - 1); }
+            }
+            if egress_pressure && active > floor {
+                // Pick one room per tick. Preserve small conversations while busy rooms can shed load.
+                let score = (active >= 3, room.listeners * active.min(n));
+                if target.is_none_or(|(best, _, _)| score > best) { target = Some((score, name, n - 1)); }
+            }
+        }
+        if let Some(((busy, _), name, limit)) = target {
+            let other_busy = self.egress.workers.iter().enumerate().any(|(i, worker)| {
+                i != self.index && worker.reducible_busy.load(Ordering::Relaxed)
+            });
+            if busy || !other_busy { w.room_loudest.insert(name.clone(), limit); }
+        }
+
+        // Share the available bandwidth among limited workers, then spend each share only once.
+        let (per_stream, mut headroom) = if recover && self.egress.budget_bps > 0 {
+            self.egress.recovery_allowance()
+        } else { (0, 0) };
+        w.room_loudest.retain(|name, limit| {
+            let room = &w.rooms[name];
+            if *limit >= room.tier_cap { return false; }
+            if !recover { return true; }
+            if self.egress.budget_bps > 0 && *limit < room.cap && *limit < room.active.len() {
+                let add_bps = (room.listeners as u64).saturating_mul(per_stream);
+                if add_bps > headroom { return true; }
+                headroom -= add_bps;
+                self.egress.last_raise_at = Some(now);
+            }
+            *limit += 1;
+            *limit < room.tier_cap
+        });
+        if recover { w.stable = self.egress.backoff_ticks - 5; }
+        self.egress.update_backoff(now);
+        let mut reducible_busy = false;
         w.rooms.retain(|name, room| {
-            if !room.occupied {
-                w.room_loudest.remove(name);
-                return false;
+            if room.listeners == 0 { return false; }
+            if room.active.len() >= 3 && room.cap > floor && w.room_loudest.get(name).is_none_or(|&n| n > floor) {
+                reducible_busy = true;
             }
-            let n = w.room_loudest.get(name).copied().unwrap_or(self.loudest);
-            // 一两路低并发不能因别房抢满写预算而连坐。
-            let heavy = room.active.len() >= 3 && room.backpressure * 10 > room.written + room.backpressure;
-            if pressure && n > self.fleet.min_loudest && (room.active.len() > n || heavy) {
-                w.room_loudest.insert(name.clone(), n - 1);
-            }
-            room.occupied = false;
+            room.listeners = 0;
+            room.cap = 0;
+            room.tier_cap = 0;
             room.active.clear();
             room.written = 0;
             room.backpressure = 0;
             true
         });
+        reducible_busy
     }
 
     /// 每 100ms 重算名单:除固定转发外取最响 N 路,已入选者加 3dB 迟滞。
     fn rank_loudest(&mut self, now: Instant) {
-        self.levels.retain(|_, (_, seen)| now.duration_since(*seen) < Duration::from_secs(2));
-        if self.fleet.enabled {
-            self.adjust_rooms(now);
-        }
+        self.levels.retain(|_, entry| now.duration_since(entry.seen) < Duration::from_secs(2));
+        self.egress.sample(self.index, self.tx.wire_bytes, now);
+        let protect = self.protect_enabled();
         for peer in self.peers.iter_mut().flatten() {
+            peer.update_base(now, &self.levels, self.adaptive, self.loudest, self.duck_loudest);
+        }
+        let reducible_busy = protect && self.adjust_rooms(now);
+        let mut streams = 0;
+        for peer in self.peers.iter_mut().flatten() {
+            peer.update_limit(&self.window, protect);
+            let mut active_pinned = 0u32;
             let mut rank = |gate: &mut Gate, n| {
                 self.candidates.clear();
                 for (i, speaker) in peer.slots.iter().enumerate().filter_map(|(i, slot)| slot.speaker.as_ref().map(|s| (i, s))) {
+                    let Some(entry) = self.levels.get(speaker) else { continue };
+                    if now.duration_since(entry.seen) >= Duration::from_millis(300) { continue; }
                     if gate.pinned_mask & (1 << i) != 0 {
-                        continue;
-                    }
-                    if let Some((level, seen)) = self.levels.get(speaker) {
-                        if now.duration_since(*seen) < Duration::from_millis(300) {
-                            self.candidates.push((*level + if gate.active_mask & (1 << i) != 0 { 3.0 } else { 0.0 }, i));
-                        }
+                        active_pinned |= 1 << i;
+                    } else {
+                        self.candidates.push((entry.level + if gate.active_mask & (1 << i) != 0 { 3.0 } else { 0.0 }, i));
                     }
                 }
                 self.candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -904,22 +1089,24 @@ impl Sfu {
                     gate.active_mask |= 1 << i;
                 }
             };
-            if self.fleet.enabled {
-                peer.effective_loudest = self.window.room_loudest.get(&peer.room).copied().unwrap_or(self.loudest);
-                rank(&mut peer.full_gate, self.loudest);
-                if peer.effective_loudest == self.loudest {
-                    peer.gate.active_mask = peer.full_gate.active_mask;
-                    continue;
-                }
+            if protect { rank(&mut peer.full_gate, peer.base_loudest); }
+            if protect && peer.effective_loudest == peer.base_loudest {
+                peer.gate.active_mask = peer.full_gate.active_mask;
+            } else {
+                rank(&mut peer.gate, peer.effective_loudest);
             }
-            rank(&mut peer.gate, peer.effective_loudest);
+            streams += u64::from((active_pinned | peer.gate.active_mask).count_ones());
         }
+        let worker = &self.egress.workers[self.index];
+        worker.streams.store(streams, Ordering::Relaxed);
+        worker.reducible_busy.store(reducible_busy, Ordering::Relaxed);
+        worker.limited.store(!self.window.room_loudest.is_empty(), Ordering::Relaxed);
         for list in self.listeners.values_mut() {
             list.blocked = !list.targets.iter().any(|&(id, i)| {
                 let Some(peer) = self.peers.get(id).and_then(Option::as_ref) else { return false };
                 if i >= peer.slots.len() { return false; }
                 peer.gate.allows(i, peer.effective_loudest)
-                    || (peer.effective_loudest < self.loudest && peer.full_gate.allows(i, self.loudest))
+                    || (peer.effective_loudest < peer.base_loudest && peer.full_gate.allows(i, peer.base_loudest))
             });
         }
     }
@@ -996,6 +1183,7 @@ impl Sfu {
     }
 
     fn forward(&mut self, speaker: &Name, packets: &[Pkt], now: Instant, budgets: Budgets) {
+        let protect = self.protect_enabled();
         let Some(list) = self.listeners.get_mut(speaker) else { return };
         // 浏览器的 ssrc-audio-level 中 0 最响,约 -30 为正常讲话。
         note_level(&mut self.levels, speaker, packets.iter().rev().find_map(|p| p.level), now);
@@ -1007,9 +1195,9 @@ impl Sfu {
         for &(id, index) in &list.targets {
             let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { continue };
             if index >= peer.slots.len() { continue; }
-            let full = self.fleet.enabled && peer.full_gate.admit(index, self.loudest);
+            let full = protect && peer.full_gate.admit(index, peer.base_loudest);
             if !peer.gate.admit(index, peer.effective_loudest) {
-                if full && peer.effective_loudest < self.loudest {
+                if full && peer.effective_loudest < peer.base_loudest {
                     list.blocked = false;
                     if peer.connected && peer.pt.is_some() {
                         self.stats.protect_drops += packets.len() as u64;
@@ -1040,7 +1228,7 @@ impl Sfu {
                 // 批内触顶时先释放 peer 借用，再检查剩余包能否继续写。
                 while let Some((packet, rest)) = remaining.split_first() {
                     // 换人后的首包打 marker,接收端据此重置播放。
-                    let (out_time, seq, first) = rewrite(slot, speaker, packet.time);
+                    let (out_time, seq, first) = rewrite(slot, speaker, packet.time, &packet.payload);
                     let write = RtpWrite::new(pt, SeqNo::from(seq), out_time, now, packet.payload.clone()).marker(packet.marker || first);
                     stream.write_rtp(write);
                     self.tx.note_write(slot, packet.received_at, now, pinned);
@@ -1151,8 +1339,9 @@ impl Sfu {
                         let slots = route_slots(&cmd);
                         if let Some(peer) = self.ids.get(name).and_then(|&id| self.peers.get_mut(id)).and_then(Option::as_mut) {
                             peer.room = cmd["room"].as_str().unwrap_or_default().into();
+                            peer.room_loudest = cmd["roomLoudest"].as_u64().map_or(self.loudest, |n| (n as usize).min(self.loudest));
                         }
-                        self.route(name, &slots, route_pinned(&cmd));
+                        self.apply_route(name, &slots, route_names(&cmd["pinned"]), route_names(&cmd["priority"]));
                     }
                     Some("drop") | Some("release") => {
                         if let Some(&id) = self.ids.get(name) {
@@ -1181,6 +1370,11 @@ impl Peer {
 }
 
 impl Gate {
+    fn trim(&mut self, cap: usize) {
+        self.active_mask &= !self.pinned_mask;
+        if self.active_mask.count_ones() as usize > cap { self.active_mask = 0; }
+    }
+
     fn allows(&self, index: usize, loudest: usize) -> bool {
         (self.pinned_mask | self.active_mask) & (1 << index) != 0 || (self.active_mask.count_ones() as usize) < loudest
     }
@@ -1218,15 +1412,40 @@ fn route_slots(cmd: &Value) -> Vec<Option<Name>> {
     cmd["slots"].as_array().into_iter().flatten().map(|v| v.as_str().map(Name::from)).collect()
 }
 
-/// 槽位改写:返回 (输出时间戳, 序号, 是否换人后的首包)。换人时新说话者的第一包接在上一包之后 20ms
-fn rewrite(slot: &mut Slot, speaker: &Name, time: u32) -> (u32, u64, bool) {
+// RFC 6716, section 3.1. RTP uses a 48 kHz clock for every Opus mode.
+fn opus_frame_samples(payload: &[u8]) -> Option<u32> {
+    let toc = *payload.first()?;
+    let config = toc >> 3;
+    let samples = match config {
+        0..=11 => [480, 960, 1920, 2880][(config & 3) as usize],
+        12..=15 => 480 << (config & 1),
+        _ => 120 << (config & 3),
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u32::from(payload.get(1)? & 0x3f),
+    };
+    (frames > 0).then_some((samples * frames).min(5760))
+}
+
+// A new speaker starts one packet duration after the latest timestamp.
+fn rewrite(slot: &mut Slot, speaker: &Name, time: u32, payload: &[u8]) -> (u32, u64, bool) {
     let switched = slot.offset_for.as_ref() != Some(speaker);
     if switched {
-        slot.offset = slot.last_time.wrapping_add(960).wrapping_sub(time);
+        slot.offset = slot.last_time.wrapping_add(slot.last_step).wrapping_sub(time);
         slot.offset_for = Some(speaker.clone());
     }
     let out = time.wrapping_add(slot.offset);
-    slot.last_time = out;
+    let step = out.wrapping_sub(slot.last_time);
+    if switched || step < 0x8000_0000 {
+        if let Some(samples) = opus_frame_samples(payload) {
+            slot.last_step = samples;
+        } else if !switched && (480..=2880).contains(&step) {
+            slot.last_step = step;
+        }
+        slot.last_time = out;
+    }
     slot.seq += 1;
     // RFC 1982 只在半窗口内有序。长时间不换人的槽也要保持窗口可比较。
     let seq = slot.seq as u16;
@@ -1252,14 +1471,17 @@ fn assign_slots(slots: &mut [Slot], speakers: &[Option<Name>]) {
 }
 
 /// 记录说话者音量。不带扩展的客户端按 -60dB,此后只刷新时间。
-fn note_level(levels: &mut HashMap<Name, (f32, Instant)>, speaker: &Name, level: Option<i8>, now: Instant) {
+fn note_level(levels: &mut HashMap<Name, LevelEntry>, speaker: &Name, level: Option<i8>, now: Instant) {
     if let Some(entry) = levels.get_mut(speaker) {
         if let Some(level) = level {
-            entry.0 = entry.0 * 0.8 + level as f32 * 0.2;
+            let dt = now.saturating_duration_since(entry.seen).as_secs_f32();
+            let decay = if dt <= 0.0 { 0.8 } else { (-dt / 0.09_f32).exp().clamp(0.0, 0.95) };
+            entry.level = entry.level * decay + level as f32 * (1.0 - decay);
         }
-        entry.1 = now;
+        entry.seen = now;
+        if level.unwrap_or(-60) >= -60 { entry.voiced_at = Some(now); }
     } else {
-        levels.insert(speaker.clone(), (level.unwrap_or(-60) as f32, now));
+        levels.insert(speaker.clone(), LevelEntry::new(level.unwrap_or(-60) as f32, now));
     }
 }
 
@@ -1305,8 +1527,8 @@ struct CachedRoute {
     pinned: HashSet<Name>,
 }
 
-fn route_pinned(cmd: &Value) -> HashSet<Name> {
-    cmd["pinned"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Name::from).collect()
+fn route_names(names: &Value) -> HashSet<Name> {
+    names.as_array().into_iter().flatten().filter_map(Value::as_str).map(Name::from).collect()
 }
 
 #[derive(Default)]
@@ -1574,13 +1796,16 @@ impl RxBatch {
     }
 }
 
-fn drain_control(sfu: &mut Sfu, ctl: &Receiver<Ctl>) -> bool {
+fn drain_control(sfu: &mut Sfu, ctl: &Receiver<Ctl>) -> Option<bool> {
     let mut work = false;
-    while let Ok(cmd) = ctl.try_recv() {
-        sfu.command(cmd);
+    loop {
+        match ctl.try_recv() {
+            Ok(cmd) => sfu.command(cmd),
+            Err(mpsc::TryRecvError::Empty) => return Some(work),
+            Err(mpsc::TryRecvError::Disconnected) => return work.then_some(true),
+        }
         work = true;
     }
-    work
 }
 
 fn drain_media(sfu: &mut Sfu, media: &Receiver<Media>, budgets: Budgets, now: Instant) -> bool {
@@ -1629,7 +1854,7 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
         let started = Instant::now();
         // A. 恢复唤醒标记,先排空无界控制队列。
         pending.store(false, Ordering::Release);
-        let ctl_work = drain_control(&mut sfu, &ctl);
+        let Some(ctl_work) = drain_control(&mut sfu, &ctl) else { return };
 
         // B. 忙时一直非阻塞;只有空闲轮结束后才恢复阻塞等待。
         let rx_at = Instant::now();
@@ -1723,6 +1948,8 @@ fn worker_stats(sfu: &Sfu, st: &Stats, seconds: f64) -> Value {
     stats["pollOutputUs"] = json!(st.poll_output.as_micros());
     stats["pollEnqueueUs"] = json!(st.poll_enqueue.as_micros());
     stats["fleetProtect"] = json!(u8::from(sfu.fleet.enabled));
+    stats["egressBps"] = json!(sfu.egress.workers[sfu.index].bps.load(Ordering::Relaxed));
+    stats["egressLimited"] = json!(u8::from(sfu.egress.pressure() || (!sfu.window.room_loudest.is_empty() && sfu.egress.budget_bps > 0)));
     stats["protectLevel"] = json!(sfu.window.room_loudest.values().copied().min().unwrap_or(sfu.loudest));
     stats["protectRooms"] = json!(sfu.window.room_loudest.len());
     stats["protectDrops"] = json!(st.protect_drops);
@@ -1762,6 +1989,9 @@ fn main() {
     let debug = std::env::var("SFU_DEBUG").is_ok();
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let workers = positive_env("SFU_WORKERS", cores.min(8)).min(64);
+    let adaptive = std::env::var("SFU_ADAPTIVE").ok().as_deref() != Some("0");
+    let duck_loudest = speaker_limit(std::env::var("SFU_DUCK_LOUDEST").ok().as_deref(), 2, loudest);
+    let egress = Egress::new(std::env::var("SFU_EGRESS_MBPS").ok().as_deref(), workers);
     let batch = BatchConfig::parse(std::env::var("SFU_BATCH_IO").ok().as_deref(),
         std::env::var("SFU_RX_BATCH").ok().as_deref(), std::env::var("SFU_TX_BATCH").ok().as_deref());
     let budgets = Budgets {
@@ -1795,12 +2025,16 @@ fn main() {
         let host: SocketAddr = format!("{public}:{}", port + index as u16).parse().expect("SFU_PUBLIC_IP 格式错误");
         let others = mailboxes.iter().filter(|m| m.index != index).cloned().collect();
         let main = main_tx.clone();
+        let egress = egress.clone();
         std::thread::spawn(move || {
-            let sfu = Sfu::new(index, others, main, socket, host, loudest, fleet, debug, TxQueues::new(tx_cap, tx_prio_cap));
+            let mut sfu = Sfu::new(index, others, main, socket, host, loudest, fleet, egress, debug, TxQueues::new(tx_cap, tx_prio_cap));
+            sfu.adaptive = adaptive;
+            sfu.duck_loudest = duck_loudest;
             run_worker(sfu, ctl, media, pending, budgets, batch);
         });
     }
     emit(json!({ "op": "ready", "port": port, "workers": workers, "rcvBuf": rcv, "sndBuf": snd,
+        "adaptive": u8::from(adaptive), "egressMbps": egress.mbps,
         "batchIo": u8::from(batch.enabled), "rxBatch": batch.rx, "txBatch": batch.tx, "fleetProtect": u8::from(fleet.enabled) }));
 
     // stdin 读线程和 gone 共享事件通道:没有 Node 新命令时也立即更新分派与订阅掩码。
@@ -1876,7 +2110,7 @@ fn main() {
             }
             Some("route") => {
                 let speakers: HashSet<Name> = route_slots(&cmd).into_iter().flatten().collect();
-                let pinned = if fleet.enabled { route_pinned(&cmd) } else { HashSet::new() };
+                let pinned = if fleet.enabled { route_names(&cmd["pinned"]) } else { HashSet::new() };
                 if let Some(&(worker, _)) = dispatcher.owner.get(&name) {
                     if fleet.enabled {
                         pins.update(routes.get(&name).map_or(&empty, |r| &r.pinned), &pinned, &mailboxes, &control);
@@ -1935,7 +2169,7 @@ mod tests {
         let (tx, _) = mpsc::channel();
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let host = socket.local_addr().unwrap();
-        Sfu::new(0, vec![], tx, socket, host, loudest, FleetConfig::parse(enabled, min, loudest), false, TxQueues::new(2048, 2048))
+        Sfu::new(0, vec![], tx, socket, host, loudest, FleetConfig::parse(enabled, min, loudest), Egress::new(None, 1), false, TxQueues::new(2048, 2048))
     }
 
     fn init_crypto() {
@@ -2033,26 +2267,26 @@ mod tests {
     #[test]
     fn 换人时时间戳接续序号连续首包打标记() {
         let mut s = slot(100);
-        assert_eq!(rewrite(&mut s, &"A".into(), 5000), (960, 101, true));
-        assert_eq!(rewrite(&mut s, &"A".into(), 5960), (1920, 102, false));
+        assert_eq!(rewrite(&mut s, &"A".into(), 5000, &[]), (960, 101, true));
+        assert_eq!(rewrite(&mut s, &"A".into(), 5960, &[]), (1920, 102, false));
         // 换成 B:B 的时间戳与 A 无关,输出仍接在上一包之后 20ms
-        assert_eq!(rewrite(&mut s, &"B".into(), 777), (2880, 103, true));
-        assert_eq!(rewrite(&mut s, &"B".into(), 1737), (3840, 104, false));
+        assert_eq!(rewrite(&mut s, &"B".into(), 777, &[]), (2880, 103, true));
+        assert_eq!(rewrite(&mut s, &"B".into(), 1737, &[]), (3840, 104, false));
         // A 回来:按换人处理
-        assert_eq!(rewrite(&mut s, &"A".into(), 9000).2, true);
+        assert_eq!(rewrite(&mut s, &"A".into(), 9000, &[]).2, true);
     }
 
     #[test]
     fn 空槽清掉偏移_同一人回来按换人处理() {
         let mut slots = vec![slot(0), slot(0)];
-        rewrite(&mut slots[0], &"A".into(), 100);
-        rewrite(&mut slots[1], &"B".into(), 100);
+        rewrite(&mut slots[0], &"A".into(), 100, &[]);
+        rewrite(&mut slots[1], &"B".into(), 100, &[]);
         assign_slots(&mut slots, &[None, Some("B".into())]);
         assert_eq!(slots[0].offset_for, None);
         assert_eq!(slots[0].speaker, None);
         assert_eq!(slots[1].offset_for.as_deref(), Some("B"));
         assign_slots(&mut slots, &[Some("A".into()), Some("B".into())]);
-        assert!(rewrite(&mut slots[0], &"A".into(), 50_000_000).2, "隔很久回来应视为换人");
+        assert!(rewrite(&mut slots[0], &"A".into(), 50_000_000, &[]).2);
     }
 
     #[test]
@@ -2061,18 +2295,18 @@ mod tests {
         let now = Instant::now();
         let id = listen(&mut s, &["A", "B", "C", "P"], &["P"]);
         for (who, level) in [("A", -20.0), ("B", -30.0), ("C", -40.0), ("P", -70.0)] {
-            s.levels.insert(who.into(), (level, now));
+            s.levels.insert(who.into(), LevelEntry::new(level, now));
         }
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "B"], "取最响 2 路,P 固定转发不参与");
         assert!(s.peers[id].as_mut().unwrap().gate.admit(3, 2), "固定转发者总是放行");
         assert!(!s.peers[id].as_mut().unwrap().gate.admit(2, 2), "名额已满时其他人不放行");
         // C 比 B 只响 2dB:B 有 3dB 余量,不切换
-        s.levels.insert("C".into(), (-28.0, now));
+        s.levels.insert("C".into(), LevelEntry::new(-28.0, now));
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "B"]);
         // C 比 B 响 5dB:切换
-        s.levels.insert("C".into(), (-25.0, now));
+        s.levels.insert("C".into(), LevelEntry::new(-25.0, now));
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "C"]);
     }
@@ -2095,8 +2329,8 @@ mod tests {
         s.route("L", &slots, HashSet::from(["P".into()]));
         let gate = &s.peers[id].as_ref().unwrap().gate;
         assert_eq!((gate.pinned_mask, gate.active_mask), (1, 1 << 31));
-        s.levels.insert("A".into(), (-30.0, now));
-        s.levels.insert("B".into(), (-28.0, now));
+        s.levels.insert("A".into(), LevelEntry::new(-30.0, now));
+        s.levels.insert("B".into(), LevelEntry::new(-28.0, now));
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A"]);
         s.route("L", &[None, Some("B".into())], HashSet::new());
@@ -2148,7 +2382,7 @@ mod tests {
         let id = listen(&mut s, &["A", "D"], &[]);
         note_level(&mut s.levels, &"A".into(), Some(-20), now);
         note_level(&mut s.levels, &"D".into(), None, now);
-        assert_eq!(s.levels["D"].0, -60.0);
+        assert_eq!(s.levels["D"].level, -60.0);
         s.rank_loudest(now);
         assert_eq!(active(&s, id), ["A", "D"], "名额未满时无音量扩展者照样转发");
         // 持续收包只刷新时间,不改兜底音量
@@ -2233,7 +2467,7 @@ mod tests {
         media_tx.try_send((stale, "A".into(), Arc::from([packet()]))).unwrap();
         media_tx.try_send((Instant::now(), "A".into(), Arc::from([packet()]))).unwrap();
         ctl_tx.send(Ctl::Command(json!({ "op": "drop", "peer": "L" }))).unwrap();
-        assert!(drain_control(&mut s, &ctl));
+        assert_eq!(drain_control(&mut s, &ctl), Some(true));
         assert!(drain_media(&mut s, &media, Budgets { inbox: 2, ..BUDGETS }, Instant::now()));
         assert_eq!(s.stats.dropped_media, 1, "排队 200ms 的旧批次被丢弃,新批次照常处理");
         assert!(!s.ids.contains_key("L") && s.listeners.is_empty(), "控制命令已执行");
@@ -2406,7 +2640,7 @@ mod tests {
         let name: Name = "A".into();
         let mut subs = Subscriptions(HashMap::new());
         subs.publish(&name, None, Some(1), &[source, target, empty], &s.socket);
-        assert!(drain_control(&mut target_sfu, &target_ctl));
+        assert_eq!(drain_control(&mut target_sfu, &target_ctl), Some(true));
         assert!(target_sfu.listeners.contains_key(&name));
         let id = peer(&mut s, "A", 0);
         let now = Instant::now();
@@ -2425,7 +2659,7 @@ mod tests {
             assert!(target_media.try_recv().is_err() && empty_media.try_recv().is_err());
         }
         assert_eq!(s.stats.skipped_fanout, 4);
-        assert!(drain_control(&mut s, &source_ctl));
+        assert_eq!(drain_control(&mut s, &source_ctl), Some(true));
         s.process(&name, &[packet()], now, false, BUDGETS);
         assert!(target_media.try_recv().is_ok() && empty_media.try_recv().is_err());
         assert_eq!(s.stats.skipped_fanout, 5);
@@ -2444,7 +2678,7 @@ mod tests {
         let a: Name = "A".into();
         let slot = &mut s.peers[id].as_mut().unwrap().slots[0];
         for i in 0..0xffff {
-            rewrite(slot, &a, i * 960);
+            rewrite(slot, &a, i * 960, &[]);
         }
         tx_rtp(&mut s, id, dest, 0, 0xffff, now);
         s.route("L", &[Some("B".into())], HashSet::new());
@@ -2457,7 +2691,447 @@ mod tests {
     }
 
     #[test]
+    fn opus_toc_sets_duration_before_the_first_switch() {
+        for (toc, samples) in [(0x08, 960), (0x50, 1920), (0x58, 2880), (0x70, 480), (0x78, 960),
+            (0x80, 120), (0x88, 240), (0x90, 480), (0xf8, 960), (0xf9, 1920), (0xfa, 1920)] {
+            assert_eq!(opus_frame_samples(&[toc]), Some(samples));
+        }
+        assert_eq!(opus_frame_samples(&[0xfb, 0xc6]), Some(5760));
+        assert_eq!(opus_frame_samples(&[0xfb, 7]), Some(5760));
+        assert_eq!(opus_frame_samples(&[0xfb]), None);
+        assert_eq!(opus_frame_samples(&[0xfb, 0]), None);
+        assert_eq!(opus_frame_samples(&[]), None);
+        let mut slot = slot(0);
+        let first = rewrite(&mut slot, &"a".into(), 123, &[0x50]).0;
+        assert_eq!(rewrite(&mut slot, &"b".into(), 456, &[0x08]).0, first + 1920);
+    }
+
+    #[test]
+    fn late_packet_cannot_rewind_the_switch_timestamp_or_duration() {
+        let mut slot = slot(0);
+        let a = Name::from("a");
+        let first = rewrite(&mut slot, &a, 0, &[0x50]).0;
+        for time in [1920, 5760] { rewrite(&mut slot, &a, time, &[0x50]); }
+        rewrite(&mut slot, &a, 3840, &[0x08]);
+        assert_eq!(slot.last_time, first + 5760);
+        assert_eq!(rewrite(&mut slot, &"b".into(), 0, &[0x08]).0, first + 5760 + 1920);
+    }
+
+    #[test]
+    fn priority_dtx_does_not_rearm_ducking_or_block_background_audio() {
+        let mut s = sfu(4);
+        let id = peer(&mut s, "L", 5);
+        s.command(Ctl::Command(json!({"op":"route","peer":"L","slots":["p","a","b","c","d"],
+            "pinned":["p"],"priority":["p"]})));
+        let now = Instant::now();
+        let p = Name::from("p");
+        note_level(&mut s.levels, &p, Some(-60), now);
+        for tick in 0..=20 {
+            let at = now + Duration::from_millis(tick * 100);
+            if tick > 0 && tick % 4 == 0 {
+                note_level(&mut s.levels, &p, Some(-100), at);
+                assert_eq!(s.levels["p"].seen, at);
+                assert_eq!(s.levels["p"].voiced_at, Some(now));
+            }
+            for speaker in ["a","b","c","d"] { note_level(&mut s.levels, &speaker.into(), Some(-30), at); }
+            s.rank_loudest(at);
+            assert_eq!(active(&s, id).len(), if tick < 3 { 2 } else { 4 });
+            assert_eq!(s.listeners["d"].blocked, tick < 3);
+        }
+        let at = now + Duration::from_millis(2100);
+        note_level(&mut s.levels, &p, None, at);
+        s.rank_loudest(at);
+        assert_eq!(active(&s, id).len(), 2);
+        assert_eq!(LevelEntry::new(-61., now).voiced_at, None);
+    }
+
+    #[test]
+    fn egress_reduces_one_heavy_room_before_small_conversations() {
+        let mut s = sfu(3);
+        s.egress = Egress::new(Some("0.008"), 1);
+        let now = s.egress.last_at;
+        for (room, listeners, slots) in [("busy", 6, &["a","b","c","d","e"][..]), ("medium", 2, &["a","b","c"]), ("small", 3, &["x","y"])] {
+            for i in 0..listeners {
+                let name = format!("{room}{i}");
+                peer(&mut s, &name, slots.len());
+                s.command(Ctl::Command(json!({"op":"route","peer":name,"room":room,"slots":slots})));
+            }
+            for &speaker in slots { note_level(&mut s.levels, &speaker.into(), Some(-20), now); }
+        }
+        s.egress.smoothed_bps = 1000.;
+        for (tick, expected) in [[2,3,3], [1,3,3], [1,2,3], [1,1,3], [1,1,2], [1,1,1]].into_iter().enumerate() {
+            s.rank_loudest(now + Duration::from_millis(tick as u64));
+            let limits = ["busy","medium","small"].map(|name| s.window.room_loudest.get(name).copied().unwrap_or(3));
+            assert_eq!(limits, expected);
+        }
+    }
+
+    fn small_room(egress: Egress, limit: usize) -> Sfu {
+        let mut s = sfu(2);
+        s.egress = egress;
+        for name in ["l1", "l2", "l3"] {
+            peer(&mut s, name, 2);
+            s.command(Ctl::Command(json!({"op":"route","peer":name,"room":"small","slots":["x","y"]})));
+        }
+        if limit < 2 { s.window.room_loudest.insert("small".into(), limit); }
+        s
+    }
+
+    fn rank_small_room(s: &mut Sfu, at: Instant) {
+        for name in ["x","y"] { note_level(&mut s.levels, &name.into(), Some(-20), at); }
+        s.rank_loudest(at);
+    }
+
+    #[test]
+    fn pinned_streams_count_toward_small_room_recovery() {
+        let mut s = small_room(Egress::new(Some("0.8"), 1), 1);
+        for i in 0..40 {
+            let name = format!("listener{i}");
+            peer(&mut s, &name, 1);
+            s.command(Ctl::Command(json!({"op":"route","peer":name,"room":"large","slots":["p"],"pinned":["p"]})));
+        }
+        s.egress.smoothed_bps = 60000.;
+        let now = s.egress.last_at;
+        for tick in 1..=10 {
+            let at = now + Duration::from_millis(100 * tick);
+            note_level(&mut s.levels, &"p".into(), Some(-20), at);
+            s.tx.wire_bytes += 6000;
+            rank_small_room(&mut s, at);
+            let worker = &s.egress.workers[0];
+            assert_eq!(worker.streams.load(Ordering::Relaxed), if tick < 10 { 43 } else { 46 });
+            assert_eq!(worker.limited.load(Ordering::Relaxed), tick < 10);
+        }
+        assert!(s.window.room_loudest.is_empty());
+        rank_small_room(&mut s, now + Duration::from_millis(1300));
+        assert_eq!(s.egress.workers[0].streams.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn sole_limited_worker_uses_global_stream_cost_and_all_headroom() {
+        let mut s = small_room(Egress::new(Some("0.8"), 8), 1);
+        for worker in &s.egress.workers[1..] {
+            worker.bps.store(8300, Ordering::Relaxed);
+            worker.streams.store(6, Ordering::Relaxed);
+        }
+        s.egress.smoothed_bps = 60000.;
+        let now = s.egress.last_at;
+        for tick in 1..=10 {
+            s.tx.wire_bytes += 190;
+            rank_small_room(&mut s, now + Duration::from_millis(100 * tick));
+            if tick == 9 { assert_eq!(s.egress.recovery_allowance(), (1333, 30000)); }
+        }
+        assert!(s.window.room_loudest.is_empty());
+        assert_eq!(s.egress.workers[0].streams.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn small_room_waits_for_remote_busy_room_to_reach_floor() {
+        let mut small = small_room(Egress::new(Some("0.8"), 2), 2);
+        let mut busy = sfu(3);
+        busy.index = 1;
+        busy.egress = small.egress.clone();
+        listen(&mut busy, &["a","b","c"], &[]);
+        let now = busy.egress.last_at;
+        for name in ["a","b","c"] { note_level(&mut busy.levels, &name.into(), Some(-20), now); }
+        busy.rank_loudest(now);
+        small.egress.smoothed_bps = 95000.;
+        busy.egress.smoothed_bps = 95000.;
+        for tick in 1..=2 {
+            let at = now + Duration::from_millis(tick * 100);
+            assert!(small.egress.workers[1].reducible_busy.load(Ordering::Relaxed));
+            small.tx.wire_bytes += 9500;
+            rank_small_room(&mut small, at);
+            assert!(small.window.room_loudest.is_empty());
+            busy.rank_loudest(at);
+            assert_eq!(busy.window.room_loudest[""], 3 - tick as usize);
+        }
+        assert!(!small.egress.workers[1].reducible_busy.load(Ordering::Relaxed));
+        small.tx.wire_bytes += 9500;
+        rank_small_room(&mut small, now + Duration::from_millis(300));
+        assert_eq!(small.window.room_loudest["small"], 1);
+    }
+
+    #[test]
+    fn eight_limited_workers_cannot_each_spend_the_global_headroom() {
+        let egress = Egress::new(Some("0.064"), 8);
+        let mut workers: Vec<_> = (0..8).map(|index| {
+            let mut s = sfu(3);
+            s.index = index;
+            s.egress = egress.clone();
+            s.egress.smoothed_bps = 5600.;
+            listen(&mut s, &["a","b","c"], &[]);
+            s.window.room_loudest.insert("".into(), 2);
+            s
+        }).collect();
+        for tick in 0..=300 {
+            let at = egress.last_at + Duration::from_millis(tick * 100);
+            for s in &mut workers {
+                for name in ["a","b","c"] { note_level(&mut s.levels, &name.into(), Some(-20), at); }
+                s.tx.wire_bytes = tick * 70;
+                s.rank_loudest(at);
+                assert_eq!(s.window.room_loudest[""], 2);
+            }
+        }
+        assert_eq!(workers[0].egress.recovery_allowance(), (350, 200));
+    }
+
+    #[test]
+    fn steady_egress_at_35_percent_per_stream_settles_at_two() {
+        let mut s = sfu(3);
+        s.egress = Egress::new(Some("0.008"), 1);
+        let id = listen(&mut s, &["a","b","c"], &[]);
+        let mut cap = 3;
+        let mut flips = 0;
+        let now = s.egress.last_at;
+        for tick in 1..=300 {
+            let at = now + Duration::from_millis(tick * 100);
+            for name in ["a","b","c"] { note_level(&mut s.levels, &name.into(), Some(-20), at); }
+            s.tx.wire_bytes += cap as u64 * 35;
+            s.rank_loudest(at);
+            let next = active(&s, id).len();
+            if next != cap { flips += 1; }
+            cap = next;
+            if tick >= 20 { assert_eq!(cap, 2); }
+        }
+        assert_eq!(flips, 1);
+    }
+
+    #[test]
+    fn simultaneous_room_recovery_reserves_bandwidth_for_each_raise() {
+        let mut s = sfu(4);
+        s.egress = Egress::new(Some("0.008"), 1);
+        let now = s.egress.last_at;
+        for room in ["one", "two"] {
+            peer(&mut s, room, 3);
+            s.command(Ctl::Command(json!({"op":"route","peer":room,"room":room,"roomLoudest":3,"slots":["a","b","c"]})));
+        }
+        for name in ["a","b","c"] { note_level(&mut s.levels, &name.into(), Some(-20), now); }
+        // At 60% both raises fit exactly. At 64% only one fits.
+        for (rate, remaining) in [(600., 0), (640., 1)] {
+            for room in ["one", "two"] { s.window.room_loudest.insert(room.into(), 2); }
+            s.egress.smoothed_bps = rate;
+            s.rank_loudest(now);
+            s.window.stable = 9;
+            s.rank_loudest(now);
+            assert_eq!(s.window.room_loudest.len(), remaining);
+        }
+    }
+
+    #[test]
+    fn failed_egress_raises_keep_the_capped_backoff_until_sustained_recovery() {
+        let mut s = sfu(3);
+        s.egress = Egress::new(Some("0.008"), 1);
+        listen(&mut s, &["a","b","c"], &[]);
+        let mut at = s.egress.last_at;
+        s.window.room_loudest.insert("".into(), 2);
+        for delay in [10, 20, 40, 80, 160, 300, 300] {
+            for tick in 1..=delay {
+                at += Duration::from_millis(100);
+                for name in ["a","b","c"] { note_level(&mut s.levels, &name.into(), Some(-20), at); }
+                s.tx.wire_bytes += 40;
+                s.rank_loudest(at);
+                assert_eq!(s.window.room_loudest.is_empty(), tick == delay);
+            }
+            at += Duration::from_millis(100);
+            s.tx.wire_bytes += 400;
+            s.rank_loudest(at);
+            assert_eq!(s.window.room_loudest[""], 2);
+            assert_eq!(s.egress.backoff_ticks, (2 * delay).min(300));
+            s.egress.smoothed_bps = 400.;
+        }
+        let mut recovered = s.egress.clone();
+        recovered.last_raise_at = Some(at + Duration::from_secs(30));
+        recovered.update_backoff(at + Duration::from_secs(34));
+        assert_eq!(recovered.backoff_ticks, 300);
+        recovered.update_backoff(at + Duration::from_secs(35));
+        assert_eq!(recovered.backoff_ticks, 10);
+        s.rank_loudest(at + Duration::from_secs(89));
+        assert_eq!(s.egress.backoff_ticks, 300);
+        s.rank_loudest(at + Duration::from_secs(90));
+        assert_eq!(s.egress.backoff_ticks, 10);
+    }
+
+    #[test]
+    fn idle_worker_publishes_zero_without_incoming_traffic() {
+        let egress = Egress::new(Some("1"), 1);
+        let workers = egress.workers.clone();
+        let state = &workers[0];
+        state.bps.store(500, Ordering::Relaxed);
+        state.streams.store(3, Ordering::Relaxed);
+        state.reducible_busy.store(true, Ordering::Relaxed);
+        state.limited.store(true, Ordering::Relaxed);
+        let (ctl, commands) = mpsc::channel();
+        let (_tx, media) = mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let mut s = sfu(4);
+            s.egress = egress;
+            run_worker(s, commands, media, Arc::new(AtomicBool::new(false)), BUDGETS, BatchConfig::parse(None, None, None));
+        });
+        let start = Instant::now();
+        while state.bps.load(Ordering::Relaxed) != 0 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(ctl);
+        worker.join().unwrap();
+        assert_eq!(state.bps.load(Ordering::Relaxed), 0);
+        assert_eq!(state.streams.load(Ordering::Relaxed), 0);
+        assert!(!state.reducible_busy.load(Ordering::Relaxed));
+        assert!(!state.limited.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn rewrite_learns_frame_duration_and_ignores_dtx() {
+        let mut slot = slot(0);
+        let a = Name::from("a");
+        let b = Name::from("b");
+        for time in [0, 960, 2880, 22080] { rewrite(&mut slot, &a, time, &[]); }
+        assert_eq!(slot.last_step, 1920);
+        let last = slot.last_time;
+        let first = rewrite(&mut slot, &b, u32::MAX - 959, &[]).0;
+        assert_eq!(first - last, 1920);
+        let second = rewrite(&mut slot, &b, 0, &[]).0;
+        assert_eq!(second - first, 960);
+        assert_eq!(rewrite(&mut slot, &a, 60000, &[]).0 - second, 960);
+    }
+
+    #[test]
+    fn level_decay_follows_elapsed_time() {
+        let now = Instant::now();
+        let mut levels = HashMap::new();
+        for (name, ms) in [("a", 20), ("b", 40)] {
+            let speaker = Name::from(name);
+            note_level(&mut levels, &speaker, Some(-60), now);
+            for step in 1..=80 / ms {
+                note_level(&mut levels, &speaker, Some(-10), now + Duration::from_millis(step * ms));
+            }
+        }
+        assert!((levels["a"].level - levels["b"].level).abs() < 1.0);
+        let c = Name::from("c");
+        note_level(&mut levels, &c, None, now);
+        note_level(&mut levels, &c, Some(-10), now);
+        assert!((levels["c"].level + 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn only_recent_priority_speech_ducks_the_room() {
+        let mut s = configured(4, Some("1"), None);
+        let id = peer(&mut s, "L", 5);
+        let mut cmd = json!({"op":"route","peer":"L","slots":["p","a","b","c","d"],"pinned":["p"],"roomLoudest":3});
+        s.command(Ctl::Command(cmd.clone()));
+        let now = Instant::now();
+        for name in ["p","a","b","c","d"] { s.levels.insert(name.into(), LevelEntry::new(-20., now)); }
+        s.rank_loudest(now);
+        assert_eq!(active(&s, id).len(), 3);
+        cmd["priority"] = json!(["p"]);
+        s.command(Ctl::Command(cmd.clone()));
+        let listener = s.peers[id].as_ref().unwrap();
+        assert_eq!(listener.priority_mask, 1);
+        assert_eq!(listener.effective_loudest, 2);
+        assert!(active(&s, id).len() <= 2);
+        let later = now + Duration::from_millis(299);
+        for name in ["a","b","c","d"] { s.levels.insert(name.into(), LevelEntry::new(-20., later)); }
+        s.rank_loudest(later);
+        assert_eq!(active(&s, id).len(), 2);
+        assert!(s.listeners["c"].blocked);
+        assert!(!s.listeners["p"].blocked);
+        s.rank_loudest(now + Duration::from_millis(300));
+        assert_eq!(active(&s, id).len(), 3);
+        s.adaptive = false;
+        s.levels.insert("p".into(), LevelEntry::new(-20., later));
+        s.command(Ctl::Command(cmd));
+        s.rank_loudest(now + Duration::from_millis(301));
+        assert_eq!(active(&s, id).len(), 4);
+    }
+
+    #[test]
+    fn route_caps_apply_immediately_and_reset_for_legacy_routes() {
+        for limit in [0, 2, 6] {
+            let mut s = sfu(limit);
+            let id = peer(&mut s, "L", 2);
+            let mut cmd = json!({"op":"route","peer":"L","room":"r","slots":["a","p"],"pinned":["p"]});
+            for cap in [json!(3), json!(0), Value::Null] {
+                cmd["roomLoudest"] = cap.clone();
+                s.command(Ctl::Command(cmd.clone()));
+                let listener = s.peers[id].as_mut().unwrap();
+                let n = limit.min(cap.as_u64().unwrap_or(6) as usize);
+                assert_eq!(listener.effective_loudest, n);
+                assert_eq!(listener.gate.admit(0, n), n > 0);
+                assert!(listener.gate.admit(1, n));
+            }
+        }
+    }
+
+    #[test]
+    fn egress_samples_all_workers_and_smooths_wire_rates() {
+        for value in [None, Some("bad"), Some("-1"), Some("NaN"), Some("inf"), Some("0")] {
+            assert_eq!(Egress::new(value, 1).budget_bps, 0);
+        }
+        let mut first = Egress::new(Some("0.008"), 2);
+        let mut second = first.clone();
+        assert_eq!(first.budget_bps, 1000);
+        let now = first.last_at;
+        first.sample(0, 1, now + Duration::from_millis(9));
+        assert_eq!(first.last_bytes, 0);
+        let at = now + Duration::from_millis(100);
+        first.sample(0, 200, at);
+        second.sample(1, 300, at);
+        assert_eq!(first.workers[1].bps.load(Ordering::Relaxed), 3000);
+        assert!((second.smoothed_bps - 906.35).abs() < 0.1);
+        assert!(second.pressure());
+        assert!(!first.busy());
+    }
+
+    #[test]
+    fn standalone_egress_limits_from_room_cap_and_holds_until_below_75_percent() {
+        let mut s = sfu(6);
+        s.egress = Egress::new(Some("0.008"), 1);
+        let id = peer(&mut s, "L", 5);
+        s.command(Ctl::Command(json!({"op":"route","peer":"L","room":"r","roomLoudest":3,
+            "slots":["a","b","c","p","d"],"pinned":["p"]})));
+        let now = s.egress.last_at;
+        for name in ["p","a","b","c"] { s.levels.insert(name.into(), LevelEntry::new(-20., now)); }
+        let dest = s.host;
+        tx_rtp(&mut s, id, dest, 0, 1, now);
+        s.egress.smoothed_bps = 900.;
+        s.tx.wire_bytes = 90;
+        s.rank_loudest(now + Duration::from_millis(100));
+        assert_eq!(s.tx.normal.len(), 1);
+        assert_eq!(active(&s, id).len(), 2);
+        let stats = worker_stats(&s, &s.stats, 5.);
+        assert_eq!(stats["egressBps"], 900);
+        assert_eq!(stats["egressLimited"], 1);
+        s.tx.wire_bytes += 90;
+        s.rank_loudest(now + Duration::from_millis(200));
+        assert_eq!(active(&s, id).len(), 1);
+        let listener = s.peers[id].as_mut().unwrap();
+        assert!(listener.gate.admit(3, listener.effective_loudest));
+        listener.connected = true;
+        listener.pt = Some(Pt::from(111));
+        for name in ["b","c","d"] { s.forward(&name.into(), &[packet()], now, BUDGETS); }
+        assert_eq!(s.stats.protect_drops, 2);
+        s.egress.smoothed_bps = 750.;
+        for step in 3..=14 {
+            s.tx.wire_bytes += 75;
+            s.rank_loudest(now + Duration::from_millis(step * 100));
+            assert_eq!(s.window.room_loudest["r"], 1);
+        }
+        assert_eq!(worker_stats(&s, &s.stats, 5.)["egressLimited"], 1);
+        for step in 1..=15 {
+            s.rank_loudest(now + Duration::from_millis((14 + step) * 100));
+            if step == 9 { assert_eq!(s.window.room_loudest["r"], 1); }
+            if step == 10 { assert_eq!(s.window.room_loudest["r"], 2); }
+        }
+        assert!(s.window.room_loudest.is_empty());
+        assert_eq!(s.peers[id].as_ref().unwrap().effective_loudest, 3);
+        assert_eq!(worker_stats(&s, &s.stats, 5.)["egressLimited"], 0);
+    }
+
+    #[test]
     fn loudest_default_and_overrides() {
+        assert_eq!(speaker_limit(None, 2, 4), 2);
+        assert_eq!(speaker_limit(Some("bad"), 2, 0), 0);
+        assert_eq!(speaker_limit(Some("-1"), 2, 4), 0);
+        assert_eq!(speaker_limit(Some("7"), 2, 4), 4);
         assert_eq!(parse_loudest(None), 4);
         assert_eq!(parse_loudest(Some("bad")), 4);
         for n in 1..=16 {
@@ -2603,7 +3277,7 @@ a=rtpmap:8 PCMA/8000
             assert_eq!(packets.len(), 1);
             assert_eq!(packets[0].level, Some(level));
             s.forward(&name.into(), &packets, at, BUDGETS);
-            assert_eq!(s.levels[name].0, level as f32);
+            assert_eq!(s.levels[name].level, level as f32);
             s.poll_peer(id, at, Some(at));
             s.input(id, Input::Timeout(at));
             s.poll_peer(id, at, Some(at));
@@ -2782,16 +3456,16 @@ a=rtpmap:8 PCMA/8000
         let (id, now, _socket, _client) = connected_listener(&mut s);
         let slots = [Some("A".into()), Some("B".into())];
         s.route("L", &slots, HashSet::new());
-        s.levels.insert("A".into(), (-40.0, now));
-        s.levels.insert("B".into(), (-41.0, now));
+        s.levels.insert("A".into(), LevelEntry::new(-40.0, now));
+        s.levels.insert("B".into(), LevelEntry::new(-41.0, now));
         s.rank_loudest(now);
         assert!(s.listeners["B"].blocked);
         let b: Name = "B".into();
         let at = now + Duration::from_millis(20);
         s.forward(&b, &[Pkt { level: Some(0), ..packet() }], at, BUDGETS);
         assert_eq!(s.stats.written, 0);
-        assert_eq!(s.levels["B"].1, at);
-        assert!(s.levels["B"].0 > -37.0);
+        assert_eq!(s.levels["B"].seen, at);
+        assert!(s.levels["B"].level > -37.0);
         let later = now + Duration::from_millis(100);
         s.rank_loudest(later);
         assert_eq!(active(&s, id), ["B"]);
@@ -2868,7 +3542,7 @@ a=rtpmap:8 PCMA/8000
             let mut s = configured(2, flag, Some("0"));
             let id = listen(&mut s, &["a", "b", "c"], &[]);
             let now = Instant::now();
-            for name in ["a", "b", "c"] { s.levels.insert(name.into(), (-20., now)); }
+            for name in ["a", "b", "c"] { s.levels.insert(name.into(), LevelEntry::new(-20., now)); }
             let mut rx = RxBatch::new(2, s.host);
             rx.len = 3;
             rx.ring[0].bytes[..2].copy_from_slice(&[128, 200]);
@@ -2954,7 +3628,7 @@ a=rtpmap:8 PCMA/8000
         peer.connected = true;
         peer.pt = Some(Pt::from(111));
         let now = Instant::now();
-        for name in ["a","b","c","d","x","y"] { s.levels.insert(name.into(), (-20., now)); }
+        for name in ["a","b","c","d","x","y"] { s.levels.insert(name.into(), LevelEntry::new(-20., now)); }
         for step in 1..=3 {
             s.stats.dropped_ingress += 1;
             s.rank_loudest(now + Duration::from_millis(50 * step));
@@ -3026,7 +3700,7 @@ a=rtpmap:8 PCMA/8000
         let mut s = sfu(6);
         let mut rx = RxBatch::new(4, s.host);
         for _ in 0..2 {
-            assert!(send(&socket, s.host, &[128, 111], &mut s.stats).unwrap().1);
+            assert!(send(&socket, s.host, &[128, 111], &mut s.stats, &mut s.tx.wire_bytes).unwrap().1);
         }
         assert!(rx.read(&mut s, false));
         assert_eq!((s.stats.tx_calls, s.stats.rx_calls, s.stats.udp_in), (2, 3, 2));
@@ -3088,6 +3762,8 @@ a=rtpmap:8 PCMA/8000
             assert!(stats.get("tx_bytes").is_none());
             assert_eq!(s.stats.tx_calls, if enabled { 3 } else { 5 });
             assert!(!s.tx.waiting());
+            let window = std::mem::take(&mut s.stats);
+            assert_eq!(s.tx.wire_bytes, window.tx_bytes + 5 * 28);
             for (socket, expected) in [(&a, vec![0, 4, 1, 3]), (&b, vec![5])] {
                 socket.set_nonblocking(true).unwrap();
                 let mut buf = [0; 12];

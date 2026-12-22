@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { voiceBitrate, voiceRoomTier } from '../public/model.js';
 import { openStore } from '../store.mjs';
 import child from 'node:child_process';
 import { once } from 'node:events';
@@ -184,7 +185,7 @@ function startTestSfu(t) {
     proc = spawn(file, ['-e', `
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const msg = JSON.parse(line);
-        if (msg.op === 'offer') console.log(JSON.stringify({ op: 'answer', req: msg.req, sdp: 'answer' }));
+        if (msg.op === 'offer') console.log(JSON.stringify({ op: 'answer', req: msg.req, sdp: msg.sdp.includes('m=audio') ? msg.sdp : 'answer' }));
         if (msg.op === 'ready' || msg.op === 'stats') console.log(line);
       });`], options);
     const write = proc.stdin.write.bind(proc.stdin);
@@ -213,9 +214,9 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
     presence.get('a').talking = target;
     notify();
     assert.equal(writes.length, index + 1);
-    const expected = ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [], room: 'lobby' }));
+    const expected = ['b', 'c'].map(peer => ({ op: 'route', peer, slots: [target ? 'a' : null, null, null], pinned: target ? ['a'] : [], priority: target === 'all' ? ['a'] : [], roomLoudest: 6, room: 'lobby' }));
     // a 自己的收听槽位始终为空,换房也要立即刷新路由,留在原房时仍去重。
-    if (index === 3) expected.unshift({ op: 'route', peer: 'a', slots: [null, null, null], pinned: [], room: 'side' });
+    if (index === 3) expected.unshift({ op: 'route', peer: 'a', slots: [null, null, null], pinned: [], priority: [], roomLoudest: 6, room: 'side' });
     assert.deepEqual(writes.at(-1), expected);
     assert.deepEqual(slots(), []);
   }
@@ -249,14 +250,14 @@ test('诊断接口按线程最新帧汇总保护档，兼容旧版转发服务',
   await check(null);
   const frame = { op: 'stats', worker: 0, peers: 2, inPps: 4, outPps: 6, udpIn: 8, droppedMedia: 1 };
   sfu.sfuSend({ op: 'ready', workers: 2, port: 3479, fleetProtect: 1 });
-  sfu.sfuSend({ ...frame, protectLevel: 5, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
-  sfu.sfuSend({ ...frame, worker: 1, protectLevel: 2, protectRooms: 2, protectDrops: 5, cmdIngressSaved: 6 });
+  sfu.sfuSend({ ...frame, txBytes: 100, egressBps: 200, protectLevel: 5, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
+  sfu.sfuSend({ ...frame, worker: 1, txBytes: 50, egressBps: 90, egressLimited: 1, protectLevel: 2, protectRooms: 2, protectDrops: 5, cmdIngressSaved: 6 });
   await until(() => sfu.sfuStatus().stats?.peers === 4, '两个线程均已上报');
   const totals = { peers: 4, inPps: 8, outPps: 12, udpIn: 16, droppedMedia: 2, fleetProtect: true };
-  await check({ ...totals, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: 2, protectRooms: 3, protectDrops: 8, cmdIngressSaved: 10 });
+  await check({ ...totals, txBytes: 150, egressBps: 290, egressLimited: true, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: 2, protectRooms: 3, protectDrops: 8, cmdIngressSaved: 10 });
   sfu.sfuSend({ ...frame, worker: 1, peers: 1 });
   await until(() => sfu.sfuStatus().stats.peers === 3, '旧版统计替换上一帧');
-  await check({ ...totals, peers: 3, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: null, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
+  await check({ ...totals, peers: 3, txBytes: 100, egressBps: 200, egressLimited: false, updatedAt: sfu.sfuStatus().stats.updatedAt, protectLevel: null, protectRooms: 1, protectDrops: 3, cmdIngressSaved: 4 });
 });
 
 test('同桶两人共享一次序列化，粘滞独立到期后自动清空槽位', async t => {
@@ -432,11 +433,138 @@ test('deafen and undeafen push receive routes without changing speech or renegot
       routes['/api/voice-state']({ current, input: { deafened } });
       notify();
       const slots = [deafened ? null : 'a', null, null];
-      assert.deepEqual(writes, [[{ op: 'route', peer: 'b', slots, pinned: deafened ? [] : ['a'], room: 'lobby' }]]);
+      assert.deepEqual(writes, [[{ op: 'route', peer: 'b', slots, pinned: deafened ? [] : ['a'], priority: deafened || talking === 'current' ? [] : ['a'], roomLoudest: 6, room: 'lobby' }]]);
       assert.equal(sfu.voiceSlots.get('a')[0], 'b');
       assert.equal(current.recording, true);
       flushPendingNotify();
       assert.deepEqual(listener.events('voice-slots'), [{ slots }]);
     }
+  }
+});
+
+test('voice tiers promote immediately and retain the previous tier through the dead band', () => {
+  let tier = 0;
+  for (const [count, expected] of [[49, 0], [50, 1], [45, 1], [44, 0], [149, 1], [150, 2], [135, 2], [134, 1], [150, 2], [44, 0]]) {
+    tier = voiceRoomTier(count, tier);
+    assert.equal(tier, expected);
+  }
+  assert.equal(voiceRoomTier(45, 2), 1);
+  assert.deepEqual([0, 1, 2, 3].map(n => voiceBitrate(n, false)), [40000, 32000, 24000, 40000]);
+  assert.deepEqual([0, 1, 2].map(n => voiceBitrate(n, true)), [40000, 32000, 32000]);
+});
+
+test('answer packet duration changes only the first audio section', () => {
+  for (const eol of ['\r\n', '\n']) {
+    const head = ['v=0', 'm=video 9', 'a=ptime:20', 'm=audio 9', 'a=rtpmap:111 opus/48000/2'];
+    const tail = ['a=sendonly', 'm=audio 9', 'a=recvonly', 'a=fmtp:111 stereo=0', 'a=ptime:20', ''];
+    for (const fmtp of [[], ['a=fmtp:111 stereo=0', 'a=fmtp:112 x=1']]) {
+      const sdp = value => [...head, ...fmtp, ...value, ...tail].join(eol);
+      for (const original of [sdp([]), sdp(['a=ptime:20'])]) {
+        assert.equal(sfu.applyAnswerPtime(original, 40), sdp(['a=ptime:40']));
+        for (const n of [undefined, 0, 20]) assert.equal(sfu.applyAnswerPtime(original, n), original);
+      }
+    }
+  }
+  assert.equal(sfu.applyAnswerPtime('v=0', 40), 'v=0');
+});
+
+test('priority changes invalidate routes and sticky officers lose both privileges', t => {
+  const writes = startTestSfu(t);
+  for (const id of ['a', 'b', 'd']) enter(id, 'lobby');
+  const spot = presence.get('a');
+  spot.talking = presence.get('d').talking = 'current';
+  for (const priority of [false, true]) {
+    spot.priority = priority;
+    writes.length = 0;
+    sfu.routeVoice();
+    const route = writes[0].find(msg => msg.peer === 'b');
+    assert.deepEqual(route.pinned, ['a', 'd']);
+    assert.deepEqual(route.priority, priority ? ['a'] : []);
+  }
+  Object.assign(spot, { talking: null, slotHoldRoom: 'lobby', slotHoldUntil: Date.now() + 5000 });
+  sfu.routeVoice();
+  const route = writes.at(-1).find(msg => msg.peer === 'b');
+  assert.ok(route.slots.includes('a'));
+  assert.deepEqual(route.pinned, ['d']);
+  assert.deepEqual(route.priority, []);
+});
+
+test('room tier changes patch unchanged listeners and tune the next offer', async t => {
+  const writes = startTestSfu(t);
+  for (const id of ['a', 'b', 'd']) enter(id, 'lobby');
+  const listener = connect('b');
+  flush();
+  for (const [size, tier, bitrate, limit] of [[50, 1, 32000, 4], [150, 2, 24000, 3]]) {
+    while (presence.size < size) presence.set(String(presence.size), { guildId: 'default', room: 'lobby' });
+    writes.length = listener.frames.length = 0;
+    flush();
+    const voice = listener.events('patch').at(-1).set.voice;
+    assert.deepEqual([voice.tier, voice.bitrate], [tier, bitrate]);
+    assert.equal(writes[0].find(msg => msg.peer === 'b').roomLoudest, limit);
+    for (const id of ['a', 'd']) assert.equal(core.voiceOf(id).bitrate, 32000);
+  }
+  const res = response();
+  const sdp = 'v=0\nm=audio 9\na=rtpmap:111 opus/48000/2';
+  await routes['/api/voice/offer']({ req: res.req, res, input: { sdp }, actor: member('b'), current: presence.get('b') });
+  assert.equal(res.data.sdp, sdp + '\na=ptime:40');
+  presence.clear();
+  sfu.routeVoice();
+  assert.equal(core.roomTierOf('default', 'lobby'), 0);
+});
+
+test('adaptive off omits room limits and keeps the session ceiling', async t => {
+  if (core.sfuAdaptive) {
+    child.execFileSync(process.execPath, ['--test', '--test-name-pattern=^adaptive off', import.meta.filename], {
+      env: { ...process.env, SFU_ADAPTIVE: '0' },
+    });
+    return;
+  }
+  const writes = startTestSfu(t);
+  enter('b', 'lobby');
+  for (let i = 0; i < 150; i++) presence.set(String(i), { guildId: 'default', room: 'lobby' });
+  sfu.routeVoice();
+  assert.ok(writes[0].every(route => !('roomLoudest' in route)));
+  assert.equal(core.voiceOf('b').tier, 0);
+  assert.equal(core.voiceOf('b').bitrate, 40000);
+  const res = response();
+  const sdp = 'v=0\nm=audio 9\na=rtpmap:111 opus/48000/2\na=ptime:20';
+  await routes['/api/voice/offer']({ req: res.req, res, input: { sdp }, actor: member('b'), current: presence.get('b') });
+  assert.equal(res.data.sdp, sdp);
+});
+
+test('placement and departure refresh tiers before notification and isolate guilds', () => {
+  for (let i = 0; i < 49; i++) presence.set(String(i), { guildId: 'default', room: 'lobby' });
+  presence.set('other', { guildId: 'other', room: 'lobby' });
+  enter('a', 'side');
+  assert.equal(core.roomTierOf('default', 'lobby'), 0);
+  enter('b', 'lobby');
+  assert.equal(core.voiceOf('b').tier, 1);
+  assert.equal(core.roomTierOf('other', 'lobby'), 0);
+  for (let i = 0; i < 5; i++) presence.delete(String(i));
+  core.leaveRoom('b');
+  assert.equal(core.roomTierOf('default', 'lobby'), 0);
+});
+
+test('tier patches follow the voice room while browsing another guild', () => {
+  enter('b', 'lobby');
+  const stream = connect('b', 'other');
+  for (let i = 0; i < 149; i++) presence.set(String(i), { guildId: 'default', room: 'lobby' });
+  flush();
+  const voice = stream.events('patch').at(-1).set.voice;
+  assert.deepEqual([voice.guildId, voice.tier, voice.bitrate], ['default', 2, 24000]);
+});
+
+test('role and priority group changes patch bitrate without changing tier', () => {
+  const groups = [{ id: 'priority', permissions: ['prioritySpeak'] }];
+  persist({ ...core.data, guilds: [{ ...core.data.guilds[0], groups }, core.data.guilds[1]] });
+  for (let i = 0; i < 149; i++) presence.set(String(i), { guildId: 'default', room: 'lobby' });
+  enter('b', 'lobby');
+  const stream = connect('b');
+  for (const [change, bitrate] of [[{ role: 'ma' }, 32000], [{ role: 'member' }, 24000], [{ groups: ['priority'] }, 32000], [{ groups: [] }, 24000]]) {
+    stream.frames.length = 0;
+    persistMembership('default', 'b', change);
+    flush();
+    const voice = stream.events('patch').at(-1).set.voice;
+    assert.deepEqual([voice.tier, voice.bitrate], [2, bitrate]);
   }
 });

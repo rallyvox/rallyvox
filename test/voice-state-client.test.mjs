@@ -252,3 +252,86 @@ test('an ended session closes open dialogs and stops the settings mic test befor
   assert.equal(run('capturing'), null);
   assert.equal(stops, 1);
 });
+
+test('SFU bitrate changes serialize, coalesce and suppress repeated failures', async () => {
+  const { run } = page({ window: {} });
+  const voice = run('new Voice(() => {}, () => {})');
+  const calls = [];
+  const errors = [];
+  voice.report = (peer, error) => errors.push(error);
+  voice.state = { sfu: 3, voice: { guildId: 'other', bitrate: 24000 } };
+  const peer = voice.sfu = { pc: { connectionState: 'connected' }, requestedTrack: null, sender: {
+    getParameters: () => ({ encodings: [{}] }),
+    setParameters({ encodings }) {
+      const call = Promise.withResolvers();
+      calls.push({ ...call, rate: encodings[0].maxBitrate });
+      return call.promise;
+    },
+  } };
+  for (const bitrate of [24000, 32000, 40000]) {
+    voice.state.voice.bitrate = bitrate;
+    voice.routeSfu();
+  }
+  assert.equal(calls.length, 1);
+  calls[0].resolve();
+  await setImmediate();
+  assert.equal(peer.bitrate, 24000);
+  assert.equal(calls[1].rate, 40000);
+  calls[1].reject(new Error('failed'));
+  await setImmediate();
+  assert.equal(errors.length, 1);
+  assert.equal(peer.bitrate, 24000);
+  for (let i = 0; i < 5; i++) voice.routeSfu();
+  assert.equal(calls.length, 2);
+  voice.state.voice.bitrate = 24000;
+  voice.routeSfu();
+  voice.state.voice.bitrate = 40000;
+  voice.routeSfu();
+  calls[2].resolve();
+  await setImmediate();
+  voice.routeSfu();
+  voice.tuneSender(peer, 32000);
+  voice.tuneSender(peer, 24000);
+  peer.pc.connectionState = 'closed';
+  calls[3].resolve();
+  await setImmediate();
+  assert.deepEqual(calls.map(call => call.rate), [24000, 40000, 40000, 32000]);
+  assert.equal(peer.bitrate, 32000);
+  const tuned = run("tuneOpus('a=rtpmap:111 opus/48000/2\\na=fmtp:111 stereo=0\\na=ptime:40')");
+  assert.match(tuned, /maxaveragebitrate=40000\na=ptime:40$/);
+});
+
+test('reconnecting an SFU peer retries a previously rejected bitrate once', async () => {
+  let attempts = 0;
+  const sender = {
+    getParameters: () => ({ encodings: [{}] }),
+    async setParameters() {
+      if (++attempts === 1) throw new Error('rejected');
+    },
+  };
+  class Connection {
+    addTransceiver() { return { sender }; }
+    createOffer() { return { sdp: 'v=0' }; }
+    setLocalDescription(offer) { this.localDescription = offer; }
+    setRemoteDescription() {}
+  }
+  const { run } = page({ window: {}, RTCPeerConnection: Connection });
+  const voice = run("new Voice(async () => ({ sdp: 'v=0', slots: [] }), () => {})");
+  Object.assign(voice, { state: { voice: { bitrate: 24000 } }, report: noop, checkBlocked: noop, route: noop });
+  await voice.joinSfu();
+  const peer = voice.sfu;
+  peer.requestedTrack = null;
+  for (const connectionState of ['connected', 'disconnected', 'connected']) {
+    peer.pc.connectionState = connectionState;
+    peer.pc.onconnectionstatechange();
+    await setImmediate();
+    if (connectionState === 'connected' && attempts === 1) {
+      assert.equal(peer.failedBitrate, 24000);
+      voice.state.voice.guildId = 'other';
+      voice.routeSfu();
+      assert.equal(attempts, 1);
+    }
+  }
+  assert.equal(attempts, 2);
+  assert.equal(peer.bitrate, 24000);
+});

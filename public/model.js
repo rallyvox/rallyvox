@@ -388,3 +388,20 @@ export function readHubGuilds(cookie, hubDomain) {
 export function hubCookie(list, hubDomain, secure) {
   return `rv_guilds=${encodeURIComponent(JSON.stringify(list.slice(0, 10)))}; Domain=.${hubDomain}; Path=/; Max-Age=31536000; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
+
+export const voiceTiers = [
+  { bitrate: 40000, ptime: 20, loudest: 6 },
+  { bitrate: 32000, ptime: 20, loudest: 4 },
+  { bitrate: 24000, ptime: 40, loudest: 3 },
+];
+
+export function voiceRoomTier(count, prevTier = 0) {
+  if (count >= 150 || (prevTier === 2 && count >= 135)) return 2;
+  if (count >= 50 || (prevTier >= 1 && count >= 45)) return 1;
+  return 0;
+}
+
+export function voiceBitrate(tier, privileged) {
+  const base = voiceTiers[tier]?.bitrate ?? 40000;
+  return privileged ? Math.max(base, 32000) : base;
+}

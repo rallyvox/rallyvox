@@ -243,6 +243,17 @@ SFU_PUBLIC_IP=<your-server-public-ip>
 - The SFU advertises its container port to clients, so host and container UDP ports must match (`3479–3486:3479–3486/udp`). If you change `SFU_PORT` in `.env`, update both sides of the port mapping in `compose.yaml`.
 - Worker count defaults to CPU cores (capped at 8), one UDP port per worker. Unused mapped ports on smaller CPUs are harmless.
 - **Linux batch I/O**: on Linux, batched UDP I/O (`recvmmsg`/`sendmmsg`, `SFU_BATCH_IO=1`) and a higher per-loop transmit budget are enabled automatically with no extra configuration. To troubleshoot older kernels or restricted containers, set `SFU_BATCH_IO=0` in `.env` to fall back to single-packet syscalls.
+- **Adaptive voice** is on by default. Set `SFU_ADAPTIVE=0` to disable room tiers and priority ducking. The room limits below count ordinary speakers per listener and are capped by `SFU_LOUDEST`. Pinned speakers use separate slots.
+
+  | Users in room | Uplink target | Packet duration at negotiation | Ordinary speakers |
+  | --- | --- | --- | --- |
+  | Under 50 | 40 kbps | 20 ms | 6 |
+  | 50-149 | 32 kbps | 20 ms | 4 |
+  | 150 or more | 24 kbps | 40 ms | 3 |
+
+  Tiers rise immediately and fall below 135 and 45 users. Bitrate changes live. Commanders, room managers and members with priority permission keep at least 32 kbps. During priority speech and for 300 ms after the last voiced packet (at or above `-60 dBov`, or without an audio-level header), `SFU_DUCK_LOUDEST=2` further limits ordinary speakers (range 0 to `SFU_LOUDEST`).
+- **Outbound bandwidth** uses `SFU_EGRESS_MBPS` in decimal Mbps across all workers (default 0, disabled). It works independently of fleet protection. At 90% of the budget the SFU reduces ordinary speakers in busy rooms. Recovery starts after sustained use below 75%. This is a soft budget because pinned speakers remain eligible.
+- **Upgrading**. The default `SFU_LOUDEST=4` caps even small rooms at four ordinary speakers. Both protection modes use `SFU_FLEET_MIN_LOUDEST` (default 1), clamped between 0 and `SFU_LOUDEST`. Refresh open browser tabs after upgrading to load live bitrate control.
 - **High-load protection mode (`SFU_FLEET_PROTECT`, optional)**: off by default (`0`). For servers facing extreme concurrent cross-talk or tight CPU headroom, add the following to `.env` and restart:
 
   ```ini
@@ -473,6 +484,7 @@ docker compose up -d
 ## 5. Monitoring & Troubleshooting
 
 - Create a read-only Bot API token with only `ops:read` under **Community settings → Integrations → API tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
+- Each worker reports `txBytes` as successful UDP payload bytes in each roughly 5-second window, excluding IP and UDP headers. `egressBps` is the latest roughly 100 ms rate in bytes per second, including an estimated 28 bytes per packet for IPv4 and UDP. The budget uses a 500 ms moving average of the combined rate. `egressLimited` indicates budget pressure or a reduced room limit while the budget is enabled.
 - Set `SFU_STATS=1` to log SFU packet rates every 5 seconds (including `rxCalls`/`txCalls` batch syscall counts and high-load protection counters `fleetProtect`, `protectLevel`, `protectRooms`, `protectDrops`, and `cmdIngressSaved`).
 - Systemd logs: `journalctl -u rallyvox` and `journalctl -u rallyvox-docker-pull`.
 

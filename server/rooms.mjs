@@ -6,11 +6,11 @@ import { basename, join } from 'node:path';
 import { t, termFor } from '../public/i18n.js';
 import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, canManageRoom, canOutrank, canPeekRoom, canRecordVoice, canSeeRoom, canShoutMember, groupPermissions, hasPerm, canUseNameColor, hasSeeRule, maxGroups, dmPolicies, localizedInitialRooms, nameColors, recordPolicies, ruleGroups, visibilityRoles } from '../public/model.js';
 import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, roomAncestors, roomDepth, roomDescendants, scopeFits, sortRooms, underHidden } from '../public/model.js';
-import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles } from '../public/model.js';
+import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles, voiceTiers } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
-import { listenMax, memberMax, roomMax } from './core.mjs';
+import { listenMax, memberMax, roomMax, roomTierOf, sfuAdaptive } from './core.mjs';
 import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearClient, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, recentVoice, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, serverBuildInfo, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
-import { entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
+import { applyAnswerPtime, entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
 import { vacuumAsync } from './backup.mjs';
 
@@ -838,7 +838,8 @@ export const routes = {
     voiceSlots.delete(actor.id);
     voiceRouteKeys.delete(actor.id);
     routeVoice();
-    return reply(res, 200, { sdp: entryAnswer(req, answer.sdp), slots: voiceSlots.get(actor.id) || [] });
+    const ptime = sfuAdaptive ? voiceTiers[roomTierOf(current.guildId, current.room)].ptime : 20;
+    return reply(res, 200, { sdp: applyAnswerPtime(entryAnswer(req, answer.sdp), ptime), slots: voiceSlots.get(actor.id) || [] });
   },
   '/api/signal': ({ res, input, actor, current, g }) => {
     const peer = g.members.find(item => item.id === input.to);

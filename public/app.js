@@ -695,6 +695,7 @@ let mobileVoice = '';
 // 上次报给服务端的闭麦 / 闭听(语音频道|闭麦|闭听,见 renderVoice 末尾);离开语音或断线时清空
 let reportedVoiceState = '';
 let sendingVoiceState = false;
+let voiceStateFailed = false;
 let voiceRetryTimer;
 let voiceRetryDelay = 1000;
 
@@ -705,11 +706,12 @@ function resetVoiceRetry() {
 }
 
 // An older POST can reach the server after a newer one, even after a timeout.
-function reconcileVoiceState(failed = false) {
+function reconcileVoiceState() {
   if (sendingVoiceState) return;
   const remote = state.voice?.deafened;
   const mismatch = typeof remote === 'boolean' && remote !== voice.deafened;
-  if (!reportedVoiceState || !connected || (!failed && !mismatch)) {
+  const pending = voiceStateFailed || mismatch;
+  if (!reportedVoiceState || !connected || !pending) {
     resetVoiceRetry();
     return;
   }
@@ -725,16 +727,16 @@ async function sendVoiceState() {
   if (sendingVoiceState || !reportedVoiceState) return;
   sendingVoiceState = true;
   const key = reportedVoiceState;
-  let failed = false;
   try {
     await api('/api/voice-state', { selfMuted: !voice.micActive, deafened: voice.deafened }, { signal: AbortSignal.timeout(5000) });
+    voiceStateFailed = false;
   } catch (error) {
     console.warn('Voice state update failed', error);
-    failed = true;
+    voiceStateFailed = key === reportedVoiceState;
   } finally {
     sendingVoiceState = false;
     if (key !== reportedVoiceState) sendVoiceState();
-    else reconcileVoiceState(failed);
+    else reconcileVoiceState();
   }
 }
 
@@ -746,6 +748,7 @@ function syncVoiceState() {
     return false;
   }
   reportedVoiceState = key;
+  voiceStateFailed = false;
   resetVoiceRetry();
   sendVoiceState();
   return true;

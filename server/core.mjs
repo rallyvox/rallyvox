@@ -6,7 +6,7 @@ import { membershipKeys, openStore } from '../store.mjs';
 import { runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
-import { activeSeconds, levelOf } from '../public/model.js';
+import { activeSeconds, levelOf, manages, voiceBitrate, voiceRoomTier } from '../public/model.js';
 import { canBanMembers, canManageInvites, canRecordVoice, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
 
 export const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -486,6 +486,7 @@ export function placeIn(id, room) {
   // 新位置永远不继承录音:原频道补写停止记录
   endRecording(id, prev);
   presence.set(id, next);
+  refreshRoomTiers();
   if (prev?.guildId === next.guildId) {
     if (prev.room !== next.room) logVoice(next.guildId, id, 'move', next, prev);
   } else {
@@ -497,7 +498,7 @@ export function placeIn(id, room) {
 // staying=true 是换频道的前半步:保留转发连接和在线位置,调用方随后必须 placeIn(由它按前后位置记日志,一次换频道不拆成 leave + join)
 export function leaveRoom(memberId, staying = false) {
   const spot = presence.get(memberId);
-  if (!staying) presence.delete(memberId);
+  if (!staying && presence.delete(memberId)) refreshRoomTiers();
   dequeue(memberId);
   if (staying) return;
   endRecording(memberId, spot);
@@ -508,6 +509,27 @@ export function leaveRoom(memberId, staying = false) {
 // ===== 音频转发服务(SFU,sfu/ 目录的 Rust 程序)=====
 // 配置 SFU_BIN 即以子进程启动,经 stdin/stdout 交换 JSON 行;未配置则退回网状直连
 export const sfuBin = process.env.SFU_BIN || '';
+export const sfuAdaptive = process.env.SFU_ADAPTIVE !== '0';
+const roomTiers = new Map();
+
+export function refreshRoomTiers() {
+  if (!sfuBin || !sfuAdaptive) {
+    roomTiers.clear();
+    return;
+  }
+  const counts = new Map();
+  for (const spot of presence.values()) {
+    const key = `${spot.guildId}:${spot.room}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const [key, count] of counts) roomTiers.set(key, voiceRoomTier(count, roomTiers.get(key)));
+  for (const key of roomTiers.keys()) if (!counts.has(key)) roomTiers.delete(key);
+}
+
+export function roomTierOf(guildId, roomId) {
+  return sfuBin && sfuAdaptive ? (roomTiers.get(`${guildId}:${roomId}`) || 0) : 0;
+}
+
 export const sfuSlots = Math.min(32, Math.max(1, Number(process.env.SFU_SLOTS) || 16));
 // 槽位粘滞:自由说话因安静停麦后,转发槽位再保留这么久,再开口时首包不用等路由;SLOT_HOLD_MS 仅测试用
 export const slotHoldMs = Number(process.env.SLOT_HOLD_MS) || 10_000;
@@ -925,7 +947,9 @@ export function voiceOf(userId, viewGuildId, priorityByGuild) {
   const self = g.memberById.get(userId);
   // canRecord / recording:同样按语音所在社区算好(跨社区浏览时底部录音按钮的显隐与计时靠它)
   const guild = guildView(g);
-  const view = { guildId: g.id, guildName: guild.name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms),
+  const tier = roomTierOf(g.id, room.id);
+  const bitrate = sfuBin && sfuAdaptive ? voiceBitrate(tier, isGlobal(self.role) || manages(self, room, g.rooms) || canPriority(self, room, g.settings.groups, g.rooms)) : 40000;
+  const view = { tier, bitrate, guildId: g.id, guildName: guild.name, roomId: room.id, roomName: room.name, talking: spot.talking ?? null, priority: Boolean(spot.priority), listening: spot.listening || [], canTalk: canSpeakIn(self, roomView(room), g.rooms),
     deafened: Boolean(spot.deafened), canRecord: canRecordVoice(self, guild, g.settings.groups), recording: Boolean(spot.recording) };
   // 跨社区浏览时另给 prioritySpeakers:语音所在社区里此刻我听得到的优先发言者(喊话 / 广播 / 开着优先发言的频道管理者),前端据此压低其余人的音量。
   // 只在跨社区时算(同社区时前端按成员表自己算),免得每次推送都给每个在线的人扫一遍在线表
@@ -1156,6 +1180,7 @@ if (notifyProfile) {
 let notifyTimer = null;
 export function notify() {
   enforceTalking();
+  refreshRoomTiers();
   voiceHooks.route(true);
   notifyTimer ??= setTimeout(flushNotify, 10);
 }
@@ -1188,7 +1213,7 @@ export function listSources(self, g, userId, now = Date.now()) {
   // 邀请、黑名单、日志的可见与否还看本人所属组及组的能力(组定义在 g.settings 里)
   return { member: [self], account: [userById(userId)], reads: [own?.reads],
     // 跨社区还要看其他人的优先发言,每轮重算。麦序原地修改,取实际影响发言权的值。
-    voice: spot && spot.guildId !== g.id ? undefined : [self, g.rooms, g.settings, queue?.list[0], queue?.locked],
+    voice: spot && spot.guildId !== g.id ? undefined : [self, g.rooms, g.settings, queue?.list[0], queue?.locked, spot ? roomTierOf(spot.guildId, spot.room) : 0],
     messages: [g.messages, g.rooms, g.settings, permissions, own?.temp],
     alerts: [g.alerts, who, hour], invites: [g.invites, g.rooms, g.settings, permissions, own?.superAdmin, hour],
     bans: [g.bans, g.settings, permissions], logs: [g.logs, g.rooms, g.settings, permissions, own?.superAdmin],

@@ -832,3 +832,21 @@ test('a late server deafen triggers one corrective update and stops on convergen
   await page.time.tick(60000);
   assert.deepEqual(calls, [false, false]);
 });
+
+test('failed mic-only updates survive repeated sync until a successful retry', async () => {
+  const calls = [];
+  const page = app(async (path, options) => {
+    assert.equal(path, '/api/voice-state');
+    calls.push(JSON.parse(options.body));
+    return response({}, calls.length === 1 ? 429 : 200);
+  });
+  page.run(section('let reportedVoiceState =', 'const netPop ='));
+  page.run('connected = true; state.voice.deafened = false; voice.mic = { readyState: "live" }; voice.micMuted = false; syncVoiceState();');
+  await setImmediate();
+  await page.time.tick(500);
+  page.run('syncVoiceState(); syncVoiceState();');
+  await page.time.tick(500);
+  assert.deepEqual(calls, Array(2).fill({ selfMuted: false, deafened: false }));
+  await page.time.tick(60000);
+  assert.equal(calls.length, 2);
+});
