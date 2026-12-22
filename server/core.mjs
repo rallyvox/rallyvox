@@ -44,6 +44,7 @@ if (ownerCode.length < 12 || (invite && (invite.length < 12 || invite === ownerC
 export const setupToken = createHash('sha256').update(`rallyvox-setup-v1:${ownerCode}`).digest('hex').slice(0, 32);
 const iceServers = JSON.parse(process.env.ICE_SERVERS || '[]');
 export const trustProxy = process.env.TRUST_PROXY === '1';
+if (trustProxy && !origin) console.warn('TRUST_PROXY=1 without PUBLIC_ORIGIN. Origin checks will rely on the Host header.');
 // 强制所有语音走 TURN 中继,适合跨国或严格防火墙(站长面板可覆盖,见下方 turnConfig)
 const envRelayOnly = process.env.ICE_RELAY_ONLY === '1';
 // 同主域多频道切换(可选,默认关闭):几个实例部署在同一主域的不同子域名下时,前端据此写跨子域名的书签 Cookie(rv_guilds)。

@@ -175,6 +175,7 @@
         <button class="text-button" type="button" aria-expanded="false"><svg aria-hidden="true"><use href="#i-megaphone"/></svg><span class="truncate"></span></button>
         <button class="ghost-icon" type="button" data-i18n-aria-label="ui.closeAnnouncement" data-i18n-title="ui.closeAnnouncement"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>
       </div>
+      <div id="reconnecting" role="status" data-i18n="app.status.reconnecting" hidden></div>
       <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
       <section id="stage" class="stage" data-i18n-aria-label="ui.channelMembers"></section>
       <section class="chat" data-i18n-aria-label="ui.channelChat">
@@ -600,6 +601,7 @@
                 <label><input type="radio" name="theme" value="light"><span data-i18n="ui.themeLight"></span></label>
                 <label><input type="radio" name="theme" value="dark"><span data-i18n="ui.themeDark"></span></label>
               </fieldset>
+              <label><span data-i18n="ui.interfaceScale"></span><select name="interfaceScale" id="interface-scale"><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="120">120%</option><option value="130">130%</option><option value="140">140%</option><option value="150">150%</option></select></label>
               <fieldset class="swatches"><legend data-i18n="ui.accent"></legend><div class="accent-row" id="accent-row"></div></fieldset>
             </section>
             <section class="hub-pane" data-pane="overlay" hidden>
@@ -1059,8 +1061,9 @@
     <form class="modal" method="dialog">
       <div class="modal-title"><h2 data-i18n="ui.confirmTitle"></h2><button class="ghost-icon close" type="button" data-i18n-aria-label="ui.close"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></div>
       <p id="confirm-text"></p>
-      <input name="value" maxlength="80" aria-labelledby="confirm-text" hidden>
-      <div class="dialog-actions"><button class="button close" type="button" data-i18n="ui.cancel"></button><button id="confirm-ok" class="button primary" type="submit" value="ok" autofocus data-i18n="ui.confirm"></button></div>
+      <small id="confirm-prompt"></small>
+      <input name="value" maxlength="80" aria-labelledby="confirm-text confirm-prompt" hidden>
+      <div class="dialog-actions"><button class="button close" type="button" data-i18n="ui.cancel"></button><button id="confirm-ok" class="button primary" type="submit" value="ok" data-i18n="ui.confirm"></button></div>
     </form>
   </dialog>
 </body>

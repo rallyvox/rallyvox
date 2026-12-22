@@ -12,7 +12,8 @@ export function initMobile(ctx) {
   const tabbar = $('#tabbar');
   const expandButton = $('#voice-expand');
   const banner = $('#alert-banner');
-  const bannerHome = banner.previousElementSibling; // 桌面端横幅的位置:频道公告条之后
+  const connection = $('#reconnecting');
+  const bannerHome = connection.previousElementSibling;
 
   // ===== 底部 Tab:频道 / 聊天 / 成员(三个面板叠在同一格,只显示当前这个,各自保留滚动位置)=====
   let tab = 'channels';
@@ -135,8 +136,8 @@ export function initMobile(ctx) {
 
   // ===== 宽窄切换:作战通知横幅在手机上挪到顶栏下面(任何 Tab 都看得到),桌面端放回公屏上方 =====
   function place() {
-    if (isMobile()) $('.titlebar').after(banner);
-    else bannerHome.after(banner);
+    if (isMobile()) $('.titlebar').after(connection, banner);
+    else bannerHome.after(connection, banner);
     if (!isMobile()) setConsole(false);
   }
   // 舞台的成员条只在手机上画(见 renderVoice):跨过断点时重画一次

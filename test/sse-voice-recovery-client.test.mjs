@@ -13,7 +13,7 @@ const appSource = read('app.js');
 const noop = () => {};
 const answer = { sdp: 'v=0', slots: ['answer-slot'] };
 const missing = { code: 'err.joinVoice' };
-const response = (data, status = 200) => new Response(JSON.stringify(data), { status });
+const response = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 const snapshot = (roomId = 'squad') => ({
   account: { id: 'member' }, member: { id: 'member', room: null },
   guild: { id: 'browsed' }, guilds: [{ id: 'browsed' }, { id: 'voice-home' }],
@@ -104,10 +104,11 @@ function section(start, end) {
 function app(fetch) {
   const page = browser();
   page.window.RallyVoxMobile = {};
+  page.banner = {};
   Object.assign(page.context, {
     fetch, snapshot, notify: noop, showAuth: noop,
     render: noop, renderVoice: noop, syncGate: noop, micError: error => { throw error; },
-    $: () => ({ close: noop }), settings: { voiceSounds: false },
+    $: selector => selector === '#reconnecting' ? page.banner : ({ close: noop, classList: { toggle: noop } }), settings: { voiceSounds: false },
   });
   page.run(`
     let state = snapshot();
@@ -341,7 +342,7 @@ test('开口 HTTP 409 触发校准，随后停麦的 409 不触发', async () =>
   page.streams[0].emit('state', snapshot());
   await setImmediate();
   page.voice.mic = { readyState: 'live' };
-  page.run("speak('current', 'F7')");
+  page.run("selected = 'other-chat'; speak('current', 'F7')");
   await setImmediate();
   assert.deepEqual(targets, ['current', null]);
   assert.equal(stateCalls, 1);
@@ -727,3 +728,18 @@ for (const [status, code] of [[409, missing.code], [429, 'err.signalRate'], [503
     assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
   });
 }
+
+test('reconnect banner follows stream loss, recovery and session shutdown', () => {
+  const page = app(async () => response(snapshot(null)));
+  page.run('state = snapshot(null); connectEvents()');
+  assert.equal(page.banner.hidden, true);
+  page.streams[0].emit('state', snapshot(null));
+  page.streams[0].fail();
+  assert.equal(page.banner.hidden, false);
+  page.run('connectEvents(true)');
+  assert.equal(page.banner.hidden, false);
+  page.streams[1].emit('state', snapshot(null));
+  assert.equal(page.banner.hidden, true);
+  page.run('stopRetry()');
+  assert.equal(page.banner.hidden, true);
+});

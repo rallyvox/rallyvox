@@ -406,6 +406,7 @@ export function initDialogs(ctx) {
   const accents = { '#0284c7': 'app.accent.stellar', '#16a34a': 'app.accent.yy', '#0ea5e9': 'app.accent.sky', '#2563eb': 'app.accent.blue', '#7c3aed': 'app.accent.violet', '#db2777': 'app.accent.pink', '#ea580c': 'app.accent.orange', '#0d9488': 'app.accent.teal', '#475569': 'app.accent.graphite' };
   function applyAccent() {
     const color = localStorage.getItem('echo-accent') || ctx.state.guild?.accent || '';
+    document.documentElement.style.setProperty('--on-accent', ctx.onAccent(color));
     if (color) document.documentElement.style.setProperty('--accent', color);
     else document.documentElement.style.removeProperty('--accent');
   }
@@ -961,6 +962,7 @@ export function initDialogs(ctx) {
     // 悬浮窗总开关没有 name,由主文件自己处理(在这里重画会把还没打开浮窗的勾选复位)
     if (!name) return;
     // 界面语言:与顶栏、登录页的一键切换共用一套
+    if (name === 'interfaceScale') return ctx.setScale(value);
     if (name === 'language') return ctx.setLanguage(value);
     // 明暗主题:与顶栏的切换按钮共用一份设置
     if (name === 'theme') {
@@ -1035,6 +1037,7 @@ export function initDialogs(ctx) {
       capturing = null;
       return renderSettings();
     }
+    if (['Tab', 'Enter', 'NumpadEnter', 'Space'].includes(event.code)) return notify(tr('app.key.reserved'));
     assignKey(capturing, event.code);
   }, true);
   // 鼠标中键(1)与后退 / 前进键(3 / 4):这一下的松开与 auxclick 一并拦下,中键不开链接、侧键不后退 / 前进
@@ -1300,7 +1303,7 @@ export function initDialogs(ctx) {
       const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc([...item.name.trim()][0] || '#');
       const info = `${tr('app.guild.number', { number: item.number })} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
       const counts = tr('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
-      return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')}">${face}</span>`
+      return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')};--on-gc:${ctx.onAccent(item.accent)}">${face}</span>`
         + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong></span>`
         + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small>`
         + `${url ? `<button class="text-button admin-url truncate" type="button" data-admin-url="${esc(url)}" title="${esc(tr('app.guild.urlCopy'))}">${esc(url)}</button>` : ''}</div>`
@@ -1394,7 +1397,7 @@ export function initDialogs(ctx) {
     const naming = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-domain]')?.dataset.adminDomain);
     if (naming) return openDomain(naming);
     const item = adminView?.guilds.find(entry => entry.id === event.target.closest('[data-admin-delete]')?.dataset.adminDelete);
-    if (!item || !await ctx.confirmBox(tr('app.guilds.deleteConfirm', { name: item.name }), { danger: true })) return;
+    if (!item || !await ctx.confirmBox(tr('app.guilds.deleteConfirm', { name: item.name }), { danger: true, confirmText: item.name })) return;
     try {
       await api('/api/guilds/delete', { guild: item.id });
       notify(tr('app.guilds.deleted', { name: item.name }));
@@ -1422,7 +1425,7 @@ export function initDialogs(ctx) {
     const button = event.submitter;
     const { item, members } = transfer;
     const member = members.find(entry => entry.id === event.currentTarget.elements.member.value);
-    if (!await ctx.confirmBox(tr('app.admin.transferConfirm', { guild: item.name, name: member.name }), { danger: true })) return;
+    if (!await ctx.confirmBox(tr('app.admin.transferConfirm', { guild: item.name, name: member.name }), { danger: true, confirmText: member.name })) return;
     button.disabled = true;
     try {
       await api('/api/guilds/transfer', { guild: item.id, member: member.id });
