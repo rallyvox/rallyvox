@@ -1,5 +1,5 @@
 export const zh = {
-  'app.ui.discardChanges': 'Discard unsaved changes?',
+  'app.ui.discardChanges': '放弃未保存的修改？',
   'app.accent.blue': '湛蓝',
   'app.accent.custom': '自定义颜色',
   'app.accent.customLabel': '自定义主色',
