@@ -240,6 +240,17 @@ SFU_PUBLIC_IP=<服务器公网 IP>
 - 转发服务把容器内的端口号告诉客户端,宿主机与容器的端口号必须相同。要换端口时改 `.env` 的 `SFU_PORT`,并把 `compose.yaml` 里映射的两边一起改。
 - 工作线程数默认等于 CPU 核数(最多 8),每个线程占一个端口;核数少于 8 时多映射的端口闲置,不影响使用。
 - **Linux 批量收发**:Linux 环境下默认开启 `recvmmsg`/`sendmmsg` 批量 UDP 收发(`SFU_BATCH_IO=1`)并自动提高单轮发送预算,无需额外配置;若在老旧内核或特殊容器里排障,可在 `.env` 中设 `SFU_BATCH_IO=0` 退回逐包模式。
+- **自适应语音(默认开启)**:设 `SFU_ADAPTIVE=0` 可关闭房间分档与指挥压背景。下表普通发言上限按每位收听者计,并受 `SFU_LOUDEST`(默认 4)封顶;指挥/优先发言占独立槽位不计入该上限:
+
+  | 频道人数 | 上行目标码率 | 协商封包时长 | 普通并发路数 |
+  | --- | --- | --- | --- |
+  | 50 人以下 | 40 kbps | 20 ms | 6 |
+  | 50–149 人 | 32 kbps | 20 ms | 4 |
+  | 150 人及以上 | 24 kbps | 40 ms | 3 |
+
+  人数达到阈值立即升档,分别降至 135 人以下、45 人以下时才降档(防抖迟滞)。码率实时动态切换;指挥、频道管理者与持「优先发言」能力成员保底 32 kbps。优先发言期间及最后一条有效语音包(`>= -60 dBov` 或无音量扩展头)结束后 300 ms 内,`SFU_DUCK_LOUDEST=2`(范围 0–`SFU_LOUDEST`)会进一步压缩普通背景并发路数。
+- **公网出口带宽软预算(`SFU_EGRESS_MBPS`,可选)**:跨全部工作线程共享,单位为十进制 Mbps(默认 `0` 关闭),无需开启高负载保护即可独立工作。出口速率达到预算 90% 时优先缩减高并发繁忙频道的普通路数,稳定降至 75% 以下后逐步恢复;指挥/优先发言始终豁免。
+- **升级提示**:默认 `SFU_LOUDEST=4` 对小房间同样生效;高负载保护与出口带宽预算共用 `SFU_FLEET_MIN_LOUDEST`(默认 1,自动夹紧在 0–`SFU_LOUDEST`)。升级后请刷新已打开的浏览器标签页以启用最新动态码率与状态同步逻辑。
 - **高负载保护模式(`SFU_FLEET_PROTECT`,可选)**:默认关闭(`0`)。面对数百人高并发抢话或服务器 CPU 吃紧时,可在 `.env` 中加入以下配置并重启生效:
 
   ```ini
@@ -475,7 +486,8 @@ docker compose up -d
 ## 五、运行状态与排查
 
 - 在「社区设置 → 外部对接与推送 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
-- `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志(包含 `rxCalls`/`txCalls` 批量收发调用次数,以及高负载保护的 `fleetProtect`、`protectLevel`、`protectRooms`、`protectDrops`、`cmdIngressSaved`)。
+- 每个工作线程统计的 `txBytes` 为最近约 5 秒窗口内成功发送的 UDP 载荷总字节数(不含 IP/UDP 头);`egressBps` 为最近约 100 ms 估算的含头出口字节率(字节/秒,每包按 IPv4+UDP 加 28 字节估算,带宽预算按 500 ms 滑动平均汇总);`egressLimited` 表示开启出口预算后当前处于带宽压力或存在降档房间。
+- `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志(包含 `rxCalls`/`txCalls` 批量收发调用次数、`txBytes`/`egressBps`/`egressLimited`,以及高负载保护的 `fleetProtect`、`protectLevel`、`protectRooms`、`protectDrops`、`cmdIngressSaved`)。
 - 日志:`journalctl -u rallyvox`;自动更新记录:`journalctl -u rallyvox-pull`。
 
 ## 六、300 人上线前真机验收清单
