@@ -484,7 +484,7 @@ docker compose up -d
 ## 5. Monitoring & Troubleshooting
 
 - Create a read-only Bot API token with only `ops:read` under **Community settings → Integrations → API tokens** and poll `GET /api/v1/diagnostics` for online counts, SFU status/stats, backup health, config warnings (`checks`), and recent runtime errors (see [BOT-API.en.md](BOT-API.en.md) §3.7). It contains zero secrets, member names, or chat content.
-- Each worker reports `txBytes` as successful UDP payload bytes in each roughly 5-second window, excluding IP and UDP headers. `egressBps` is the latest roughly 100 ms rate in bytes per second, including an estimated 28 bytes per packet for IPv4 and UDP. The budget uses a 500 ms moving average of the combined rate. `egressLimited` indicates budget pressure or a reduced room limit while the budget is enabled.
+- Each worker reports `txBytes` as successful UDP payload bytes in each roughly 5-second window, excluding IP and UDP headers. `egressBps` is the latest roughly 100 ms rate in bytes per second (not bits per second; multiply by 8 / 1,000,000 for Mbps), including an estimated 28 bytes per packet for IPv4 and UDP. The budget uses a 500 ms moving average of the combined rate. `egressLimited` indicates budget pressure or a reduced room limit while the budget is enabled.
 - Set `SFU_STATS=1` to log SFU packet rates every 5 seconds (including `rxCalls`/`txCalls` batch syscall counts and high-load protection counters `fleetProtect`, `protectLevel`, `protectRooms`, `protectDrops`, and `cmdIngressSaved`).
 - Systemd logs: `journalctl -u rallyvox` and `journalctl -u rallyvox-docker-pull`.
 

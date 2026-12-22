@@ -486,7 +486,7 @@ docker compose up -d
 ## 五、运行状态与排查
 
 - 在「社区设置 → 外部对接与推送 → 外部接口令牌」建一个只勾「只读运维诊断」的令牌,请求 `GET /api/v1/diagnostics` 可看到在线人数、转发服务与备份状态、配置告警(`checks`)和最近的运行错误,字段见 [BOT-API.md](BOT-API.md) 3.7。响应里没有任何密钥、成员信息或聊天内容,可以接监控面板。
-- 每个工作线程统计的 `txBytes` 为最近约 5 秒窗口内成功发送的 UDP 载荷总字节数(不含 IP/UDP 头);`egressBps` 为最近约 100 ms 估算的含头出口字节率(字节/秒,每包按 IPv4+UDP 加 28 字节估算,带宽预算按 500 ms 滑动平均汇总);`egressLimited` 表示开启出口预算后当前处于带宽压力或存在降档房间。
+- 每个工作线程统计的 `txBytes` 为最近约 5 秒窗口内成功发送的 UDP 载荷总字节数(不含 IP/UDP 头);`egressBps` 为最近约 100 ms 估算的含头出口字节率(字节/秒,非比特/秒;乘以 8 / 1,000,000 换算为 Mbps,每包按 IPv4+UDP 加 28 字节估算,带宽预算按 500 ms 滑动平均汇总);`egressLimited` 表示开启出口预算后当前处于带宽压力或存在降档房间。
 - `SFU_STATS=1` 让服务端每 5 秒把转发服务的收发包统计打到日志(包含 `rxCalls`/`txCalls` 批量收发调用次数、`txBytes`/`egressBps`/`egressLimited`,以及高负载保护的 `fleetProtect`、`protectLevel`、`protectRooms`、`protectDrops`、`cmdIngressSaved`)。
 - 日志:`journalctl -u rallyvox`;自动更新记录:`journalctl -u rallyvox-pull`。
 
