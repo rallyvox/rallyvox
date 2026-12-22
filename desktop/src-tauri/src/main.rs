@@ -543,11 +543,11 @@ mod win_probe {
     }
 
     unsafe fn on_sta(origin: &str, dir: &Path, exiting: &AtomicBool, reply: tauri::async_runtime::Sender<Outcome>) -> Result<()> {
-        let deadline = Instant::now() + PROBE_TIMEOUT;
+        let init_deadline = Instant::now() + Duration::from_secs(30);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let result = CreateWindowExW(Default::default(), w!("STATIC"), PCWSTR::null(), WS_POPUP,
             0, 0, 1, 1, None, None, None, None).and_then(|hwnd| {
-            let result = create(hwnd, origin, dir, deadline, exiting, reply);
+            let result = create(hwnd, origin, dir, init_deadline, exiting, reply);
             DestroyWindow(hwnd)?;
             result
         });
@@ -555,14 +555,14 @@ mod win_probe {
         result
     }
 
-    unsafe fn create(hwnd: HWND, origin: &str, dir: &Path, deadline: Instant, exiting: &AtomicBool,
+    unsafe fn create(hwnd: HWND, origin: &str, dir: &Path, init_deadline: Instant, exiting: &AtomicBool,
                      reply: tauri::async_runtime::Sender<Outcome>) -> Result<()> {
         let (tx, rx) = mpsc::channel();
         let ready = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |status, env| {
             tx.send(status.and_then(|_| env.ok_or(E_POINTER.into()))).map_err(|_| E_ABORT.into())
         }));
         CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(dir.as_os_str()), None, &ready)?;
-        let env = wait(rx, deadline, exiting)??;
+        let env = wait(rx, init_deadline, exiting)??;
         // 系统策略可能覆盖用户数据目录,绝不在共享配置下创建控制器。
         let mut folder = PWSTR::null();
         env.cast::<ICoreWebView2Environment7>()?.UserDataFolder(&mut folder)?;
@@ -580,8 +580,8 @@ mod win_probe {
             tx.send(status.and_then(|_| controller.ok_or(E_POINTER.into()))).map_err(|_| E_ABORT.into())
         }));
         env.CreateCoreWebView2Controller(hwnd, &ready)?;
-        let controller = wait(rx, deadline, exiting)??;
-        let result = fetch(&controller, env.clone(), origin, deadline, exiting);
+        let controller = wait(rx, init_deadline, exiting)??;
+        let result = fetch(&controller, env.clone(), origin, Instant::now() + PROBE_TIMEOUT, exiting);
         // 初始化失败时发送端随栈释放,接收端立即返回 unreachable。取数结束后清理不再影响结果。
         let _ = reply.try_send(result.unwrap_or_else(|error| {
             eprintln!("WebView2 预检失败:{error}");
