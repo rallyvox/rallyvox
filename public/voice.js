@@ -90,6 +90,8 @@ export class Voice {
     this.volumes = new Map(Object.entries(JSON.parse(localStorage.getItem('echo-volumes') || '{}')));
     // 全局输出音量(0~3)、麦克风增益(0~2);boosts 记着每个播放元素的放大支路(见 applyVolume)
     this.masterVolume = 1;
+    this.contextSink = '';
+    this.sinkGeneration = 0;
     this.micGain = 1;
     this.boosts = new Map();
     // 压音:ducking 是本地开关,ducked 是此刻是否在压音,priorityIds 是不被压的那几位(见 updateDuck)
@@ -266,7 +268,7 @@ export class Voice {
     const effective = Math.min(3, (this.masterVolume ?? 1) * (this.volumes.get(id) ?? 1));
     const context = this.audioContext;
     // 放大的前提:上下文在运行(否则会没声音);选了非默认扬声器时上下文也得能切过去(否则放大后的声音从默认扬声器出来)
-    const boosted = !muted && effective > 1 && context?.state === 'running' && (!this.outputId || 'setSinkId' in AudioContext.prototype);
+    const boosted = !muted && effective > 1 && context?.state === 'running' && this.contextSink === (this.outputId || '');
     let boost = this.boosts.get(audio);
     if (boosted && !boost) {
       if (!this.limiter) {
@@ -633,6 +635,7 @@ export class Voice {
       this.micDefaultKey = defaultKey;
       this.micUsingFallback = usingFallback;
       this.mic = mic;
+      this.onMicReady?.();
       this.mic.enabled = false;
       // 提示音用的上下文,开麦时确保已唤醒
       this.resumeAudio();
@@ -1031,15 +1034,54 @@ export class Voice {
 
   // 扬声器输出设备:已有和之后新建的播放元素都切过去;空字符串为系统默认
   setOutput(deviceId) {
-    this.outputId = deviceId;
-    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio), this.testAudio]) if (audio) this.applySink(audio);
-    this.audioContext?.setSinkId?.(deviceId).catch(error => console.warn('提示音输出设备切换失败', error));
-    // 能不能走放大支路与选的扬声器有关(见 applyVolume)
+    const next = deviceId || '';
+    if (next === (this.outputId || '') && this.outputId !== undefined) return;
+    this.outputId = next;
+    const gen = ++this.sinkGeneration;
+    for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio), this.testAudio]) if (audio) this.applySink(audio, gen);
+    this.applyContextSink(gen);
     this.route();
   }
 
-  applySink(audio) {
-    if (this.outputId !== undefined && audio.setSinkId) audio.setSinkId(this.outputId).catch(error => console.warn('输出设备切换失败', error));
+  applySink(audio, gen = this.sinkGeneration) {
+    if (this.outputId === undefined || !audio.setSinkId) return;
+    const target = this.outputId || '';
+    const current = () => this.sinkGeneration === gen && (this.slotAudios.includes(audio)
+      || this.testAudio === audio || [...this.peers.values()].some(peer => peer.audio === audio));
+    audio.setSinkId(target).then(() => {
+      if (current()) audio.play?.().catch(() => {});
+    }, error => {
+      if (!current()) return;
+      console.warn('Audio output switch failed', error);
+      if (target) {
+        this.onOutputFallback?.(target);
+        this.setOutput('');
+      }
+    });
+  }
+
+  applyContextSink(gen = this.sinkGeneration) {
+    if (!this.audioContext) return;
+    const target = this.outputId || '';
+    // A superseded switch can still move the context off its last confirmed sink.
+    if (this.contextSinkPending) this.contextSink = null;
+    if (this.contextSink === target) return;
+    if (!this.audioContext.setSinkId) {
+      this.route();
+      return;
+    }
+    this.contextSinkPending = true;
+    this.audioContext.setSinkId(target).then(() => {
+      if (this.sinkGeneration !== gen) return;
+      this.contextSinkPending = false;
+      this.contextSink = target;
+      this.route();
+    }, error => {
+      if (this.sinkGeneration !== gen) return;
+      this.contextSinkPending = false;
+      console.warn('AudioContext sink switch failed', error);
+      this.route();
+    });
   }
 
   resumeAudio() {
@@ -1048,7 +1090,7 @@ export class Voice {
       this.audioContext = new AudioContext();
       // 上下文被挂起或恢复时重算一次:放大支路只在它运行时才能用,停了要立刻退回播放元素出声
       this.audioContext.onstatechange = () => this.route();
-      if (this.outputId) this.audioContext.setSinkId?.(this.outputId).catch(error => console.warn('提示音输出设备切换失败', error));
+      this.applyContextSink();
     }
     this.audioContext.resume().catch(() => {});
     // 降噪链在另一个上下文里:它被浏览器挂起时麦克风会没声音,一并唤醒
@@ -1090,6 +1132,7 @@ export class Voice {
     sfu.sender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
     for (let i = 0; i < this.state.sfu; i++) {
       const audio = document.createElement('audio');
+      audio.muted = true;
       audio.autoplay = true;
       audio.srcObject = new MediaStream([pc.addTransceiver('audio', { direction: 'recvonly' }).receiver.track]);
       audio.dataset.slot = i;

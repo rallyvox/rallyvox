@@ -1071,6 +1071,9 @@ export function initDialogs(ctx) {
     if (name === 'ducking') voice.setDucking(settings.ducking = event.target.checked);
     if (name === 'keepAwake') voice.setKeepAwake(settings.keepAwake = event.target.checked);
     if (name === 'audioOut') {
+      deviceRun++;
+      seenSavedOutput = false;
+      failedOutputId = '';
       settings.audioOut = value;
       voice.setOutput(value);
     }
@@ -1253,8 +1256,36 @@ export function initDialogs(ctx) {
   // 输入 / 输出设备:未授权麦克风时浏览器可能不给设备名,按序号显示;不支持切换输出设备的浏览器隐藏扬声器选项
   const canPickOutput = 'setSinkId' in HTMLMediaElement.prototype;
   $('#audio-out-field').hidden = !canPickOutput;
+  let deviceRun = 0;
+  let seenSavedOutput = false;
+  let failedOutputId = '';
+  async function scanDevices() {
+    const run = ++deviceRun;
+    const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []) || [];
+    if (run === deviceRun) return devices;
+  }
+  async function syncOutputDevice(devices) {
+    if (!canPickOutput || !settings.audioOut) return;
+    devices ??= await scanDevices();
+    if (!devices) return;
+    const real = devices.filter(item => item.kind === 'audiooutput' && item.deviceId && !['default', 'communications'].includes(item.deviceId));
+    if (real.some(item => item.deviceId === settings.audioOut)) {
+      seenSavedOutput = true;
+      if (failedOutputId !== settings.audioOut) voice.setOutput(settings.audioOut);
+    } else if (real.length || seenSavedOutput) {
+      voice.setOutput('');
+    }
+  }
+  voice.onOutputFallback = id => { failedOutputId = id; };
+  voice.onMicReady = () => {
+    failedOutputId = '';
+    syncOutputDevice();
+  };
+  syncOutputDevice();
   async function renderDevices() {
-    const devices = await navigator.mediaDevices?.enumerateDevices() || [];
+    const devices = await scanDevices();
+    if (!devices) return;
+    syncOutputDevice(devices);
     const fill = (select, kind, label, value) => {
       const list = devices.filter(item => item.kind === kind && item.deviceId && !['default', 'communications'].includes(item.deviceId));
       const def = devices.find(item => item.kind === kind && item.deviceId === 'default');
@@ -1270,7 +1301,9 @@ export function initDialogs(ctx) {
     if (canPickOutput) fill(form.elements.audioOut, 'audiooutput', 'app.voice.speakerN', settings.audioOut);
   }
   navigator.mediaDevices?.addEventListener('devicechange', () => {
+    failedOutputId = '';
     if ($('#settings-dialog').open) renderDevices();
+    else syncOutputDevice();
     scheduleMicRecovery();
   });
 

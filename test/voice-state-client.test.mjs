@@ -129,6 +129,7 @@ for (const older of [false, true]) {
 
 test('first mic test denial shows recovery help and retry succeeds after permission is granted', async () => {
   const permission = { state: 'prompt' };
+  let micReady = 0;
   const tracks = [];
   let attempts = 0;
   function track() {
@@ -167,6 +168,7 @@ test('first mic test denial shows recovery help and retry succeeds after permiss
   row.classList = { toggle(key, enabled) { row[key] = enabled; } };
   const voice = run('const voice = new Voice(() => {}, () => {}); voice');
   Object.assign(voice, {
+    onMicReady: () => micReady++,
     preloadChain: noop, resumeAudio: noop, buildChain: async () => ({ track: track(), chain: null }),
   });
   run(section(dialogs, 'const startMicTest =', 'async function reacquireMic()'), 'public/app/dialogs.js');
@@ -176,6 +178,7 @@ test('first mic test denial shows recovery help and retry succeeds after permiss
   await assert.rejects(voice.micPending, { name: 'NotAllowedError' });
   await setImmediate();
   function assertDenied() {
+    assert.equal(micReady, 0);
     assert.equal(dialog.open, true);
     assert.match($('#mic-steps').innerHTML, /app.mic.browser1/);
     assert.match($('#mic-steps').innerHTML, /app.mic.retryStep/);
@@ -201,6 +204,7 @@ test('first mic test denial shows recovery help and retry succeeds after permiss
   await $('#mic-retry').onclick();
   await setImmediate();
   assert.equal(attempts, 3);
+  assert.equal(micReady, 1);
   assert.equal(dialog.open, false);
   assert.equal(row.denied, false);
   assert.equal($('#mic-permission span').textContent, 'app.mic.state.granted');
@@ -334,4 +338,235 @@ test('reconnecting an SFU peer retries a previously rejected bitrate once', asyn
   }
   assert.equal(attempts, 2);
   assert.equal(peer.bitrate, 24000);
+});
+
+function outputVoice(globals = {}) {
+  const { run } = page({ window: {}, ...globals });
+  const voice = run('new Voice(() => {}, () => {})');
+  voice.route = noop;
+  return voice;
+}
+
+test('switching output resumes playback once after the sink resolves', async () => {
+  const voice = outputVoice();
+  const pending = Promise.withResolvers();
+  const calls = [];
+  voice.testAudio = {
+    setSinkId(id) { calls.push(id); return pending.promise; },
+    async play() { calls.push('play'); },
+  };
+  voice.setOutput('chat-id');
+  assert.deepEqual(calls, ['chat-id']);
+  pending.resolve();
+  await setImmediate();
+  voice.setOutput('chat-id');
+  await setImmediate();
+  assert.deepEqual(calls, ['chat-id', 'play']);
+});
+
+test('a rejected output resets every sink once even if the default also fails', async () => {
+  const voice = outputVoice();
+  const sinks = Array.from({ length: 4 }, () => ({
+    calls: [],
+    async setSinkId(id) {
+      this.calls.push(id);
+      throw new Error('unavailable');
+    },
+  }));
+  voice.slotAudios.push(sinks[0]);
+  voice.peers.set('peer', { audio: sinks[1] });
+  voice.testAudio = sinks[2];
+  voice.audioContext = sinks[3];
+  voice.setOutput('bad-id');
+  await setImmediate();
+  assert.equal(voice.outputId, '');
+  for (const sink of sinks) assert.deepEqual(sink.calls, ['bad-id', '']);
+});
+
+test('a late output rejection cannot reset a newer selection', async () => {
+  const voice = outputVoice();
+  const pending = Promise.withResolvers();
+  voice.testAudio = { setSinkId: id => id === 'old' ? pending.promise : Promise.resolve() };
+  voice.setOutput('old');
+  voice.setOutput('chat-id');
+  pending.reject(new Error('disconnected'));
+  await setImmediate();
+  assert.equal(voice.outputId, 'chat-id');
+});
+
+test('removed playback elements cannot reset output or resume playback', async () => {
+  const voice = outputVoice();
+  const pending = Promise.withResolvers();
+  let plays = 0;
+  voice.slotAudios.push({ setSinkId: () => pending.promise });
+  voice.testAudio = { setSinkId: async () => {}, async play() { plays++; } };
+  voice.setOutput('chat-id');
+  voice.slotAudios.pop();
+  voice.testAudio = null;
+  pending.reject(new Error('removed'));
+  await setImmediate();
+  assert.equal(voice.outputId, 'chat-id');
+  assert.equal(plays, 0);
+});
+
+test('boost follows confirmed context switches including resets to default', async () => {
+  const voice = outputVoice();
+  const calls = [];
+  let pending;
+  voice.audioContext = {
+    state: 'running',
+    setSinkId(id) {
+      calls.push(id);
+      pending = Promise.withResolvers();
+      return pending.promise;
+    },
+  };
+  voice.masterVolume = 2;
+  const audio = {};
+  voice.boosts.set(audio, { target: 0, gain: { gain: { setTargetAtTime: noop } } });
+  voice.route = () => voice.applyVolume(audio, 'speaker', false);
+  voice.setOutput('chat-id');
+  assert.equal(audio.muted, false);
+  pending.reject(new Error('unsupported'));
+  await setImmediate();
+  assert.equal(voice.contextSink, '');
+  assert.equal(audio.muted, false);
+  assert.equal(audio.volume, 1);
+  assert.equal(voice.outputId, 'chat-id');
+
+  voice.setOutput('');
+  voice.setOutput('chat-id');
+  pending.resolve();
+  await setImmediate();
+  assert.equal(voice.contextSink, 'chat-id');
+  assert.equal(audio.muted, true);
+  voice.setOutput('');
+  assert.equal(audio.muted, false);
+  pending.reject(new Error('reset failed'));
+  await setImmediate();
+  assert.equal(voice.contextSink, 'chat-id');
+  assert.equal(audio.muted, false);
+
+  voice.setOutput('chat-id');
+  voice.setOutput('');
+  assert.equal(audio.muted, false);
+  pending.resolve();
+  await setImmediate();
+  assert.equal(voice.contextSink, '');
+  assert.equal(audio.muted, true);
+  assert.deepEqual(calls, ['chat-id', 'chat-id', '', '']);
+});
+
+test('SFU slots are muted before sink selection and attachment', async () => {
+  const attached = [];
+  const voice = outputVoice({
+    RTCPeerConnection: class {
+      addTransceiver() { return { sender: { replaceTrack: async () => {} }, receiver: { track: {} } }; }
+      createOffer() { return { sdp: 'v=0' }; }
+      setLocalDescription(offer) { this.localDescription = offer; }
+      setRemoteDescription() {}
+    },
+    MediaStream: class {},
+    document: {
+      createElement: () => ({ dataset: {} }),
+      body: { append: audio => attached.push(audio.muted) },
+    },
+  });
+  delete voice.route;
+  voice.state = { sfu: 16, voice: { guildId: 'other' } };
+  voice.send = async () => ({ sdp: 'v=0', slots: ['speaker'] });
+  voice.applySink = audio => assert.equal(audio.muted, true);
+  await voice.joinSfu();
+  assert.deepEqual(attached, Array(16).fill(true));
+  assert.equal(voice.slotAudios[0].muted, false);
+  assert.ok(voice.slotAudios.slice(1).every(audio => audio.muted));
+});
+
+const chat = [{ kind: 'audiooutput', deviceId: 'chat-id' }];
+
+function outputDialog(mediaDevices, voice) {
+  const settings = { audioOut: 'chat-id' };
+  const { $, run } = page({
+    settings, navigator: { mediaDevices }, scheduleMicRecovery: noop, voice,
+    HTMLMediaElement: class { setSinkId() {} }, Option: class {},
+  });
+  const audioOut = { replaceChildren(...options) { this.options = options; } };
+  $('#settings-form').elements = { audioIn: { replaceChildren: noop }, audioOut };
+  run(section(dialogs, 'const canPickOutput =', '  let adminSection ='), 'public/app/dialogs.js');
+  return { $, settings, audioOut, render: () => run('renderDevices()') };
+}
+
+test('redacted startup scans preserve the saved output until a real device is listed', async () => {
+  for (const devices of [[], ...['', 'default', 'communications'].map(deviceId => [{ kind: 'audiooutput', deviceId }])]) {
+    const media = new EventTarget();
+    media.enumerateDevices = async () => devices;
+    const outputs = [];
+    outputDialog(media, { setOutput: id => outputs.push(id) });
+    await setImmediate();
+    assert.deepEqual(outputs, []);
+    media.enumerateDevices = async () => [{ kind: 'audiooutput', deviceId: 'game-id' }];
+    media.dispatchEvent(new Event('devicechange'));
+    await setImmediate();
+    assert.deepEqual(outputs, ['']);
+  }
+});
+
+test('mic grant retries a failed output once and device changes recover after unplug', async () => {
+  const media = new EventTarget();
+  let devices = [];
+  media.enumerateDevices = async () => devices;
+  const voice = outputVoice();
+  const calls = [];
+  voice.testAudio = {
+    async setSinkId(id) {
+      calls.push(id);
+      if (calls.length === 1) throw new Error('permission required');
+    },
+  };
+  const { render, settings } = outputDialog(media, voice);
+  voice.setOutput(settings.audioOut);
+  await setImmediate();
+  devices = chat;
+  await render();
+  await render();
+  assert.deepEqual(calls, ['chat-id', '']);
+  voice.onMicReady();
+  await setImmediate();
+  assert.equal(voice.outputId, 'chat-id');
+  devices = [];
+  media.dispatchEvent(new Event('devicechange'));
+  await setImmediate();
+  assert.equal(voice.outputId, '');
+  devices = chat;
+  media.dispatchEvent(new Event('devicechange'));
+  await setImmediate();
+  assert.equal(settings.audioOut, 'chat-id');
+  assert.deepEqual(calls, ['chat-id', '', 'chat-id', '', 'chat-id']);
+});
+
+test('open settings reuse the latest scan and ignore a stale startup result', async () => {
+  const media = new EventTarget();
+  const pending = Promise.withResolvers();
+  let scans = 0;
+  media.enumerateDevices = async () => ++scans === 1 ? pending.promise : chat;
+  const outputs = [];
+  const { $ } = outputDialog(media, { setOutput: id => outputs.push(id) });
+  $('#settings-dialog').open = true;
+  media.dispatchEvent(new Event('devicechange'));
+  await setImmediate();
+  pending.resolve([]);
+  await setImmediate();
+  assert.equal(scans, 2);
+  assert.deepEqual(outputs, ['chat-id']);
+});
+
+test('settings render the default option when device enumeration is unavailable or fails', async () => {
+  const media = new EventTarget();
+  media.enumerateDevices = async () => { throw new Error('unavailable'); };
+  for (const source of [undefined, media]) {
+    const { render, audioOut } = outputDialog(source, { setOutput: assert.fail });
+    await render();
+    assert.equal(audioOut.options.length, 1);
+    assert.equal(audioOut.value, '');
+  }
 });
