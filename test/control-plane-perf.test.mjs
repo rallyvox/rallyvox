@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { openStore } from '../store.mjs';
 import child from 'node:child_process';
 import { once } from 'node:events';
 import { rmSync } from 'node:fs';
@@ -11,6 +12,7 @@ const dir = tempDir();
 delete process.env.DATA_FILE;
 Object.assign(process.env, { DATA_DIR: dir, BACKUP_INTERVAL_HOURS: '0', OWNER_CODE: ownerCode, SFU_BIN: process.execPath, SFU_SLOTS: '3' });
 const core = await import('../server/core.mjs');
+const { routes: chat } = await import('../server/chat.mjs');
 const sfu = await import('../server/sfu.mjs');
 const { handleBot } = await import('../server/integrations.mjs');
 const { routes } = await import('../server/rooms.mjs');
@@ -46,6 +48,50 @@ beforeEach(() => {
     users: members.map(({ userId: id }) => ({ id, name: id, sessions: [] })),
     memberships: [...members, membership('b', { id: 'other:b', guildId: 'other', joinedAt: 1 })] });
 });
+test('read receipts update one stored document without replacing collection or guild indexes', () => {
+  const { users, memberships } = core.data;
+  const g = guild();
+  const other = memberIn('other', 'b');
+  const stream = connect('b', 'other');
+  const read = (room, at) => {
+    const res = response();
+    chat['/api/read']({ res, input: { room, at }, actor: member('b'), g });
+    assert.deepEqual(res.data, { ok: true });
+  };
+  read('lobby', 20);
+  read('lobby', 10);
+  read('dm:a:b', 30);
+  assert.deepEqual(stream.events('patch').at(-1).set.reads, { 'dm:a:b': 30 });
+  assert.equal(core.data.users, users);
+  assert.equal(core.data.memberships, memberships);
+  assert.equal(guild().memberById, g.memberById);
+  assert.deepEqual(member('b').reads, { lobby: 20, 'dm:a:b': 30 });
+  assert.deepEqual(other.reads, { 'dm:a:b': 30 });
+  const reopened = openStore(dir);
+  const loaded = reopened.load();
+  reopened.close();
+  assert.deepEqual(loaded.users.find(item => item.id === 'b').dmRead, { 'dm:a:b': 30 });
+  assert.deepEqual(loaded.memberships.find(item => item.id === 'default:b').read, { lobby: 20 });
+  assert.equal(loaded.memberships.find(item => item.id === 'other:b').read, undefined);
+});
+
+test('failed room and DM cursor writes leave owners, views and streams unchanged', t => {
+  const actor = member('b');
+  const other = memberIn('other', 'b');
+  const stream = connect('b');
+  const before = structuredClone(core.data);
+  const reads = actor.reads;
+  t.mock.method(core.store, 'saveRead', () => { throw new Error('write failed'); });
+  for (const room of ['lobby', 'dm:a:b']) {
+    assert.throws(() => chat['/api/read']({ res: response(), input: { room, at: 10 }, actor, g: guild() }), /write failed/);
+  }
+  assert.deepEqual(core.data, before);
+  assert.equal(actor.reads, reads);
+  assert.deepEqual(actor.reads, {});
+  assert.deepEqual(other.reads, {});
+  assert.deepEqual(stream.events('patch'), []);
+});
+
 afterEach(() => {
   streams.clear();
   presence.clear();

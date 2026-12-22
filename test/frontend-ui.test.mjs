@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { en, zh } from '../public/i18n.js';
+import { en, zh, escapeHtml } from '../public/i18n.js';
 
 const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
 const app = read('app.js');
@@ -106,9 +106,9 @@ test('corrupt storage and non-JSON proxy responses recover cleanly', async () =>
 });
 
 test('role tooltip escapes custom names exactly once', () => {
-  const icon = runInNewContext(['const esc =', 'const roleText =', 'const roleTitle =', 'const roleIcon =']
+  const icon = runInNewContext(['const roleText =', 'const roleTitle =', 'const roleIcon =']
     .map(start => section(start, '\n')).join('\n') + '\nroleIcon', {
-    state: { guild: { roleNames: { admin: 'A & B' } } }, roles: { admin: {} }, roleMark: () => '',
+    esc: escapeHtml, state: { guild: { roleNames: { admin: 'A & B' } } }, roles: { admin: {} }, roleMark: () => '',
   });
   assert.match(icon({ role: 'admin' }), /title="A &amp; B" aria-label="A &amp; B"/);
 });

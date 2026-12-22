@@ -2,21 +2,21 @@ import { badgeGroupOf, canAssignAnyGroup, canManageQueue, canManageRoom, canOutr
 import { canPlaceRoom, guildEntryUrl, holdsReception, maxRoomDepth, roomDepth, sortRooms } from './model.js';
 import { assignable, canChangeRole, canDeleteMessage, canDeleteRoom, canEnter, canHear, canSeeCounts, canSeeTotal, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canShoutTo, canSpeakIn, guestCanTalk, hubCookie, isPrioritySpeaker, localizedInitialRooms, isGlobal, isMutedIn, manages, modes, rank, readHubGuilds, roles } from './model.js';
 import { activeSeconds, canUseNameColor, hoursToNext, levelIcons, nameColors } from './model.js';
-import { currentLanguage, t, termFor, translatePage } from './i18n.js';
+import { currentLanguage, escapeHtml as esc, trh as translateHtml, t, termFor, translatePage } from './i18n.js';
 import { setupTerms, termPresets } from './i18n/html.js';
 import { Voice, probeVoice, voiceDebug, voicePosition } from './voice.js';
 import { applyOverlayStyle, avatarInitial, avatarStyle, gameName, overlayDefaults, overlayHtml, setHtml } from './overlay-view.js';
-import { initDialogs } from './app/dialogs.js';
+import { finishSave, guardDialog, initDialogs, isDirty, trackForm } from './app/dialogs.js';
 import { initComposer } from './app/composer.js';
 import { initAlerts } from './app/alerts.js';
 import { initIntegrations } from './app/integrations.js';
 import { initMobile } from './app/mobile.js';
 
 const $ = selector => document.querySelector(selector);
-const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 let lang = currentLanguage();
 let state = { label: t(lang, 'guild.defaultName'), member: null };
 const tr = (key, params) => t(lang, key, { term: termFor(lang, state.guild), ...params });
+const trh = (key, params) => translateHtml(lang, key, { term: termFor(lang, state.guild), ...params });
 // 身份显示名:本社区的自定义名(只随登录后的本社区快照下发 guild.roleNames,切社区即切换)优先,没设回退中英词典;
 // short 取简称,OW / VP / MA / CA / CA2 这类代号不被自定义名替换。返回已转义的文本,可直接拼进 HTML
 const roleText = (role, short) => (short && roles[role].short !== roles[role].name ? tr(roles[role].short) : state.guild?.roleNames?.[role] || tr(roles[role].name));
@@ -260,7 +260,7 @@ const targetItems = (list, prefix) => list.map(room => {
 // 多选可去的频道:已选的人里至少一人能移进去
 const bulkTargets = () => rooms().filter(room => [...selectedMembers].some(id => dropFits(members().find(member => member.id === id), room)));
 // 多选移人的目标频道菜单:[标题, 选项](右键菜单与工具条共用)
-const bulkMenu = () => [tr('app.member.bulkMoveTitle', { count: selectedMembers.size }), targetItems(bulkTargets(), 'bulk-to-')];
+const bulkMenu = () => [trh('app.member.bulkMoveTitle', { count: selectedMembers.size }), targetItems(bulkTargets(), 'bulk-to-')];
 // 「移动本频道成员至…」可去的频道:本频道里可调动的成员至少一人能调过去
 const moveAllTargets = room => {
   const movable = members().filter(member => member.room === room.id && canMoveMember(member));
@@ -281,7 +281,7 @@ const groupBadge = member => {
 };
 const roleIcon = member => `<span class="role-icon" style="--badge:${roles[member.role].color}" title="${esc(roleTitle(member))}" aria-label="${esc(roleTitle(member))}">${roleMark(member.role)}</span>`;
 // 临时访客:频道树与成员列表里的短标签,悬停给到期时间
-const tempTag = member => (member.temp ? `<span class="mode-tag" title="${esc(tr('app.temp.tagTip', { time: new Intl.DateTimeFormat(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(member.temp.expiresAt) }))}">${tr('app.temp.tag')}</span>` : '');
+const tempTag = member => (member.temp ? `<span class="mode-tag" title="${trh('app.temp.tagTip', { time: new Intl.DateTimeFormat(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(member.temp.expiresAt) })}">${tr('app.temp.tag')}</span>` : '');
 const mutedMark = (member, room) => ((room ? isMutedIn(member, room, rooms()) : member.muted || member.mutedIn?.length) ? `<span class="muted-mark" title="${tr('app.member.muted')}" aria-label="${tr('app.member.muted')}">${icon('chat-off')}</span>` : '');
 // 闭麦 / 闭听小标:闭听优先只显示一个;本人按本机状态即时显示,不等推送回来
 function voiceStateMark(member) {
@@ -313,14 +313,14 @@ function nameHtml(member, cls = '', game = false, plain = false) {
 }
 // 等级图标:冠 / 日 / 月 / 星
 function levelHtml(member, full = false) {
-  const label = tr('app.profile.levelNumber', { level: member.level || 0 });
+  const label = trh('app.profile.levelNumber', { level: member.level || 0 });
   if (!member.level) return full ? `<span class="lv">${label}</span>` : '';
   const icons = levelIcons(member.level);
   const marks = [['crown', '♛'], ['sun', '☀'], ['moon', '☾'], ['star', '★']].map(([key, mark]) => `<i class="lv-${key}">${mark.repeat(icons[key])}</i>`).join('');
-  return `<span class="lv" title="${tr('app.profile.level', { level: member.level, hours: Math.floor(member.voiceSeconds / 3600) })}">${full ? `${label} ` : ''}${marks}</span>`;
+  return `<span class="lv" title="${trh('app.profile.level', { level: member.level, hours: Math.floor(member.voiceSeconds / 3600) })}">${full ? `${label} ` : ''}${marks}</span>`;
 }
 // 活跃黄点:近 7 天语音在线满 3 小时
-const activeDot = member => (member.active ? `<span class="active-dot" title="${tr('app.profile.activeHint', { hours: activeSeconds / 3600 })}" aria-label="${tr('app.profile.active')}"></span>` : '');
+const activeDot = member => (member.active ? `<span class="active-dot" title="${trh('app.profile.activeHint', { hours: activeSeconds / 3600 })}" aria-label="${tr('app.profile.active')}"></span>` : '');
 const icon = (name, label = '') => `<svg ${label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"'}><use href="#i-${name}"/></svg>`;
 // 讲话去向描述
 // 连接质量:延迟、丢包、抖动 → 信号格
@@ -329,8 +329,8 @@ function qualityBadge(id) {
   if (!quality) return '';
   const { rtt, loss, jitter, relay } = quality;
   const level = loss > 0.08 || rtt > 400 ? 1 : loss > 0.03 || rtt > 200 || jitter > 40 ? 2 : 3;
-  const tip = tr('app.voice.quality', { rtt: rtt ?? '?', loss: Math.round(loss * 100), jitter: jitter ?? '?', route: tr(relay ? 'app.voice.relay' : 'app.voice.direct') });
-  return `<span class="signal s${level}" title="${tip}" aria-label="${tip}"><i></i><i></i><i></i></span><span class="rtt">${tr('app.voice.latency', { value: rtt ?? '–' })}${relay ? tr('app.voice.relayBadge') : ''}</span>`;
+  const tip = trh('app.voice.quality', { rtt: rtt ?? '?', loss: Math.round(loss * 100), jitter: jitter ?? '?', route: tr(relay ? 'app.voice.relay' : 'app.voice.direct') });
+  return `<span class="signal s${level}" title="${tip}" aria-label="${tip}"><i></i><i></i><i></i></span><span class="rtt">${trh('app.voice.latency', { value: rtt ?? '\u2013' })}${relay ? tr('app.voice.relayBadge') : ''}</span>`;
 }
 
 // 喊话目标的显示名:分层喊话(branch:<顶级频道>)显示为「频道名(含子频道)」,组内喊话(group:<组 id>)显示为「「组名」组」
@@ -493,20 +493,20 @@ function renderTree() {
     // 隐藏频道(只有看得到它的人才收得到):锁旁加一个小标
     const hidden = room.hidden ? `<span class="mode-tag" title="${tr('app.room.hiddenTip')}">${tr('app.room.hidden')}</span>` : '';
     // 进入限制(最低身份或权限组):锁图标,悬停给出限制
-    const limits = [room.minRole && tr('app.room.minimum', { role: roleLabel(room.minRole) }), room.allowedGroups?.length && tr('app.room.groupsOnly')].filter(Boolean).join(tr('app.list.separator'));
+    const limits = [room.minRole && trh('app.room.minimum', { role: roleText(room.minRole) }), room.allowedGroups?.length && tr('app.room.groupsOnly')].filter(Boolean).join(tr('app.list.separator'));
     const lock = limits ? `<svg class="lock" role="img" aria-label="${limits}"><title>${limits}</title><use href="#i-lock"/></svg>` : '';
     // 我正在旁听的频道:行内一个小耳机
     const listenMark = self?.listening?.includes(room.id) ? `<svg class="lock listen-mark" role="img" aria-label="${tr('app.listen.mark')}"><title>${tr('app.listen.mark')}</title><use href="#i-head"/></svg>` : '';
     const queue = room.queue?.list || [];
-    const link = `<button class="room-link ${cls}" type="button" data-room="${room.id}"${dragRooms ? ' draggable="true"' : ''} title="${tr('app.room.doubleClick', { description: esc(room.description || room.name) })}" ${selected === room.id ? 'aria-current="true"' : ''}>
-      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${tr(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${count && showCounts ? `<span class="room-count">${count}</span>` : ''}</button>`;
+    const link = `<button class="room-link ${cls}" type="button" data-room="${room.id}"${dragRooms ? ' draggable="true"' : ''} title="${trh('app.room.doubleClick', { description: room.description || room.name })}" ${selected === room.id ? 'aria-current="true"' : ''}>
+      ${toggle}${icon('speaker')}<span class="name truncate">${esc(room.name)}</span>${reception}${tag}${hidden}${lock}${listenMark}${unread ? `<span class="unread-count${mention ? ' mention' : ''}" title="${trh(mention ? 'app.unread.mention' : 'app.unread.count', { count: unread })}">${mention ? '@' : ''}${unread}</span>` : ''}${count && showCounts ? `<span class="room-count">${count}</span>` : ''}</button>`;
     const children = [{ key: `room:${room.id}`, html: link }];
     // 手机上触屏不好双击:频道行右侧给一个「进语音」按钮(桌面端不显示,仍是双击进入)
-    if (self && self.room !== room.id && canEnter(self, room, state.guild, rooms())) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${tr('app.room.join', { room: esc(room.name) })}">${icon('head')}</button>` });
+    if (self && self.room !== room.id && canEnter(self, room, state.guild, rooms())) children.push({ key: `join:${room.id}`, html: `<button class="room-join m-only" type="button" data-join="${room.id}" aria-label="${trh('app.room.join', { room: room.name })}">${icon('head')}</button>` });
     // 收起时本频道的人与子频道一起隐藏
     if (open) {
       for (const member of occupants) {
-        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${voiceStateMark(member)}${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${tr('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${recordMark(member)}${mutedMark(member, room)}${roleIcon(member)}</div>` });
+        children.push({ key: `member:${room.id}:${member.id}`, html: `<div class="tree-member ${talkClass(member)} ${member.id === self?.id ? 'self' : ''}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}"${canDragMember(member) ? ' draggable="true"' : ''}>${voiceStateMark(member)}${avatar(member)}<span class="name truncate" title="${esc(fullName(member))}">${nameHtml(member, '', true, true)}</span>${tempTag(member)}${activeDot(member)}${member.talking ? `<span class="speak-wave" title="${esc(talkLabel(member))}" aria-label="${esc(talkLabel(member))}">${icon('waves')}</span>` : member.priority ? `<span class="priority-mark" title="${tr('app.voice.priorityArmed')}" aria-label="${tr('app.voice.priorityArmed')}">${icon('star')}</span>` : ''}${queue.includes(member.id) ? `<span class="queue-no" title="${trh('app.queue.position', { position: queue.indexOf(member.id) + 1 })}">${queue.indexOf(member.id) + 1}</span>` : ''}${recordMark(member)}${mutedMark(member, room)}${roleIcon(member)}</div>` });
       }
       children.push(...kids.map(kid => row(kid, depth + 1)));
     }
@@ -564,7 +564,7 @@ function renderRoster() {
       const contents = `${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(fullName(member))}">${nameHtml(member, 'truncate', true, true)}${activeDot(member)}</strong><small>${levelHtml(member)}<span class="truncate">${esc(sub)}</span></small></span>${tempTag(member)}${recordMark(member)}${mutedMark(member)}${groupBadge(member)}${roleIcon(member)}`;
       const cls = `member-row ${member.online ? '' : 'offline'}${selectedMembers.has(member.id) ? ' bulk-selected' : ''}`;
       const drag = canDragMember(member) ? ' draggable="true"' : '';
-      const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${tr('app.roster.manage', { name: esc(member.name) })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
+      const html = canEdit ? `<button class="${cls}" type="button" data-member="${member.id}"${drag} aria-haspopup="menu" title="${tr('app.member.manageHint')}" aria-label="${trh('app.roster.manage', { name: member.name })}">${contents}</button>` : `<div class="${cls}" data-member="${member.id}"${drag}>${contents}</div>`;
       rows.push({ key: `member:${member.id}`, html });
     }
   }
@@ -751,8 +751,8 @@ function renderVoice() {
 
   // 频道舞台
   const occupants = members().filter(member => member.room === selectedRoom.id);
-  const currentRoom = awayVoice ? tr('app.voice.currentRoom', { room: `${awayVoice.guildName} · ${awayVoice.roomName}` }) : self?.room ? tr('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
-  const joinHint = esc(currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? tr('app.voice.occupants', { count: occupants.length }) : ''));
+  const currentRoom = awayVoice ? trh('app.voice.currentRoom', { room: `${awayVoice.guildName} \xB7 ${awayVoice.roomName}` }) : self?.room ? trh('app.voice.currentRoom', { room: roomName(self.room) }) : tr('app.voice.disconnected');
+  const joinHint = currentRoom + (occupants.length && canSeeCounts(self, state.guild) ? trh('app.voice.occupants', { count: occupants.length }) : '');
   // 频道里的人只在左侧频道树列出(参考 YY,人多时不挤占公屏):桌面端舞台只放麦序面板与进入频道条;手机端没有常驻频道树,仍是单行横滑的成员条
   const stageRows = !isMobile() ? [] : occupants.map(member => ({ key: `tile:${member.id}`, html: `<button type="button" class="tile${selectedMembers.has(member.id) ? ' bulk-selected' : ''}" data-member="${member.id}" title="${esc(fullName(member))}"${canDragMember(member) ? ' draggable="true"' : ''}>${avatar(member)}${voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}${mutedMark(member, selectedRoom)}</button>` }));
   const queue = renderQueue(selectedRoom, joined);
@@ -762,7 +762,7 @@ function renderVoice() {
     stageRows.length = 0;
     stageRows.push({ key: 'full', html: `<div role="status"><span class="stage-empty">${tr('app.status.full')}</span></div>` });
   } else if (!joined) {
-    const label = esc(voiceRoom ? tr('app.voice.switch') : manualJoin && connected ? tr('app.room.join', { room: selectedRoom.name }) : tr('app.voice.join'));
+    const label = voiceRoom ? tr('app.voice.switch') : manualJoin && connected ? trh('app.room.join', { room: selectedRoom.name }) : tr('app.voice.join');
     stageRows.push({ key: 'join', html: `<div class="stage-empty"${manualJoin ? ' style="flex-basis:100%"' : ''}><span class="grow truncate" title="${joinHint}">${joinHint}</span><button class="button primary truncate" style="max-width:100%" type="button" data-action="connect" title="${label}">${label}</button></div>` });
   }
   const stage = $('#stage');
@@ -774,7 +774,7 @@ function renderVoice() {
   const myRoom = roomOf(self);
   const ptt = settings.mode !== 'vad';
   const tapTalk = coarse && ptt;
-  const modeLabel = tapTalk ? tr('app.voice.tapTalk') : ptt ? tr('app.voice.keyButton', { key: esc(keyName(settings.keys.current)) }) : tr('app.voice.vad');
+  const modeLabel = tapTalk ? tr('app.voice.tapTalk') : ptt ? trh('app.voice.keyButton', { key: keyName(settings.keys.current) }) : tr('app.voice.vad');
   const myTalking = awayVoice ? awayVoice.talking : self?.talking;
   const speaking = Boolean(myTalking && !voice.suppressed);
   const blocked = Boolean(myRoom && !canSpeakIn(self, myRoom, rooms()));
@@ -792,7 +792,7 @@ function renderVoice() {
               : blocked ? ['blocked', tr('app.voice.cannotSpeak')]
                 : !micReady ? ['', micOffLine]
                   : tapTalk ? ['', tr('app.voice.holdTap')] : ptt ? ['', tr('app.voice.holdKey', { key: keyName(settings.keys.current) })] : ['talking', tr('app.voice.vadActive')];
-  const micTip = !micReady ? tr('app.voice.enableMic') : ptt ? tr('app.voice.micTip', { key: keyName(settings.keys.current) }) : tr('app.voice.disableMic');
+  const micTip = !micReady ? tr('app.voice.enableMic') : ptt ? trh('app.voice.micTip', { key: keyName(settings.keys.current) }) : tr('app.voice.disableMic');
   // 逐项按键值更新,不整块重画:耳机、麦克风右侧的音量滑块在拖动途中不会被重建
   const part = (key, html) => ({ key, html });
   const volume = name => part(`vol:${name}`, `<label class="sb-vol"><input class="bar-slider" type="range" min="0" max="${volumeMax[name]}" step="5" data-setting="${name}" aria-label="${tr(volumeLabel[name])}"></label>`);
@@ -813,7 +813,7 @@ function renderVoice() {
     part('status', '<span class="sb-status"></span>'),
   ] : [
     part('visitor', `<span class="avatar visitor">${tr('app.visitor.initial')}</span>`),
-    part('preview', `<span class="sb-status">${tr('app.visitor.preview')}</span>`),
+    part('preview', `<span class="sb-status">${trh('app.visitor.preview')}</span>`),
   ];
   patchRows($('#identity'), identity);
   syncVolumeSliders();
@@ -828,7 +828,7 @@ function renderVoice() {
     setTip(status, line);
     setHtml(status, `${icon(kind === 'blocked' ? 'mic-off' : kind === 'talking' ? 'mic' : 'speaker')}<span class="truncate">${esc(line)}</span>`);
   }
-  const linkTip = state.sfu ? tr(listeners ? 'app.voice.sfuConnected' : 'app.voice.sfuConnecting') : tr('app.voice.connections', { count: listeners });
+  const linkTip = state.sfu ? tr(listeners ? 'app.voice.sfuConnected' : 'app.voice.sfuConnecting') : trh('app.voice.connections', { count: listeners });
   const serverQuality = state.sfu && voiceRoom ? qualityBadge(self.id) : '';
   // 语音受阻(进了语音却一路都没连上,见 voice.checkBlocked):顶替信号格显示告警短标签,悬停或点开看完整排查提示
   const blockedTag = voiceRoom && voice.voiceBlocked ? `<button class="mode-tag voice-blocked" type="button" data-action="voice-blocked" title="${esc(tr('app.voice.blockedTip'))}">${tr('app.voice.blocked')}</button>` : '';
@@ -838,15 +838,15 @@ function renderVoice() {
     notify(tr('app.voice.blockedTip'));
   }
   // 语音走的是转发服务还是点对点直连(排查问题时一眼能看出来)
-  const modeTag = `<span class="mode-tag voice-mode" title="${state.sfu ? linkTip : tr('app.voice.p2pTip', { count: listeners })}">${tr(state.sfu ? 'app.voice.modeSfu' : 'app.voice.modeP2p')}</span>`;
+  const modeTag = `<span class="mode-tag voice-mode" title="${state.sfu ? linkTip : trh('app.voice.p2pTip', { count: listeners })}">${tr(state.sfu ? 'app.voice.modeSfu' : 'app.voice.modeP2p')}</span>`;
   // 我正在旁听别的频道:一颗胶囊,点一下全部停止
   // 跨社区浏览时旁听的频道在别的社区,这里没有它们的名字,提示里只给数量
   const listening = (awayVoice ? awayVoice.listening : self?.listening) || [];
-  const listenTip = awayVoice ? tr('app.listen.pill', { count: listening.length }) : tr('app.listen.pillTip', { rooms: listening.map(roomName).join(tr('app.list.separator')) });
-  const listenPill = state.sfu && listening.length ? `<button class="chip listen-pill" type="button" data-action="listen-stop" title="${esc(listenTip)}">${icon('head')}<span>${tr('app.listen.pill', { count: listening.length })}</span></button>` : '';
+  const listenTip = awayVoice ? trh('app.listen.pill', { count: listening.length }) : trh('app.listen.pillTip', { rooms: listening.map(roomName).join(tr('app.list.separator')) });
+  const listenPill = state.sfu && listening.length ? `<button class="chip listen-pill" type="button" data-action="listen-stop" title="${listenTip}">${icon('head')}<span>${trh('app.listen.pill', { count: listening.length })}</span></button>` : '';
   // 跨社区浏览:显示「社区名 · 频道名」,点一下回到语音所在的社区并选中那个频道
   const awayLabel = awayVoice && `${awayVoice.guildName} · ${awayVoice.roomName}`;
-  const roomLabel = awayVoice ? `<button class="sb-room sb-home" type="button" data-action="voice-home" title="${esc(tr('app.guilds.voiceHome', { name: awayLabel }))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(awayLabel)}</span></button>`
+  const roomLabel = awayVoice ? `<button class="sb-room sb-home" type="button" data-action="voice-home" title="${trh('app.guilds.voiceHome', { name: awayLabel })} \xB7 ${linkTip}">${icon('speaker')}<span class="truncate">${esc(awayLabel)}</span></button>`
     : self?.room ? `<span class="sb-room" title="${esc(roomName(self.room))} · ${linkTip}">${icon('speaker')}<span class="truncate">${esc(roomName(self.room))}</span></span>` : '';
   const network = blockedTag ? `${modeTag}<span class="sb-quality">${blockedTag}</span>` :
     `<button type="button" data-action="voice-net" aria-controls="voice-net-pop" aria-label="${tr('app.net.details')}" aria-expanded="false">${modeTag}${serverQuality ? `<span class="sb-quality">${serverQuality}</span>` : ''}</button>`;
@@ -865,7 +865,7 @@ function renderVoice() {
   const shout = !awayVoice && (broadcast || targets.length > 0);
   $('#voice-card').toggleAttribute('hidden', !shout);
   setHtml($('#voice-card'), shout ? `<div class="talk-group"><button class="talk-button ${active('direct')}" type="button" data-talk="direct" ${off(commandOk)} title="${tr('app.voice.holdShout')}"><span class="label">${tr('app.voice.shout')}</span><kbd>${keyName(settings.keys.direct)}</kbd></button><button class="tool drop target${/^(branch|group):/.test(target) ? ' branch' : ''}" type="button" data-action="target" aria-haspopup="menu" title="${tr('app.voice.shoutTarget')}"><span class="truncate">${esc(targetName(target))}</span></button></div>
-    ${broadcast ? `<button class="talk-button ${active('all')}" type="button" data-talk="all" ${off(commandOk)} title="${tr('app.voice.holdBroadcast')}"><span class="label">${tr('app.voice.broadcast')}</span><kbd>${keyName(settings.keys.all)}</kbd></button>` : ''}` : '');
+    ${broadcast ? `<button class="talk-button ${active('all')}" type="button" data-talk="all" ${off(commandOk)} title="${trh('app.voice.holdBroadcast')}"><span class="label">${trh('app.voice.broadcast')}</span><kbd>${keyName(settings.keys.all)}</kbd></button>` : ''}` : '');
   // Android App 的原生桥接(普通浏览器与桌面端没有 window.RallyVoxMobile):进 / 换频道、开关麦、离开语音时把语音状态告诉原生(前台保活与通知栏),没变化不重复报
   const mobileReport = voiceRoom ? [true, awayVoice ? awayVoice.guildName : state.guild.name, awayVoice ? awayVoice.roomName : roomName(self.room), !micReady] : [false, '', '', true];
   if (JSON.stringify(mobileReport) !== mobileVoice) {
@@ -899,7 +899,7 @@ function renderQueue(room, joined) {
   const btn = (action, label, extra = '') => `<button class="chip ${extra}" type="button" data-queue="${action}">${label}</button>`;
   const userButtons = joined ? (mine ? btn('leave', tr('app.queue.leave')) : btn('grab', tr('app.queue.grab'), 'primary')) : '';
   const adminButtons = admin ? [btn('next', tr('app.queue.next')), btn('extend', tr('app.queue.extend')), queue.locked ? btn('unlock', tr('app.queue.resume')) : btn('lock', tr('app.queue.pause')), queue.noGrab ? btn('grab-on', tr('app.queue.allow')) : btn('grab-off', tr('app.queue.disallow')), btn('clear', tr('app.queue.clear'), 'danger')].join('') : '';
-  return `<div class="queue-panel"><div class="queue-head"><strong>${tr('app.queue.name')}</strong><small>${tr('app.queue.summary', { count: queue.list.length, closed: queue.noGrab ? tr('app.queue.closed') : '', minutes: Math.round((room.micTime || 300) / 60 * 10) / 10 })}</small><span class="grow"></span>${userButtons}</div>
+  return `<div class="queue-panel"><div class="queue-head"><strong>${tr('app.queue.name')}</strong><small>${trh('app.queue.summary', { count: queue.list.length, closed: queue.noGrab ? tr('app.queue.closed') : '', minutes: Math.round((room.micTime || 300) / 60 * 10) / 10 })}</small><span class="grow"></span>${userButtons}</div>
     ${names ? `<ol class="queue-list">${names}</ol>` : `<p class="queue-empty">${tr('app.queue.empty')}</p>`}${adminButtons ? `<div class="queue-admin">${adminButtons}</div>` : ''}</div>`;
 }
 
@@ -1006,7 +1006,7 @@ function render(dirty) {
   $('#channel-add').toggleAttribute('hidden', !self || !(hasPerm(self, 'manageRooms', groupDefs()) || roles[self.role].scoped));
   const mode = current.mode && current.mode !== 'free' ? modes[current.mode] : null;
   const parent = current.parent ? roomName(current.parent) : tr('app.room.subchannel');
-  const subtitle = current.num ? tr('app.room.subtitle', { number: current.num, parent }) : parent;
+  const subtitle = current.num ? trh('app.room.subtitle', { number: current.num, parent }) : esc(parent);
   const gear = self && canManageRoom(self, current, groupDefs(), rooms()) ? `<button class="ghost-icon" type="button" data-room-settings title="${tr('app.room.settings')}" aria-label="${tr('app.room.settings')}">${icon('gear')}</button>` : '';
   const thumb = current.image ? `<span class="room-thumb"><img src="/files/${esc(current.image)}" alt=""></span>` : icon('speaker');
   const heading = $('#room-heading');
@@ -1014,8 +1014,8 @@ function render(dirty) {
   const back = `<button class="ghost-icon m-only" type="button" data-tab-go="channels" aria-label="${tr('app.mobile.back')}">${icon('back')}</button>`;
   // 个人清屏:只影响本机视图,能读这个频道的公屏时才有
   const clearLocal = readableRoom(current) ? `<button id="chat-clear-local" class="ghost-icon" type="button" title="${tr('app.chat.clearLocal')}" aria-label="${tr('app.chat.clearLocal')}">${icon('eraser')}</button>` : '';
-  const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? tr('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
-  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${esc(subtitle)}">${esc(subtitle)}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
+  const stageToggle = inRoom ? `<button class="ghost-icon m-only stage-toggle" type="button" data-stage-toggle aria-pressed="${!$('.app').classList.contains('stage-off')}" aria-label="${canSeeCounts(self, state.guild) ? trh('app.mobile.occupants', { count: inRoom }) : tr('app.mobile.occupantsToggle')}">${icon('users')}${canSeeCounts(self, state.guild) ? `<span>${inRoom}</span>` : ''}</button>` : '';
+  if (setHtml(heading, `${back}${thumb}<strong class="truncate" title="${esc(current.name)}">${esc(current.name)}</strong><span class="crumb truncate" title="${subtitle}">${subtitle}</span>${mode ? `<span class="mode-tag ${current.mode}" title="${tr(mode.hint)}">${tr(mode.name)}</span>` : ''}<span class="spacer"></span>${current.description ? `<span class="desc truncate" title="${esc(current.description)}">${esc(current.description)}</span>` : ''}${stageToggle}${clearLocal}${self ? `<button class="ghost-icon" type="button" data-share title="${tr('app.room.share')}" aria-label="${tr('app.room.share')}">${icon('link')}</button>` : ''}${gear}`)) heading.append(rosterOpen);
   renderListenBar(current);
   renderRecordBar(current);
   renderRoomNotice(current);
@@ -1056,9 +1056,9 @@ function renderListenBar(room) {
   const from = sources.length ? `<span class="lb-from">${icon('head')}<span class="truncate">${tr('app.listen.from')}${sources.map(item => `<button class="text-button" type="button" data-listen-goto="${item.id}">${esc(item.name)}</button>`).join(separator)}</span></span>` : '';
   // 被监听的一方:一行短提示,悬停或点一下看具体是哪些频道、哪些管理员
   const names = monitors.map(member => member.name).join(separator);
-  const line = [heardBy.length && tr('app.listen.byRooms', { count: heardBy.length }), names && tr('app.listen.byMembers', { names })].filter(Boolean).join(' · ');
-  const detail = [heardBy.length && tr('app.listen.detailRooms', { rooms: heardBy.map(item => item.name).join(separator) }), names && tr('app.listen.detailMembers', { names })].filter(Boolean).join(' · ');
-  setHtml(bar, `${from}${line ? `<button class="text-button lb-by" type="button" data-listen-detail="${esc(detail)}" title="${esc(detail)}">${icon('waves')}<span class="truncate">${esc(line)}</span></button>` : ''}`);
+  const line = [heardBy.length && trh('app.listen.byRooms', { count: heardBy.length }), names && trh('app.listen.byMembers', { names })].filter(Boolean).join(' \xB7 ');
+  const detail = [heardBy.length && trh('app.listen.detailRooms', { rooms: heardBy.map(item => item.name).join(separator) }), names && trh('app.listen.detailMembers', { names })].filter(Boolean).join(' \xB7 ');
+  setHtml(bar, `${from}${line ? `<button class="text-button lb-by" type="button" data-listen-detail="${detail}" title="${detail}">${icon('waves')}<span class="truncate">${line}</span></button>` : ''}`);
 }
 $('#room-listen-bar').onclick = event => {
   const source = event.target.closest('[data-listen-goto]')?.dataset.listenGoto;
@@ -1076,7 +1076,7 @@ function renderRecordBar(room) {
   bar.toggleAttribute('hidden', !names.length);
   const separator = tr('app.list.separator');
   const shown = names.length <= 2 ? names.join(separator) : tr('app.record.barMany', { names: names[0], count: names.length });
-  setHtml(bar, names.length ? `<span class="lb-by" title="${esc(tr('app.record.barTip', { names: names.join(separator) }))}">${icon('record')}<span class="truncate">${esc(tr('app.record.bar', { names: shown }))}</span></span>` : '');
+  setHtml(bar, names.length ? `<span class="lb-by" title="${trh('app.record.barTip', { names: names.join(separator) })}">${icon('record')}<span class="truncate">${trh('app.record.bar', { names: shown })}</span></span>` : '');
 }
 
 function renderRoomNotice(room) {
@@ -2699,7 +2699,13 @@ messageList.addEventListener('click', async event => {
   catch (error) { notify(error.message); }
   finally { button.disabled = false; }
 });
-document.querySelectorAll('dialog .close').forEach(button => { button.onclick = () => button.closest('dialog').close(); });
+function confirmDiscard(signal) {
+  const answer = confirmBox(tr('app.ui.discardChanges'), { danger: true });
+  signal?.addEventListener('abort', () => confirmDialog.close(), { once: true });
+  return answer;
+}
+const canDiscard = form => !isDirty(form) || confirmDiscard();
+for (const dialog of document.querySelectorAll('dialog')) guardDialog(dialog, confirmDiscard);
 
 // 共用确认框(代替原生 confirm / prompt):确定得到 true,取消(取消按钮、关闭、Escape、点遮罩)得到 false;
 // 带输入框时确定得到输入的文字,取消得到 null
@@ -2745,8 +2751,7 @@ function bindForm(id, callback, close = true) {
     submit.disabled = true;
     try {
       if (await callback(Object.fromEntries(new FormData(form))) === false) return;
-      form.reset();
-      if (close) form.closest('dialog')?.close();
+      finishSave(form, close);
     } catch (error) {
       notify(error.message);
       if (id === '#dm-form' && error.status === 403) refreshDms().catch(failure => notify(failure.message));
@@ -2849,12 +2854,12 @@ $('#setup-steps').onclick = event => {
 // 第 1 步:3 行体检(HTTPS / 语音转发 / 数据与备份),语音转发行内置连通性自测
 function renderSetupChecks() {
   const { https, sfu, backup } = setupStatus;
-  const row = (title, value, warn, extra = '') => `<div class="setup-check${warn ? ' warn' : ''}"><span class="setup-dot" aria-hidden="true"></span><div><strong>${esc(tr(title))}</strong><small>${esc(value)}</small>${extra}</div></div>`;
-  const sfuText = !sfu.enabled ? tr('app.setup.mesh') : sfu.running ? tr('app.setup.sfuRunning', { workers: sfu.workers, ports: portRange(sfu) }) : tr('app.setup.sfuDown');
+  const row = (title, value, warn, extra = '') => `<div class="setup-check${warn ? ' warn' : ''}"><span class="setup-dot" aria-hidden="true"></span><div><strong>${esc(tr(title))}</strong><small>${value}</small>${extra}</div></div>`;
+  const sfuText = !sfu.enabled ? trh('app.setup.mesh') : sfu.running ? trh('app.setup.sfuRunning', { workers: sfu.workers, ports: portRange(sfu) }) : trh('app.setup.sfuDown');
   const probe = `${sfu.localOnly ? `<small class="admin-warn">${esc(tr('app.admin.sfu.localOnly'))}</small>` : ''}<button class="button" type="button" id="setup-probe">${tr('ui.setupProbe')}</button><small class="setup-probe" id="setup-probe-result" hidden></small>`;
-  setHtml($('#setup-checks'), row('app.setup.httpsTitle', tr(https ? 'app.setup.httpsOk' : 'app.setup.httpsOff'), !https)
+  setHtml($('#setup-checks'), row('app.setup.httpsTitle', trh(https ? 'app.setup.httpsOk' : 'app.setup.httpsOff'), !https)
     + row('app.setup.sfuTitle', sfuText, sfu.localOnly || (sfu.enabled && !sfu.running), probe)
-    + row('app.setup.dataTitle', backup.enabled ? tr('app.setup.backupOn', { hours: backup.intervalHours, keep: backup.keep }) : tr('app.setup.backupOff'), !backup.enabled));
+    + row('app.setup.dataTitle', backup.enabled ? trh('app.setup.backupOn', { hours: backup.intervalHours, keep: backup.keep }) : trh('app.setup.backupOff'), !backup.enabled));
 }
 const setupToken = () => setupKey || setupForm.elements.token.value.trim();
 $('#setup-checks').onclick = event => {
@@ -3018,7 +3023,7 @@ $('#channels').onclick = event => {
     // 已经在别的语音频道里:先弹确认抽屉再切(手滑点到隔壁行的耳机,不至于一下子离开正在用的频道);没在语音里时一步进入
     if (state.member?.room && state.member.room !== join) {
       return showMenu(join, `<strong>${esc(roomName(join))}</strong>`, [
-        { action: 'room-switch', label: esc(tr('app.room.switchVoice', { room: roomName(state.member.room) })), icon: 'head' },
+        { action: 'room-switch', label: trh('app.room.switchVoice', { room: roomName(state.member.room) }), icon: 'head' },
         { action: 'room-chat', label: tr('app.room.chatOnly'), icon: 'message' },
         { action: 'room-cancel', label: tr('ui.cancel'), icon: 'win-close' },
       ], event.clientX, event.clientY);
@@ -3254,7 +3259,7 @@ function menuItems(member) {
     items.push({ action: 'kick-room', label: tr('app.member.disconnect'), icon: 'out', danger: true });
   }
   if (canKickGuild(self, member, groupDefs())) {
-    items.push({ action: 'kick-guild', label: tr('app.member.kick'), icon: 'out', danger: true, confirm: tr('app.member.kickConfirm', { name: member.name }) });
+    items.push({ action: 'kick-guild', label: trh('app.member.kick'), icon: 'out', danger: true, confirm: tr('app.member.kickConfirm', { name: member.name }) });
     items.push({ action: 'ban', label: tr('app.member.ban'), icon: 'ban', danger: true });
     // 重置密码仅频道所有者可用;已绑定外部身份的成员走外部登录,不显示
     if (self.role === 'owner' && !member.gameIdentity && !member.temp) items.push({ action: 'reset-password', label: tr('app.member.resetPassword'), icon: 'lock' });
@@ -3268,7 +3273,7 @@ function openMenu(id, x, y) {
   const member = members().find(item => item.id === id);
   const items = member ? menuItems(member) : [];
   // 右键的是多选里的一人(含本人):最上面加「批量移至频道」
-  const bulk = selectedMembers.has(id) && selectedMembers.size > 1 ? [{ action: 'bulk-move', label: tr('app.member.bulkMoveTo', { count: selectedMembers.size }), icon: 'users' }] : [];
+  const bulk = selectedMembers.has(id) && selectedMembers.size > 1 ? [{ action: 'bulk-move', label: trh('app.member.bulkMoveTo', { count: selectedMembers.size }), icon: 'users' }] : [];
   if (!items.length && !bulk.length) return false;
   // 其下一行:调节听到这位成员的音量(只影响本机)
   showMenu(id, `<strong>${esc(member.name)}</strong> · ${esc(roleTitle(member))}`, [...bulk, ...(items.length ? [{ html: `<div class="menu-volume">${memberVolume(member)}</div>` }, ...items] : [])], x, y);
@@ -3392,7 +3397,7 @@ function renderHub() {
   $('#hub-open').hidden = !state.member || list.length < 2;
   const others = list.filter(item => item.h !== location.host);
   $('#auth-hub').hidden = !others.length;
-  setHtml($('#auth-hub'), others.length ? `<small>${tr('app.hub.title')}</small><div>${others.map(item => `<a class="chip" href="https://${esc(item.h)}" title="${esc(item.h)}">${hubDot(item)}<span class="truncate">${esc(item.n || item.h)}</span></a>`).join('')}</div>` : '');
+  setHtml($('#auth-hub'), others.length ? `<small>${trh('app.hub.title')}</small><div>${others.map(item => `<a class="chip" href="https://${esc(item.h)}" title="${esc(item.h)}">${hubDot(item)}<span class="truncate">${esc(item.n || item.h)}</span></a>`).join('')}</div>` : '');
 }
 // 登录后把当前站点记到书签最前;社区名、主色变了也重写
 function saveHub() {
@@ -3405,7 +3410,7 @@ function saveHub() {
 }
 $('#hub-open').onclick = event => {
   const rect = event.currentTarget.getBoundingClientRect();
-  showMenu('', tr('app.hub.title'), hubList().map(item => {
+  showMenu('', trh('app.hub.title'), hubList().map(item => {
     const here = item.h === location.host;
     return `<div class="hub-row"><button type="button" role="menuitem" data-menu="hub-go" data-host="${esc(item.h)}"${here ? ' aria-current="true"' : ''}>${hubDot(item)}<span class="hub-text"><span class="truncate">${esc(item.n || item.h)}</span><small class="truncate">${esc(item.h)}</small></span>${here ? icon('check') : ''}</button><button type="button" class="ghost-icon" data-menu="hub-remove" data-host="${esc(item.h)}" title="${tr('app.hub.remove')}" aria-label="${tr('app.hub.remove')}">${icon('win-close')}</button></div>`;
   }).join(''), rect.left, rect.bottom + 4);
@@ -3458,7 +3463,7 @@ function renderRail() {
     // 没设主色的社区用默认星际青蓝(不用 var(--green):它随正在看的社区的主色变,图标会跟着变色)
     const flags = `${current ? ' current' : item.unread && !item.mention ? ' unread' : ''}`;
     const tip = guildTip(item);
-    return { key: `guild:${item.id}`, html: `<button class="guild-icon${flags}" type="button" data-guild-id="${esc(item.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"${current ? ' aria-current="true"' : ''} style="--gc:${esc(item.accent || '#0284c7')};--on-gc:${onAccent(item.accent)}"><i class="gi-pill" aria-hidden="true"></i><span class="gi-face">${face}</span>${item.inVoice ? `<b class="gi-voice">${icon('speaker')}</b>` : ''}${item.mention ? `<b class="gi-badge" aria-label="${esc(tr('app.unread.mention', { count }))}">${count || '@'}</b>` : ''}</button>` };
+    return { key: `guild:${item.id}`, html: `<button class="guild-icon${flags}" type="button" data-guild-id="${esc(item.id)}" title="${esc(tip)}" aria-label="${esc(tip)}"${current ? ' aria-current="true"' : ''} style="--gc:${esc(item.accent || '#0284c7')};--on-gc:${onAccent(item.accent)}"><i class="gi-pill" aria-hidden="true"></i><span class="gi-face">${face}</span>${item.inVoice ? `<b class="gi-voice">${icon('speaker')}</b>` : ''}${item.mention ? `<b class="gi-badge" aria-label="${trh('app.unread.mention', { count })}">${count || '@'}</b>` : ''}</button>` };
   }));
 }
 $('#admin-top').onclick = () => openAdmin();
@@ -3478,7 +3483,7 @@ function openGuildMenu(id, x, y) {
   if (item.role !== 'owner') items.push({ action: 'guild-leave', label: tr('app.guilds.leave'), icon: 'out', danger: true });
   // 解散:该社区的频道所有者或站长;服务器上只剩这一个社区时由服务端拒绝(err.lastGuild)
   if (item.role === 'owner' || state.superAdmin) items.push({ action: 'guild-delete', label: tr('app.guilds.delete'), icon: 'trash', danger: true });
-  showMenu(id, `<strong>${esc(item.name)}</strong> ${esc(tr('app.guild.number', { number: item.number }))}`, items, x, y);
+  showMenu(id, `<strong>${esc(item.name)}</strong> ${trh('app.guild.number', { number: item.number })}`, items, x, y);
 }
 async function guildAction(action, id) {
   const item = state.guilds?.find(entry => entry.id === id);
@@ -3540,11 +3545,11 @@ function discover(box) {
       if (mine !== run) return;
       setHtml(list, guilds.length ? guilds.map(item => {
         const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc(guildInitial(item));
-        const meta = `${tr('app.guild.number', { number: item.number })} · ${tr('app.discover.members', { count: item.memberCount })}`;
+        const meta = `${trh('app.guild.number', { number: item.number })} \xB7 ${trh('app.discover.members', { count: item.memberCount })}`;
         const action = item.joined ? `<button class="button" type="button" data-discover-go="${esc(item.id)}">${tr('app.discover.go')}</button>`
           : `<button class="button primary" type="button" data-discover-join="${item.number}">${tr('app.discover.join')}</button>`;
         return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')};--on-gc:${onAccent(item.accent)}">${face}</span><div><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong>`
-          + `<small class="truncate">${esc(meta)}</small>${item.intro ? `<small class="truncate" title="${esc(item.intro)}">${esc(item.intro)}</small>` : ''}</div>${action}</div>`;
+          + `<small class="truncate">${meta}</small>${item.intro ? `<small class="truncate" title="${esc(item.intro)}">${esc(item.intro)}</small>` : ''}</div>${action}</div>`;
       }).join('') : `<p class="empty">${tr(q ? 'app.discover.noMatch' : 'app.discover.none')}</p>`);
     } catch (error) {
       if (mine === run) notify(error.message);
@@ -3586,6 +3591,7 @@ function openGuildAdd(tab = 'join') {
   const create = $('#guild-create-form');
   create.elements.lang.value = lang === 'en' ? 'en' : 'zh-CN';
   renderAccents($('#guild-create-accent'), '#0284c7', 'guild-create-accent-custom');
+  trackForm(create);
   guildAddDialog.showModal();
   showGuildTab(state.canCreateGuild ? tab : 'join');
 }
@@ -3769,7 +3775,7 @@ $('#context-menu').onclick = async event => {
     }
     if (action === 'room-listen') return api('/api/listen', { room: id, enabled: !state.member.listening.includes(id) }).catch(error => notify(error.message));
     // 移动本频道成员:原地换成目标频道清单,选定后由服务端逐人校验(本人在这个频道且进得去目标时一并移过去)
-    if (action === 'room-move-all') return showMenu(id, tr('app.room.moveAllTitle', { room: esc(room.name) }), targetItems(moveAllTargets(room), 'room-to-'), event.clientX, event.clientY);
+    if (action === 'room-move-all') return showMenu(id, trh('app.room.moveAllTitle', { room: room.name }), targetItems(moveAllTargets(room), 'room-to-'), event.clientX, event.clientY);
     if (action.startsWith('room-to-')) return moveBatch({ fromRoom: id, room: action.slice('room-to-'.length) }, state.member.room === id).catch(error => notify(error.message));
     if (action === 'room-settings') return openRoomSettings(room);
     if (action === 'room-add') return openChannelDialog(id);
@@ -3801,7 +3807,7 @@ $('#context-menu').onclick = async event => {
   if (action.startsWith('bulk-to-')) return moveMembers([...selectedMembers], action.slice('bulk-to-'.length));
   const member = members().find(item => item.id === id);
   if (!member) return;
-  if (action === 'move') return showMenu(id, tr('app.member.moveTitle', { name: esc(member.name) }), targetItems(rooms().filter(room => moveTarget(member, room)), 'move-'), event.clientX, event.clientY);
+  if (action === 'move') return showMenu(id, trh('app.member.moveTitle', { name: member.name }), targetItems(rooms().filter(room => moveTarget(member, room)), 'move-'), event.clientX, event.clientY);
   if (action.startsWith('move-')) return moveMember(id, action.slice('move-'.length));
   if (action === 'role') return openRoleDialog(member);
   if (action === 'groups') return openMemberGroups(member);
@@ -3871,7 +3877,7 @@ const onAction = async event => {
   if (action === 'talk-mode') {
     const ptt = settings.mode !== 'vad';
     return dropMenu(event.target.closest('button'), tr('app.voice.mode'), [
-      { action: 'pick-mode-ptt', label: coarse ? tr('app.voice.tapTalk') : tr('app.voice.pttChoice', { key: keyName(settings.keys.current) }), checked: ptt },
+      { action: 'pick-mode-ptt', label: coarse ? tr('app.voice.tapTalk') : trh('app.voice.pttChoice', { key: keyName(settings.keys.current) }), checked: ptt },
       { action: 'pick-mode-vad', label: tr('app.voice.vad'), checked: !ptt }]);
   }
   if (action === 'target') {
@@ -3971,7 +3977,7 @@ $('#identity').addEventListener('dblclick', event => {
 // ===== 按成员调节收听音量(只影响本机):成员右键菜单里的一行滑块;触屏没有右键,资料卡里另放一份 =====
 function memberVolume(member) {
   const value = Math.round((voice.volumes.get(member.id) ?? 1) * 100);
-  return `<label class="volume" title="${tr('app.voice.localVolume')}">${icon('speaker')}<input class="bar-slider" style="--fill:${value / 3}%" type="range" min="0" max="300" step="5" value="${value}" data-volume="${member.id}" aria-label="${tr('app.voice.memberVolume', { name: esc(member.name) })}"><span>${value}%</span></label>`;
+  return `<label class="volume" title="${tr('app.voice.localVolume')}">${icon('speaker')}<input class="bar-slider" style="--fill:${value / 3}%" type="range" min="0" max="300" step="5" value="${value}" data-volume="${member.id}" aria-label="${trh('app.voice.memberVolume', { name: member.name })}"><span>${value}%</span></label>`;
 }
 document.addEventListener('input', event => {
   const id = event.target.dataset?.volume;
@@ -4250,7 +4256,7 @@ async function syncDesktopIcon() {
 }
 
 function renderLegend() {
-  $('#legend-roles').innerHTML = Object.keys(roles).map(id => `${roleTag(id)}<small>${tr(`app.duty.${id}`)}</small>`).join('');
+  $('#legend-roles').innerHTML = Object.keys(roles).map(id => `${roleTag(id)}<small>${trh(`app.duty.${id}`)}</small>`).join('');
 }
 if (desktop) {
   document.documentElement.classList.add('desktop-app');
@@ -4355,7 +4361,7 @@ const ctx = {
   get clockOffset() { return clockOffset; },
   get overlayVisible() { return overlayVisible; },
   get pip() { return pip; },
-  $, esc, tr, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
+  $, esc, tr, trh, trackForm, canDiscard, roleText, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, voiceStateMark, openRoomMenu, unreadSummary, memberVolume, coarse,

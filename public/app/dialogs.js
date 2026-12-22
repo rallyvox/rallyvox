@@ -5,9 +5,80 @@ import { assignable, canAssignGroup, canEnter, canManageGroups, canSetListenFrom
 import { t, termFor } from '../i18n.js';
 import { gameName, overlayDefaults, setHtml } from '../overlay-view.js';
 
+const drafts = new WeakMap();
+
+export function trackForm(form, extra = () => null) {
+  const snapshot = () => JSON.stringify([
+    ...Array.from(form.querySelectorAll('input, textarea, select'), field => [
+      field.name, field.type, field.multiple && field.selectedOptions
+        ? Array.from(field.selectedOptions, option => option.value) : field.value,
+      field.type === 'checkbox' || field.type === 'radio' ? field.checked : null,
+    ]),
+    extra(),
+  ]);
+  const initial = snapshot();
+  drafts.set(form, { extra, dirty: () => initial !== snapshot() });
+}
+
+export const isDirty = form => drafts.get(form)?.dirty() ?? false;
+
+export function finishSave(form, close) {
+  const dialog = form.closest('dialog');
+  const siblingsDirty = close && dialog && Array.from(dialog.querySelectorAll('form')).some(other => other !== form && isDirty(other));
+  if (siblingsDirty) {
+    for (const field of form.querySelectorAll('input[type=password]')) field.value = '';
+  } else form.reset();
+  if (drafts.has(form)) trackForm(form, drafts.get(form).extra);
+  if (close && !siblingsDirty) dialog?.close();
+}
+
+function refill(form, saved, populate) {
+  if (form !== saved && isDirty(form)) return;
+  populate(form.elements);
+  trackForm(form);
+}
+
+export function guardDialog(dialog, confirmDiscard) {
+  const forms = () => Array.from(dialog.querySelectorAll('form'));
+  let pending;
+  async function dismiss(event) {
+    event.preventDefault();
+    if (pending) return;
+    const changed = forms().filter(isDirty);
+    if (changed.length) {
+      const request = new AbortController();
+      pending = request;
+      try {
+        if (!await confirmDiscard(request.signal) || request.signal.aborted || !dialog.open) return;
+        for (const form of changed) form.reset();
+      } finally {
+        if (pending === request) pending = null;
+      }
+    }
+    dialog.close();
+  }
+  dialog.addEventListener('cancel', event => {
+    if (event.target !== dialog) return;
+    dismiss(event);
+  });
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !dialog.open) return;
+    const focused = dialog.ownerDocument?.activeElement?.closest('dialog[open]');
+    if ((focused && focused !== dialog) || (event.target !== dialog && event.target.closest('dialog') !== dialog)) return;
+    if (forms().some(form => drafts.has(form))) dismiss(event);
+  });
+  for (const button of dialog.querySelectorAll('.close')) button.onclick = dismiss;
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    pending?.abort();
+    pending = null;
+    for (const form of forms()) drafts.delete(form);
+  });
+}
+
 export function initDialogs(ctx) {
   const {
-    $, esc, tr, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
+    $, esc, tr, trh, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
       avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm,
       openDm, stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip,
   } = ctx;
@@ -25,7 +96,7 @@ export function initDialogs(ctx) {
       return;
     }
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong class="truncate" title="${esc(ban.name)}">${esc(ban.name)}</strong><small>${tr('app.bans.row', { actor: nameClip(ban.by), date: date.format(ban.at) })}${ban.reason ? ` · ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
+    setHtml($('#ban-list'), ctx.state.bans.length ? ctx.state.bans.map(ban => `<div class="ban-row"><div><strong class="truncate" title="${esc(ban.name)}">${esc(ban.name)}</strong><small>${trh('app.bans.row', { date: date.format(ban.at) }).replace('{actor}', () => nameClip(ban.by))}${ban.reason ? ` \xB7 ${esc(ban.reason)}` : ''}</small></div><button class="button" type="button" data-unban="${ban.id}">${tr('app.bans.unban')}</button></div>`).join('') : `<p class="empty">${tr('app.bans.empty')}</p>`);
   }
   $('#bans-open').onclick = () => openGuildSettings('moderation', 'bans');
   $('#ban-list').onclick = event => {
@@ -91,7 +162,7 @@ export function initDialogs(ctx) {
     if (!result) return;
     voiceLogs = more ? [...voiceLogs, ...result.items] : result.items;
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    setHtml($('#voice-log-list'), voiceLogs.length ? voiceLogs.map(item => `<div class="ban-row"><div><strong>${nameClip(item.userName)} · ${esc(tr(`app.voiceLog.${item.action}`, { room: item.roomName }))}</strong><small>${date.format(item.at)}${item.action === 'move' ? ` · ${esc(tr('app.voiceLog.from', { from: item.fromRoomName, room: item.roomName }))}` : ''}</small></div></div>`).join('') : `<p class="empty">${tr('app.voiceLog.empty')}</p>`);
+    setHtml($('#voice-log-list'), voiceLogs.length ? voiceLogs.map(item => `<div class="ban-row"><div><strong>${nameClip(item.userName)} \xB7 ${trh(`app.voiceLog.${item.action}`, { room: item.roomName })}</strong><small>${date.format(item.at)}${item.action === 'move' ? ` \xB7 ${trh('app.voiceLog.from', { from: item.fromRoomName, room: item.roomName })}` : ''}</small></div></div>`).join('') : `<p class="empty">${tr('app.voiceLog.empty')}</p>`);
     $('#voice-log-more').hidden = !result.more;
   }
   $('#voice-log-filter').onsubmit = event => {
@@ -104,10 +175,10 @@ export function initDialogs(ctx) {
   async function loadAlts() {
     const result = await auditFetch('/api/audit/alts', ++auditRun);
     if (!result) return;
-    setHtml($('#alt-list'), result.groups.length ? result.groups.map(group => `<div class="game-card alt-card"><small>${tr('app.alts.group', { count: group.members.length })}</small>${group.members.map(item => {
+    setHtml($('#alt-list'), result.groups.length ? result.groups.map(group => `<div class="game-card alt-card"><small>${trh('app.alts.group', { count: group.members.length })}</small>${group.members.map(item => {
       const member = { ...members().find(entry => entry.id === item.id), ...item, talking: null };
-      const status = tr(item.online ? 'app.status.online' : 'app.status.offline') + (item.joinedAt ? tr('app.profile.joined', { date: ctx.joinedDate.format(item.joinedAt) }) : '');
-      return `<button class="member-row ${item.online ? '' : 'offline'}" type="button" data-member="${esc(item.id)}">${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(item.name)}">${nameHtml(member, 'truncate', false, true)}</strong><small class="truncate">${esc(status)}</small></span>${roleTag(item.role, true)}</button>`;
+      const status = tr(item.online ? 'app.status.online' : 'app.status.offline') + (item.joinedAt ? trh('app.profile.joined', { date: ctx.joinedDate.format(item.joinedAt) }) : '');
+      return `<button class="member-row ${item.online ? '' : 'offline'}" type="button" data-member="${esc(item.id)}">${avatar(member)}<span class="member-name"><strong class="truncate" title="${esc(item.name)}">${nameHtml(member, 'truncate', false, true)}</strong><small class="truncate">${status}</small></span>${roleTag(item.role, true)}</button>`;
     }).join('')}</div>`).join('') : `<p class="empty">${tr('app.alts.empty')}</p>`);
   }
   $('#alt-list').onclick = event => {
@@ -134,8 +205,8 @@ export function initDialogs(ctx) {
     card.hidden = !ready;
     setHtml(card, ready ? `${guild.banner ? `<img class="gc-banner" src="/files/${esc(guild.banner)}" alt="">` : '<div class="gc-banner gc-default" aria-hidden="true"></div>'}
       <div class="gc-body"><span class="logo gc-logo" aria-hidden="true">${logo}</span>
-      <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${tr('app.guild.number', { number: guild.number })}</button></div>
-      ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${tr('ui.guildSettings')}" aria-label="${tr('ui.guildSettings')}">${icon('gear')}</button>` : ''}</div>` : '');
+      <div class="gc-text"><strong class="truncate" title="${esc(guild.name)}">${esc(guild.name)}</strong><button class="gc-chip" type="button" data-copy-number title="${tr('ui.copyNumber')}">${trh('app.guild.number', { number: guild.number })}</button></div>
+      ${ctx.state.member ? `<button class="ghost-icon" type="button" title="${trh('ui.guildSettings')}" aria-label="${trh('ui.guildSettings')}">${icon('gear')}</button>` : ''}</div>` : '');
   }
   $('#guild-leave').onclick = () => ctx.guildAction('guild-leave', ctx.state.guild.id);
   $('#guild-delete').onclick = () => ctx.guildAction('guild-delete', ctx.state.guild.id);
@@ -165,6 +236,7 @@ export function initDialogs(ctx) {
     if (!$('#guild-dialog').open) {
       fillGuild();
       ctx.fillWebhookTypes();
+      trackForm($('#bot-token-form'));
       $('#guild-dialog').showModal();
     }
     guildSection = section;
@@ -259,7 +331,7 @@ export function initDialogs(ctx) {
     $('#guild-leave').hidden = role === 'owner' || ctx.state.account.temp;
     $('#guild-delete').hidden = !(role === 'owner' || ctx.state.superAdmin);
     // 防间谍两项:只有 OW / VP 或站长能改;MA 只读置灰(禁用的下拉不随表单提交,服务端保留原值)
-    const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(id) })])]
+    const privacyOptions = (all, current) => [['', tr(all)], ...visibilityRoles.map(id => [id, trh(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleText(id) })])]
       .map(([id, label]) => `<option value="${id}"${id === current ? ' selected' : ''}>${label}</option>`).join('');
     access.elements.countMinRole.innerHTML = privacyOptions('app.privacy.countAll', guild.countMinRole);
     access.elements.peekMinRole.innerHTML = privacyOptions('app.privacy.peekAll', guild.peekMinRole);
@@ -282,7 +354,7 @@ export function initDialogs(ctx) {
     const open = rooms().filter(room => !underHidden(room, rooms()));
     form.elements.afkRoomId.innerHTML = `<option value="">${tr('app.afk.none')}</option>${open.map(room => `<option value="${esc(room.id)}">${esc(room.parent ? `${roomName(room.parent)} / ${room.name}` : room.name)}</option>`).join('')}`;
     form.elements.afkRoomId.value = guild.afkRoomId;
-    form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${tr('app.afk.minutes', { count: value })}</option>`).join('');
+    form.elements.afkMinutes.innerHTML = [5, 10, 15, 30, 60, 120, 240].map(value => `<option value="${value}">${trh('app.afk.minutes', { count: value })}</option>`).join('');
     form.elements.afkMinutes.value = guild.afkMinutes;
     form.elements.afkEnabled.checked = guild.afkEnabled;
     form.elements.messageRetentionHours.value = guild.messageRetentionHours;
@@ -290,6 +362,9 @@ export function initDialogs(ctx) {
     const policy = $('#external-policy-form');
     for (const name of ['lockExternalIdentities', 'lockSyncedNames', 'botCanRemoveProtected']) policy.elements[name].checked = Boolean(ctx.state.externalPolicy?.[name]);
     policy.elements.botCanRemoveProtected.disabled = role !== 'owner' && !ctx.state.superAdmin;
+    trackForm(form, () => [logoData, bannerData, bannerRemoved]);
+    trackForm(access);
+    trackForm(policy);
   }
   // 专属网址实时预览(前缀按服务端规则去空白、转小写)
   function previewGuildUrl() {
@@ -307,6 +382,8 @@ export function initDialogs(ctx) {
     const { slug, standalone, ...rest } = values;
     const domain = slug === undefined ? {} : { slug, standalone: standalone === 'on' && Boolean(slug.trim()) };
     const { guild } = await api('/api/guild', { ...rest, ...domain, afkEnabled: values.afkEnabled === 'on', afkMinutes: Number(values.afkMinutes), messageRetentionHours: Number(values.messageRetentionHours), ...(bannerRemoved && { banner: null }), accent: values.accent || $('#guild-accent-custom').value });
+    logoData = bannerData = null;
+    bannerRemoved = false;
     notify(tr('app.guild.saved', { term: termFor(ctx.lang, guild) }));
   });
   // 准入:/api/guild 不带名称和称呼时按改资料处理、要校验名称,所以附上已保存的名称、简介、主色(不带「概览与资料」里没保存的草稿);
@@ -470,7 +547,8 @@ export function initDialogs(ctx) {
     renderTempLinks();
     const invites = ctx.state.invites.filter(item => item.kind !== 'temp');
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric' });
-    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${ctx.roleLabel(item.role)} · ${tr('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent'), by: nameClip(item.by) })}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
+    const expiry = item => item.expiresAt ? tr('app.invites.expires', { date: date.format(item.expiresAt) }) : tr('app.invites.permanent');
+    setHtml($('#invite-list'), invites.length ? invites.map(item => `<div class="ban-row"><div><strong>${esc(item.code)}</strong><small>${ctx.roleLabel(item.role)} \xB7 ${trh('app.invites.summary', { uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, expiry: expiry(item) }).replace('{by}', () => nameClip(item.by))}</small></div><button class="button" type="button" data-copy-invite="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke="${esc(item.code)}">${tr('app.invites.revoke')}</button></div>`).join('') : `<p class="empty">${tr('app.invites.empty')}</p>`);
   }
   $('#invites-open').onclick = $('#sidebar-invite').onclick = () => openGuildSettings('access');
 
@@ -491,14 +569,14 @@ export function initDialogs(ctx) {
       if (kept) form.elements.roomId.value = kept;
     }
     if (!form.elements.hours.options.length) {
-      form.elements.hours.innerHTML = [1, 3, 6, 12, 24].map(value => `<option value="${value}"${value === 6 ? ' selected' : ''}>${tr('app.temp.hours', { count: value })}</option>`).join('');
-      form.elements.maxUses.innerHTML = [0, 10, 50, 200].map(value => `<option value="${value}">${value ? tr('app.temp.uses', { count: value }) : tr('ui.unlimited')}</option>`).join('');
+      form.elements.hours.innerHTML = [1, 3, 6, 12, 24].map(value => `<option value="${value}"${value === 6 ? ' selected' : ''}>${trh('app.temp.hours', { count: value })}</option>`).join('');
+      form.elements.maxUses.innerHTML = [0, 10, 50, 200].map(value => `<option value="${value}">${value ? trh('app.temp.uses', { count: value }) : tr('ui.unlimited')}</option>`).join('');
     }
     const time = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const links = ctx.state.invites.filter(item => item.kind === 'temp');
     setHtml($('#temp-link-list'), links.length ? links.map(item => {
       const online = tempGuests().filter(member => member.temp.linkId === item.id && member.online).length;
-      const summary = tr('app.temp.summary', { room: esc(roomName(item.roomId) || tr('app.temp.roomGone')), online, uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, time: time.format(item.expiresAt) });
+      const summary = trh('app.temp.summary', { room: roomName(item.roomId) || tr('app.temp.roomGone'), online, uses: item.maxUses ? `${item.uses}/${item.maxUses}` : item.uses, time: time.format(item.expiresAt) });
       return `<div class="ban-row"><div><strong class="truncate">${esc(item.label || item.code)}</strong><small>${summary}${item.allowTalk ? '' : ` · ${tr('app.temp.listenOnly')}`}</small></div><button class="button" type="button" data-copy-temp="${esc(item.code)}">${tr('app.ui.copy')}</button><button class="button" type="button" data-revoke-temp="${esc(item.id)}">${tr('app.invites.revoke')}</button></div>`;
     }).join('') : `<p class="empty">${tr('app.temp.empty')}</p>`);
     const count = tempGuests().filter(member => member.online).length;
@@ -550,7 +628,7 @@ export function initDialogs(ctx) {
 
   // 身份选项:CA 需选子频道,CA2 需选二级子频道,只列出自己管理的
   // 进入权限:「仅频道所有者」只列给 OW(或编辑本来就是 OW 级的频道时),免得别人误选后自己进不去、开隐藏时被拒
-  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && (id !== 'owner' || ctx.state.member.role === 'owner' || current === 'owner')).map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${tr(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(id) })}</option>`).join('')}`;
+  const minRoleOptions = current => `<option value="">${tr('app.room.everyone')}</option>${Object.keys(roles).filter(id => id !== 'guest' && (id !== 'owner' || ctx.state.member.role === 'owner' || current === 'owner')).map(id => `<option value="${id}" ${id === current ? 'selected' : ''}>${trh(id === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleText(id) })}</option>`).join('')}`;
   function syncScope() {
     const form = $('#role-form');
     const role = form.elements.role.value;
@@ -601,7 +679,7 @@ export function initDialogs(ctx) {
   function openChannelDialog(parent) {
     const form = $('#channel-form');
     const parents = treeOrder().filter(room => roomDepth(room, rooms()) < maxRoomDepth && canManageRoom(ctx.state.member, room, groupList(), rooms()));
-    form.elements.parent.innerHTML = `${hasPerm(ctx.state.member, 'manageRooms', groupList()) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${tr('app.room.under', { room: esc(roomPath(room)) })}</option>`).join('')}`;
+    form.elements.parent.innerHTML = `${hasPerm(ctx.state.member, 'manageRooms', groupList()) ? `<option value="">${tr('app.room.topLevel')}</option>` : ''}${parents.map(room => `<option value="${room.id}">${trh('app.room.under', { room: roomPath(room) })}</option>`).join('')}`;
     if (parent) form.elements.parent.value = parent;
     form.elements.minRole.innerHTML = minRoleOptions('');
     form.elements.hidden.checked = false;
@@ -609,6 +687,7 @@ export function initDialogs(ctx) {
     form.elements.minRole.onchange = () => syncHidden(form);
     fillRoomGroups(form, [], false);
     syncHidden(form);
+    trackForm(form);
     $('#channel-dialog').showModal();
   }
   $('#channel-add').onclick = () => openChannelDialog();
@@ -639,9 +718,9 @@ export function initDialogs(ctx) {
     form.dataset.groupHidden = room.hidden && room.allowedGroups?.length ? '1' : '';
     // 外部系统设的可见 / 看人数规则(Bot API rooms/:id/access)只读显示;最低身份与权限组要同时满足,组之间满足其一
     form.dataset.seeRule = hasSeeRule(room) ? '1' : '';
-    const rule = (minRole, groups) => [minRole && tr(minRole === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleLabel(minRole) }),
-      (groups || []).map(id => esc(groupList().find(group => group.id === id)?.name || '')).filter(Boolean).join(' / ')].filter(Boolean).join(' + ');
-    const lines = [hasSeeRule(room) && tr('app.room.seeRule', { value: rule(room.seeMinRole, room.seeGroups) }), hasPeekRule(room) && tr('app.room.peekRule', { value: rule(room.peekMinRole, room.peekGroups) })].filter(Boolean);
+    const rule = (minRole, groups) => [minRole && tr(minRole === 'owner' ? 'app.privacy.ownerOnly' : 'app.room.atLeast', { role: ctx.roleText(minRole) }),
+      (groups || []).map(id => groupList().find(group => group.id === id)?.name).filter(Boolean).join(' / ')].filter(Boolean).join(' + ');
+    const lines = [hasSeeRule(room) && trh('app.room.seeRule', { value: rule(room.seeMinRole, room.seeGroups) }), hasPeekRule(room) && trh('app.room.peekRule', { value: rule(room.peekMinRole, room.peekGroups) })].filter(Boolean);
     $('#room-rules').hidden = !lines.length;
     setHtml($('#room-rules'), lines.length ? [...lines, tr('app.room.externalRules')].join('<br>') : '');
     form.elements.minRole.onchange = () => syncHidden(form, room.id === ctx.state.guild?.reception);
@@ -658,6 +737,7 @@ export function initDialogs(ctx) {
     pick.hidden = !sources.length;
     pick.dataset.initial = sources.filter(item => room.listenFrom?.includes(item.id)).map(item => item.id).join();
     pick.innerHTML = `<legend>${tr('app.room.listenFrom')}</legend>${sources.map(item => `<label class="inline"><input type="checkbox" name="listen" value="${esc(item.id)}"${room.listenFrom?.includes(item.id) ? ' checked' : ''}><span class="truncate">${esc(item.name)}</span></label>`).join('')}<small>${tr('app.room.listenHint')}</small>`;
+    trackForm(form, () => roomImageData);
     $('#room-dialog').showModal();
   }
 
@@ -667,11 +747,11 @@ export function initDialogs(ctx) {
     const manage = Boolean(canManageGroups(ctx.state.member) || ctx.state.superAdmin);
     $('#group-form').hidden = !manage;
     setHtml($('#group-list'), groupList().length ? groupList().map(group => {
-      const summary = [tr('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => ruleGroups(item).includes(group.id)).length }),
-        group.permissions?.length ? tr('app.groups.perms', { count: group.permissions.length }) : tr('app.groups.accessOnly')].join(' · ');
+      const summary = [trh('app.groups.summary', { members: members().filter(item => item.groups?.includes(group.id)).length, rooms: rooms().filter(item => ruleGroups(item).includes(group.id)).length }),
+        group.permissions?.length ? trh('app.groups.perms', { count: group.permissions.length }) : tr('app.groups.accessOnly')].join(' \xB7 ');
       const actions = manage && freeGroup(group.id) ? `<button class="button" type="button" data-group-edit="${esc(group.id)}">${tr('app.groups.edit')}</button><button class="button" type="button" data-group-delete="${esc(group.id)}">${tr('app.groups.delete')}</button>` : '';
       const dot = group.color ? `<span class="group-dot" style="--badge:${group.color}"></span>` : '';
-      const weight = group.priority ? `<span class="mode-tag" title="${esc(tr('app.groups.priorityTip', { value: group.priority }))}">P${group.priority}</span>` : '';
+      const weight = group.priority ? `<span class="mode-tag" title="${trh('app.groups.priorityTip', { value: group.priority })}">P${group.priority}</span>` : '';
       return `<div class="ban-row"><div><strong class="group-title" title="${esc(group.name)}">${dot}<span class="truncate">${esc(group.name)}</span>${weight}</strong><small class="truncate">${summary}</small></div>${actions}</div>`;
     }).join('') : `<p class="empty">${tr('app.groups.empty')}</p>`);
   }
@@ -691,6 +771,7 @@ export function initDialogs(ctx) {
       ${groupColors.map(value => `<label class="swatch" style="--c:${value}"><input type="radio" name="color" value="${value}" aria-label="${value}"${value === color ? ' checked' : ''}><span></span></label>`).join('')}
       <label class="swatch custom-swatch ${custom ? 'selected' : ''}" title="${tr('app.accent.custom')}" style="--c:${esc(color || groupColors[0])}"><input type="color" id="group-color-custom" value="${esc(color || groupColors[0])}" aria-label="${tr('app.accent.customLabel')}"><span></span>${icon('plus')}</label>`);
     setHtml($('#group-perms'), permSets.map(([legend, keys]) => `<fieldset class="checks"><legend>${tr(legend)}</legend>${keys.map(key => `<label title="${esc(tr(`perm.${key}.hint`))}"><input type="checkbox" name="perm" value="${key}"${group?.permissions?.includes(key) ? ' checked' : ''}><span class="truncate">${tr(`perm.${key}`)}</span></label>`).join('')}</fieldset>`).join(''));
+    trackForm(form);
     $('#group-dialog').showModal();
   }
   $('#group-new').onclick = () => openGroupDialog();
@@ -718,6 +799,7 @@ export function initDialogs(ctx) {
     setText($('#member-groups-subject'), tr('app.groups.subject', { name: member.name }));
     $('#member-groups-subject').title = member.name;
     setHtml($('#member-groups-picks'), groupChecks(member.groups || []));
+    trackForm(form);
     $('#member-groups-dialog').showModal();
   }
   bindForm('#member-groups-form', async values => {
@@ -773,10 +855,10 @@ export function initDialogs(ctx) {
     card.innerHTML =`<div class="pc-banner"></div>
     <div class="pc-head">${avatar({ ...member, talking: null }, 'big')}<div><strong title="${esc(fullName(member))}">${nameHtml(game ? { ...member, name: game.tag } : member)}${activeDot(member)}</strong>${game?.nick ? `<small class="pc-nick" title="${esc(game.nick)}">${esc(game.nick)}</small>` : ''}<div class="pc-role">${roleTag(member.role)}${member.scope ? `<small class="truncate" title="${esc(roomName(member.scope))}">${esc(roomName(member.scope))}</small>` : ''}</div></div></div>
     <div class="pc-body">
-      <div class="pc-level">${levelHtml(member, true)}<small>${tr('app.profile.hours', { hours })}${member.level !== undefined ? tr('app.profile.nextLevel', { hours: Math.ceil(hoursToNext(member.voiceSeconds)) }) : ''}</small></div>
+      <div class="pc-level">${levelHtml(member, true)}<small>${trh('app.profile.hours', { hours })}${member.level !== undefined ? trh('app.profile.nextLevel', { hours: Math.ceil(hoursToNext(member.voiceSeconds)) }) : ''}</small></div>
       ${member.bio ? `<p class="pc-bio">${esc(member.bio)}</p>` : ''}
       ${member.tags?.length ? `<div class="pc-tags">${member.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div>` : ''}
-      ${memberGroupList.length ? `<div class="pc-groups" title="${esc(tr('app.profile.groups', { groups: memberGroupList.map(group => group.name).join(tr('app.list.separator')) }))}">${memberGroupList.map(group => `<span class="badge group-badge"${group.color ? ` style="--badge:${group.color}"` : ''}><span class="truncate">${esc(group.name)}</span></span>`).join('')}</div>` : ''}
+      ${memberGroupList.length ? `<div class="pc-groups" title="${trh('app.profile.groups', { groups: memberGroupList.map(group => group.name).join(tr('app.list.separator')) })}">${memberGroupList.map(group => `<span class="badge group-badge"${group.color ? ` style="--badge:${group.color}"` : ''}><span class="truncate">${esc(group.name)}</span></span>`).join('')}</div>` : ''}
       <small class="pc-meta"></small>
       ${ctx.state.altUserIds?.includes(member.id) ? `<button class="text-button pc-alts" type="button" data-pc="alts">${tr('app.alts.profileHint')}</button>` : ''}
       ${!self && isGlobal(ctx.state.member?.role) && ctx.state.guild?.eveLogin ? '<details class="pc-eve" hidden></details>' : ''}
@@ -792,7 +874,7 @@ export function initDialogs(ctx) {
     if (section) api(`/api/member-identities?${new URLSearchParams({ member: id })}`).then(({ identities }) => {
       const list = identities.filter(item => item.provider === 'eve');
       if (!list.length || card.dataset.target !== id) return;
-      section.innerHTML = `<summary>${tr('app.eve.adminOnly', { count: list.length })}</summary>${list.map(item => eveRow(item)).join('')}`;
+      section.innerHTML = `<summary>${trh('app.eve.adminOnly', { count: list.length })}</summary>${list.map(item => eveRow(item)).join('')}`;
       section.hidden = false;
       positionProfile();
     }).catch(error => notify(error.message));
@@ -834,9 +916,10 @@ export function initDialogs(ctx) {
     form.elements.tags.value = (self.tags || []).join(',');
     $('#name-colors').innerHTML = `<legend>${tr('app.profile.nameColor')}</legend>${Object.entries(nameColors).map(([key, color]) => {
       const locked = !canUseNameColor(self, key);
-      const label = tr(color.name) + (locked ? tr('app.profile.unlocks', { level: color.level }) : '');
+      const label = tr(color.name) + (locked ? trh('app.profile.unlocks', { level: color.level }) : '');
       return `<label class="swatch ${key === 'rainbow' ? 'rainbow-swatch' : ''}" title="${label}" style="${color.color ? `--c:${color.color}` : ''}"><input type="radio" name="nameColor" value="${key}" aria-label="${label}" ${key === (self.nameColor || '') ? 'checked' : ''} ${locked ? 'disabled' : ''}><span></span>${locked ? icon('lock') : ''}</label>`;
     }).join('')}`;
+    trackForm(form, () => avatarData);
     $('#profile-dialog').showModal();
   }
   // 头像:居中裁成正方形,缩放到 256×256,压缩为 WebP
@@ -880,10 +963,11 @@ export function initDialogs(ctx) {
   function openRoleDialog(member) {
     const id = member.id;
     const form = $('#role-form');
-    $('#role-subject').textContent = tr('app.member.currentRole', { name: member.name, role: ctx.roleLabel(member.role) });
+    $('#role-subject').textContent = tr('app.member.currentRole', { name: member.name, role: ctx.roleText(member.role) });
     form.elements.member.value = id;
     form.elements.role.innerHTML = assignable(ctx.state.member.role, member.role).map(role => `<option value="${role}" ${role === member.role ? 'selected' : ''}>${ctx.roleLabel(role, true)} · ${ctx.roleLabel(role)}</option>`).join('');
     syncScope();
+    trackForm(form);
     $('#role-dialog').showModal();
   };
 
@@ -896,6 +980,8 @@ export function initDialogs(ctx) {
   function openUserSettings(section = 'audio') {
     if (!$('#settings-dialog').open) {
       ctx.fillAccount();
+      trackForm($('#account-form'));
+      trackForm($('#email-change-form'));
       $('#settings-dialog').showModal();
     }
     // 离开「快捷键」分区时取消还在等待的按键绑定;离开「语音与音频」分区时收起试麦
@@ -1235,7 +1321,7 @@ export function initDialogs(ctx) {
   }
   // 环境变量强制开启的开关:显示为勾选并置灰;邮箱验证在没配发信时置灰(已开着的仍可关掉)。
   // 发信与中继表单只回填面板保存的值(密码、密钥不回显,已保存时占位提示「留空不修改」);环境变量生效时表单留空,免得一保存就把环境变量的地址抄进面板
-  function renderAdmin(view) {
+  function renderAdmin(view, saved) {
     adminView = view;
     const { stats, server, system, smtp, turn, sfu, backup, errors, guilds } = view;
     const time = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -1261,39 +1347,42 @@ export function initDialogs(ctx) {
     // 网络与发信
     setBadge($('#admin-smtp-badge'), smtp);
     setTip($('#admin-smtp-badge'), smtp.configured ? `${smtp.host}:${smtp.port} · ${smtp.from}` : '');
-    const mail = $('#admin-smtp-config').elements;
     const mine = smtp.source === 'panel';
-    mail.host.value = mine ? smtp.host : '';
-    mail.port.value = mine ? smtp.port : 465;
-    mail.secure.value = mine ? smtp.secure : '1';
-    mail.user.value = mine ? smtp.user : '';
-    mail.from.value = mine ? smtp.from : '';
-    mail.pass.value = '';
-    mail.pass.placeholder = mine && smtp.hasPass ? tr('app.admin.secretSaved') : '';
+    refill($('#admin-smtp-config'), saved, mail => {
+      mail.host.value = mine ? smtp.host : '';
+      mail.port.value = mine ? smtp.port : 465;
+      mail.secure.value = mine ? smtp.secure : '1';
+      mail.user.value = mine ? smtp.user : '';
+      mail.from.value = mine ? smtp.from : '';
+      mail.pass.value = '';
+      mail.pass.placeholder = mine && smtp.hasPass ? tr('app.admin.secretSaved') : '';
+    });
     $('#admin-smtp-clear').hidden = !mine;
     $('#admin-smtp-form').hidden = !smtp.configured;
     setBadge($('#admin-turn-badge'), turn);
-    const relay = $('#admin-turn-form').elements;
-    relay.urls.value = turn.source === 'panel' ? turn.urls.join('\n') : '';
-    relay.urls.placeholder = turn.source === 'env' ? turn.urls.join('\n') : tr('ui.adminTurnUrlsHint');
-    relay.secret.value = '';
-    relay.secret.placeholder = turn.source === 'panel' && turn.hasSecret ? tr('app.admin.secretSaved') : '';
-    relay.relayOnly.checked = turn.relayOnly;
+    refill($('#admin-turn-form'), saved, relay => {
+      relay.urls.value = turn.source === 'panel' ? turn.urls.join('\n') : '';
+      relay.urls.placeholder = turn.source === 'env' ? turn.urls.join('\n') : tr('ui.adminTurnUrlsHint');
+      relay.secret.value = '';
+      relay.secret.placeholder = turn.source === 'panel' && turn.hasSecret ? tr('app.admin.secretSaved') : '';
+      relay.relayOnly.checked = turn.relayOnly;
+    });
     $('#admin-turn-clear').hidden = turn.source !== 'panel' && turn.relayOnly === turn.envRelayOnly;
     // 全服策略
-    const form = $('#admin-system-form').elements;
-    form.siteName.value = system.siteName;
-    // 根域名:只回填面板保存的值;面板没填而环境变量配了时另起一行提示
-    form.baseDomain.value = system.panelBaseDomain;
+    const policy = $('#admin-system-form');
+    refill(policy, saved, form => {
+      form.siteName.value = system.siteName;
+      form.baseDomain.value = system.panelBaseDomain;
+      form.allowGuildSlug.checked = system.allowGuildSlug;
+      form.allowUserCreateGuild.checked = system.allowUserCreateGuild || system.envAllowUserCreateGuild;
+      form.maxGuildsPerUser.value = system.maxGuildsPerUser;
+      form.requireEmailVerify.checked = system.requireEmailVerify || system.envRequireEmailVerify;
+    });
     $('#admin-domain-env').hidden = !(system.envBaseDomain && !system.panelBaseDomain);
     setText($('#admin-domain-env'), tr('app.admin.baseDomainEnv', { domain: system.envBaseDomain }));
-    form.allowGuildSlug.checked = system.allowGuildSlug;
-    form.allowUserCreateGuild.checked = system.allowUserCreateGuild || system.envAllowUserCreateGuild;
-    form.allowUserCreateGuild.disabled = system.envAllowUserCreateGuild;
+    policy.elements.allowUserCreateGuild.disabled = system.envAllowUserCreateGuild;
     $('#admin-create-env').hidden = !system.envAllowUserCreateGuild;
-    form.maxGuildsPerUser.value = system.maxGuildsPerUser;
-    form.requireEmailVerify.checked = system.requireEmailVerify || system.envRequireEmailVerify;
-    form.requireEmailVerify.disabled = system.envRequireEmailVerify || (!smtp.configured && !system.requireEmailVerify);
+    policy.elements.requireEmailVerify.disabled = system.envRequireEmailVerify || (!smtp.configured && !system.requireEmailVerify);
     const hint = system.envRequireEmailVerify ? 'app.admin.verifyEnv' : smtp.configured ? '' : 'app.admin.verifyNeedsSmtp';
     $('#admin-verify-hint').hidden = !hint;
     setText($('#admin-verify-hint'), hint && tr(hint));
@@ -1301,11 +1390,11 @@ export function initDialogs(ctx) {
     setHtml($('#admin-guild-list'), guilds.map(item => {
       const url = ctx.guildUrl(item.slug, system.baseDomain);
       const face = item.logo ? `<img src="/files/${esc(item.logo)}" alt="">` : esc([...item.name.trim()][0] || '#');
-      const info = `${tr('app.guild.number', { number: item.number })} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
-      const counts = tr('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
+      const info = `${trh('app.guild.number', { number: item.number })} \xB7 ${item.ownerName ? trh('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`;
+      const counts = trh('app.admin.counts', { members: item.memberCount, online: item.onlineCount, voice: item.voiceCount });
       return `<div class="ban-row"><span class="admin-face" style="--gc:${esc(item.accent || '#0284c7')};--on-gc:${ctx.onAccent(item.accent)}">${face}</span>`
         + `<div><span class="admin-name"><strong class="truncate" title="${esc(item.name)}">${esc(item.name)}</strong></span>`
-        + `<small class="truncate" title="${esc(info)}">${esc(info)}</small><small class="truncate admin-counts" title="${esc(counts)}">${esc(counts)}</small>`
+        + `<small class="truncate" title="${info}">${info}</small><small class="truncate admin-counts" title="${counts}">${counts}</small>`
         + `${url ? `<button class="text-button admin-url truncate" type="button" data-admin-url="${esc(url)}" title="${esc(tr('app.guild.urlCopy'))}">${esc(url)}</button>` : ''}</div>`
         + `${item.isMember ? `<button class="button" type="button" data-admin-go="${esc(item.id)}">${tr('app.admin.go')}</button>` : ''}`
         + `${item.memberCount > (item.ownerName ? 1 : 0) ? `<button class="button" type="button" data-admin-transfer="${esc(item.id)}">${tr('app.admin.transfer')}</button>` : ''}`
@@ -1324,7 +1413,7 @@ export function initDialogs(ctx) {
     try {
       const view = await api(path, payload);
       adminRun++;
-      renderAdmin(view);
+      renderAdmin(view, button.form);
       notify(tr(done));
     } catch (error) {
       notify(error.message);
@@ -1415,6 +1504,7 @@ export function initDialogs(ctx) {
       setText($('#admin-transfer-info'), `${item.name} · ${item.ownerName ? tr('app.admin.owner', { name: item.ownerName }) : tr('app.admin.noOwner')}`);
       $('#admin-transfer-form').elements.member.replaceChildren(...members.filter(member => member.role !== 'owner')
         .map(member => new Option(`${member.name}${member.username ? ` (@${member.username})` : ''} · ${tr(roles[member.role].short)}`, member.id)));
+      trackForm($('#admin-transfer-form'));
       $('#admin-transfer-dialog').showModal();
     } catch (error) {
       notify(error.message);
@@ -1452,6 +1542,7 @@ export function initDialogs(ctx) {
     domainForm.elements.slug.value = item.slug;
     domainForm.elements.standalone.checked = item.standalone;
     previewDomain();
+    trackForm(domainForm);
     $('#admin-domain-dialog').showModal();
   }
   domainForm.elements.slug.oninput = previewDomain;

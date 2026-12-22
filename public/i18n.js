@@ -123,7 +123,13 @@ export const en = {
 const dictionaries = { 'zh-CN': zh, en };
 const warned = new Set();
 
-export function t(lang, key, params = {}) {
+export const escapeHtml = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+
+export function trh(lang, key, params) {
+  return t(lang, key, params, escapeHtml);
+}
+
+export function t(lang, key, params = {}, encode) {
   const dictionary = dictionaries[lang] || zh;
   if (!Object.hasOwn(dictionary, key) && !warned.has(`${lang}:${key}`)) {
     warned.add(`${lang}:${key}`);
@@ -132,10 +138,10 @@ export function t(lang, key, params = {}) {
   const template = Object.hasOwn(dictionary, key) ? dictionary[key] : Object.hasOwn(zh, key) ? zh[key] : key;
   return template.replace(/\{(\w+)\}/g, (placeholder, name) => {
     if (!Object.hasOwn(params, name)) return placeholder;
-    const value = params[name];
-    if (value?.code) return t(lang, value.code, value.params);
-    if (name === 'term' && typeof value === 'object' && value) return value[lang] ?? value['zh-CN'];
-    return value ?? placeholder;
+    let value = params[name];
+    if (value?.code) value = t(lang, value.code, value.params);
+    if (name === 'term' && typeof value === 'object' && value) value = value[lang] ?? value['zh-CN'];
+    return value == null ? placeholder : encode ? encode(value) : value;
   });
 }
 

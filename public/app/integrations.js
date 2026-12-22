@@ -4,7 +4,7 @@ import { setHtml } from '../overlay-view.js';
 
 export function initIntegrations(ctx) {
   const {
-    $, esc, tr, api, notify, rooms, setText, copyText, bindForm, eveRow,
+    $, esc, tr, trh, api, notify, rooms, setText, copyText, bindForm, eveRow,
   } = ctx;
 
   // 账号与安全:本人绑定的 EVE 角色,可设为主角色、解绑、添加小号
@@ -51,7 +51,7 @@ export function initIntegrations(ctx) {
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     setHtml($('#bot-token-list'), ctx.state.botTokens.length ? ctx.state.botTokens.map(item => {
       const used = item.lastUsedAt ? tr('app.bot.used', { date: date.format(item.lastUsedAt) }) : tr('app.bot.unused');
-      const summary = tr('app.bot.summary', { by: esc(item.by), date: date.format(item.createdAt), used });
+      const summary = trh('app.bot.summary', { by: item.by, date: date.format(item.createdAt), used });
       return `<div class="ban-row"><div><strong class="truncate" title="${esc(item.name)}">${esc(item.name)} · ${esc(item.prefix)}…</strong><small class="bot-scopes">${item.scopes.map(scope => `<span class="badge" style="--badge:var(--green)">${tr(`app.bot.scope.${scope}`)}</span>`).join('')}</small><small class="truncate" title="${summary}">${summary}</small></div><button class="button" type="button" data-bot-revoke="${esc(item.id)}">${tr('app.bot.revoke')}</button></div>`;
     }).join('') : `<p class="empty">${tr('app.bot.empty')}</p>`);
   }
@@ -91,6 +91,7 @@ export function initIntegrations(ctx) {
     $('#eve-callback').value = `${location.origin}/api/auth/eve/callback`;
     $('#eve-primary-query').value = $('#eve-add-query').value = '';
     renderEve();
+    ctx.trackForm(form, () => eveDraft);
     $('#game-list').hidden = true;
     $('#game-config').hidden = false;
     $('#game-config').closest('.hub-body').scrollTop = 0;
@@ -127,10 +128,13 @@ export function initIntegrations(ctx) {
   function closeGameConfig() {
     eveDraft = undefined;
     $('#eve-form').reset();
+    ctx.trackForm($('#eve-form'));
     $('#game-config').hidden = true;
     $('#game-list').hidden = false;
   }
-  $('#game-back').onclick = closeGameConfig;
+  $('#game-back').onclick = async () => {
+    if (await ctx.canDiscard($('#eve-form'))) closeGameConfig();
+  };
 
   // ===== 游戏插件清单(声明式):每款游戏一张卡片,点「配置」在内容区就地换成它的配置面板;接第二款游戏时在这里加一项 =====
   const GAME_PLUGINS = [{

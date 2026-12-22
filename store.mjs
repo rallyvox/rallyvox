@@ -44,6 +44,7 @@ export function openStore(dir) {
   `);
   const upsert = db.prepare('INSERT INTO docs (kind, id, pos, body) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET pos = excluded.pos, body = excluded.body');
   const remove = db.prepare('DELETE FROM docs WHERE kind = ? AND id = ?');
+  const updateDoc = db.prepare('UPDATE docs SET body = ? WHERE kind = ? AND id = ?');
   const list = db.prepare('SELECT body FROM docs WHERE kind = ? ORDER BY pos, id');
   const insertMessage = db.prepare('INSERT INTO messages (id, room, at, body) VALUES (?, ?, ?, ?)');
   const importMessage = db.prepare('INSERT OR IGNORE INTO messages (id, room, at, body) VALUES (?, ?, ?, ?)');
@@ -228,6 +229,10 @@ export function openStore(dir) {
   return {
     load,
     save,
+    saveRead(kind, item) {
+      const result = updateDoc.run(JSON.stringify(item), kind, item.id);
+      if (!result.changes) throw new Error('Missing read cursor owner');
+    },
     migrateJson,
     migrateTerms,
     addMessage: item => writeMessage(insertMessage, item),

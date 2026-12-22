@@ -259,7 +259,7 @@ impl Stats {
                 return (1u128 << i).min(self.tx_wait_max_us);
             }
         }
-        unreachable!()
+        self.tx_wait_max_us
     }
 }
 
@@ -346,7 +346,11 @@ impl Messages {
             let name = std::mem::replace(&mut self.names[i], socket2::SockAddrStorage::zeroed());
             // SAFETY: 只读取成功返回的 UDP 源地址和实际长度。socket2 按 AF_INET/AF_INET6 转换。
             let addr = unsafe { socket2::SockAddr::new(name, self.msgs[i].msg_hdr.msg_namelen) };
-            pkt.source = addr.as_socket().expect("UDP 来源地址族错误");
+            let Some(source) = addr.as_socket() else {
+                pkt.size = 0;
+                continue;
+            };
+            pkt.source = source;
             pkt.size = self.msgs[i].msg_len as usize;
         }
         Ok(n as usize)
@@ -442,7 +446,7 @@ impl TxQueues {
         }
         // 本服务仅发送非 nackable 的音频 RTP。SSRC 与序号仍在 SRTP 明文头中。
         let Some((ssrc, seq)) = rtp_key(&data) else { return };
-        let peer = peers[id].as_mut().unwrap();
+        let Some(peer) = peers.get_mut(id).and_then(Option::as_mut) else { return };
         let Some((slot_idx, slot)) = peer.slots.iter_mut().enumerate().find(|(_, slot)| slot.ssrc == Some(ssrc)) else { return };
         if slot.speaker.is_none() || seq.wrapping_sub(slot.valid_from_seq) >= 0x8000 {
             stats.dropped_revoked += 1;
@@ -477,7 +481,7 @@ impl TxQueues {
         };
         let (queue, cap) = if slot.is_pinned { (&mut self.priority, self.prio_cap) } else { (&mut self.normal, self.norm_cap) };
         if queue.len() == cap {
-            let old = queue.pop_front().unwrap();
+            let Some(old) = queue.pop_front() else { return };
             if !old.discarded(peers, now, stats) {
                 stats.dropped_tx_cap += 1;
             }
@@ -543,8 +547,9 @@ impl TxQueues {
                         }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => return,
                         Err(e) => {
-                            eprintln!("UDP 发送到 {} 失败:{e}", queue.front().unwrap().dest);
-                            queue.pop_front();
+                            if let Some(failed) = queue.pop_front() {
+                                eprintln!("UDP send to {} failed: {e}", failed.dest);
+                            }
                         }
                     }
                     continue;
@@ -567,8 +572,8 @@ impl TxMedia {
 
     fn expired_or_revoked(&self, peers: &[Option<Peer>], now: Instant, ttl: Duration, stats: &mut Stats) -> bool {
         // 撤权优先于过期统计；peer ID 与槽位下标都可复用。
-        if !peers[self.peer_id].as_ref().is_some_and(|peer| {
-            peer.peer_gen == self.peer_gen && peer.slots[self.slot_idx].revoke_gen == self.revoke_gen
+        if !peers.get(self.peer_id).and_then(Option::as_ref).is_some_and(|peer| {
+            peer.peer_gen == self.peer_gen && peer.slots.get(self.slot_idx).is_some_and(|slot| slot.revoke_gen == self.revoke_gen)
         }) {
             stats.dropped_revoked += 1;
         } else if now.duration_since(self.written_at) > ttl {
@@ -599,8 +604,8 @@ fn send(socket: &UdpSocket, dest: SocketAddr, data: &[u8], stats: &mut Stats) ->
 fn rtp_key(data: &[u8]) -> Option<(u32, u16)> {
     let hdr = data.get(..12)?;
     Some((
-        u32::from_be_bytes(hdr[8..12].try_into().unwrap()),
-        u16::from_be_bytes(hdr[2..4].try_into().unwrap()),
+        u32::from_be_bytes(hdr[8..12].try_into().ok()?),
+        u16::from_be_bytes(hdr[2..4].try_into().ok()?),
     ))
 }
 
@@ -694,10 +699,10 @@ impl Sfu {
         if let Some(ms) = std::env::var("SFU_ANSWER_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
             std::thread::sleep(Duration::from_millis(ms));
         }
-        let old = self.ids.get(name).copied();
+        let old = self.ids.get(name).copied().filter(|&id| self.peers.get(id).is_some_and(Option::is_some));
         if let Some(id) = old {
             // 协商失败时旧连接仍在,后续 gone 也必须对应主线程的最新分派。
-            self.peers[id].as_mut().unwrap().session = session;
+            if let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) { peer.session = session; }
         }
         let reply_error = |message: String| {
             emit(json!({ "op": "error", "req": req, "message": message }));
@@ -716,7 +721,11 @@ impl Sfu {
             .clear_codecs()
             .enable_opus(true, false)
             .build(now);
-        rtc.add_local_candidate(Candidate::host(self.host, "udp").expect("host 候选"));
+        let candidate = match Candidate::host(self.host, "udp") {
+            Ok(candidate) => candidate,
+            Err(e) => return reply_error(format!("host candidate: {e:?}")),
+        };
+        rtc.add_local_candidate(candidate);
         let answer = match rtc.sdp_api().accept_offer(offer) {
             Ok(answer) => answer,
             Err(e) => return reply_error(format!("accept: {e:?}")),
@@ -757,7 +766,7 @@ impl Sfu {
     }
 
     fn remove(&mut self, id: PeerId, report: bool) {
-        let mut peer = self.peers[id].take().unwrap();
+        let Some(mut peer) = self.peers.get_mut(id).and_then(Option::take) else { return };
         peer.rtc.disconnect();
         self.ids.remove(peer.name.as_ref());
         self.addrs.retain(|_, owner| *owner != id);
@@ -772,7 +781,7 @@ impl Sfu {
     fn route(&mut self, name: &str, speakers: &[Option<Name>], pinned: HashSet<Name>) {
         // 已迁走/接入失败的连接不留路由,重连由主线程补发。
         let Some(&id) = self.ids.get(name) else { return };
-        let peer = self.peers[id].as_mut().unwrap();
+        let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { return };
         unlisten(&mut self.listeners, id, &peer.slots);
         // 迟滞跟随说话者迁移，不让新占用旧槽位的人继承。
         let migrate = |mut old: u32| {
@@ -908,7 +917,8 @@ impl Sfu {
         }
         for list in self.listeners.values_mut() {
             list.blocked = !list.targets.iter().any(|&(id, i)| {
-                let peer = self.peers[id].as_ref().unwrap();
+                let Some(peer) = self.peers.get(id).and_then(Option::as_ref) else { return false };
+                if i >= peer.slots.len() { return false; }
                 peer.gate.allows(i, peer.effective_loudest)
                     || (peer.effective_loudest < self.loudest && peer.full_gate.allows(i, self.loudest))
             });
@@ -935,7 +945,7 @@ impl Sfu {
     /// E 对集中写入/定时唤醒的连接各取一次(每个 poll_output 只返回一个输出)。
     fn poll_peer(&mut self, id: PeerId, received_at: Instant, round_at: Option<Instant>) {
         loop {
-            let peer = self.peers[id].as_mut().unwrap();
+            let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { return };
             if !peer.rtc.is_alive() {
                 break;
             }
@@ -996,7 +1006,8 @@ impl Sfu {
         // 两次排名之间 admit 只能填空位。首次全拒后可跳过，路由变化立即失效。
         list.blocked = true;
         for &(id, index) in &list.targets {
-            let peer = self.peers[id].as_mut().unwrap();
+            let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { continue };
+            if index >= peer.slots.len() { continue; }
             let full = self.fleet.enabled && peer.full_gate.admit(index, self.loudest);
             if !peer.gate.admit(index, peer.effective_loudest) {
                 if full && peer.effective_loudest < self.loudest {
@@ -1022,7 +1033,7 @@ impl Sfu {
                     }
                     break;
                 }
-                let peer = self.peers[id].as_mut().unwrap();
+                let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { break };
                 let slot = &mut peer.slots[index];
                 let mut api = peer.rtc.direct_api();
                 let Some(stream) = api.stream_tx_by_mid(slot.mid, None) else { break };
@@ -1049,7 +1060,7 @@ impl Sfu {
     }
 
     fn input(&mut self, id: PeerId, input: Input) {
-        let peer = self.peers[id].as_mut().unwrap();
+        let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { return };
         if let Err(e) = peer.rtc.handle_input(input) {
             eprintln!("连接 {} 输入出错:{e:?}", peer.name);
             peer.rtc.disconnect();
@@ -1099,7 +1110,7 @@ impl Sfu {
         for i in 0..self.received_buf.len() {
             let id = self.received_buf[i];
             // 输入错误可能在同一批后面的包中关闭连接。
-            let Some(peer) = self.peers[id].as_mut() else { continue };
+            let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) else { continue };
             if peer.received.is_empty() {
                 continue;
             }
@@ -1108,7 +1119,7 @@ impl Sfu {
             let opening = peer.opening(&packets);
             self.process(&name, &packets, now, opening, budgets);
             packets.clear();
-            self.peers[id].as_mut().unwrap().received = packets;
+            if let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) { peer.received = packets; }
         }
         self.received_buf.clear();
         has_work
@@ -1120,8 +1131,8 @@ impl Sfu {
             Ctl::SubMask(speaker, 0) => { self.sub_masks.remove(&speaker); }
             Ctl::SubMask(speaker, mask) => { self.sub_masks.insert(speaker, mask); }
             Ctl::PinnedSpeaker(speaker, pinned) => {
-                if let Some(&id) = self.ids.get(&speaker) {
-                    self.peers[id].as_mut().unwrap().is_pinned_source = pinned;
+                if let Some(peer) = self.ids.get(&speaker).and_then(|&id| self.peers.get_mut(id)).and_then(Option::as_mut) {
+                    peer.is_pinned_source = pinned;
                 }
                 if pinned {
                     self.pinned_sources.insert(speaker);
@@ -1139,8 +1150,8 @@ impl Sfu {
                 match cmd["op"].as_str() {
                     Some("route") => {
                         let slots = route_slots(&cmd);
-                        if let Some(&id) = self.ids.get(name) {
-                            self.peers[id].as_mut().unwrap().room = cmd["room"].as_str().unwrap_or_default().into();
+                        if let Some(peer) = self.ids.get(name).and_then(|&id| self.peers.get_mut(id)).and_then(Option::as_mut) {
+                            peer.room = cmd["room"].as_str().unwrap_or_default().into();
                         }
                         self.route(name, &slots, route_pinned(&cmd));
                     }
@@ -1158,11 +1169,12 @@ impl Sfu {
 
 impl Peer {
     fn opening(&mut self, packets: &[Pkt]) -> bool {
-        let first = packets[0].received_at;
+        let (Some(start), Some(end)) = (packets.first(), packets.last()) else { return false };
+        let first = start.received_at;
         if self.last_spoke_at.is_none_or(|seen| first.duration_since(seen) >= Duration::from_millis(300)) {
             self.opening_batches = 2;
         }
-        self.last_spoke_at = Some(packets.last().unwrap().received_at);
+        self.last_spoke_at = Some(end.received_at);
         let opening = self.opening_batches != 0 || packets.iter().any(|pkt| pkt.marker);
         self.opening_batches = self.opening_batches.saturating_sub(1);
         opening
@@ -1261,12 +1273,12 @@ struct Dispatcher {
 
 impl Dispatcher {
     fn new(workers: usize) -> Self {
-        Self { owner: HashMap::new(), load: vec![0; workers], generation: 0 }
+        Self { owner: HashMap::new(), load: vec![0; workers.max(1)], generation: 0 }
     }
 
     fn assign(&mut self, name: &Name) -> (usize, Option<usize>, u64) {
         let old = self.release(name);
-        let target = (0..self.load.len()).min_by_key(|i| self.load[*i]).unwrap();
+        let target = (0..self.load.len()).min_by_key(|i| self.load[*i]).unwrap_or(0);
         self.load[target] += 1;
         self.generation += 1;
         self.owner.insert(name.clone(), (target, self.generation));
@@ -1436,7 +1448,10 @@ impl RxBatch {
 
     fn set_blocking(&mut self, socket: &UdpSocket, blocking: bool) {
         if self.blocking != blocking {
-            socket.set_nonblocking(!blocking).expect("切换 UDP 阻塞模式失败");
+            if let Err(e) = socket.set_nonblocking(!blocking) {
+                eprintln!("UDP mode switch failed: {e}");
+                return;
+            }
             self.blocking = blocking;
         }
     }
@@ -1467,7 +1482,7 @@ impl RxBatch {
             let src = (self.head + i) % self.ring.len();
             let pkt = &self.ring[src];
             if i - kept < self.budget {
-                if sfu.addrs.get(&pkt.source).is_some_and(|&id| sfu.peers[id].as_ref().unwrap().is_pinned_source) {
+                if sfu.addrs.get(&pkt.source).and_then(|&id| sfu.peers.get(id)).and_then(Option::as_ref).is_some_and(|peer| peer.is_pinned_source) {
                     sfu.stats.cmd_ingress_saved += 1;
                 } else if !is_rtcp(&pkt.bytes[..pkt.size]) {
                     continue;
@@ -1522,6 +1537,9 @@ impl RxBatch {
                 }
                 read += 1;
                 sfu.stats.udp_in += 1;
+                if pkt.size == 0 {
+                    continue;
+                }
                 let bytes = &pkt.bytes[..pkt.size];
                 if pkt.size > 12 && bytes[0] >> 6 == 2 && bytes[1] & 0x7f == 111 {
                     sfu.stats.rtp_raw += 1;
@@ -1634,7 +1652,7 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
         // E. 脏连接逐个取到 Timeout;先发尽控制包,再在额度内发媒体。
         for i in 0..sfu.written_buf.len() {
             let id = sfu.written_buf[i];
-            if let Some(peer) = sfu.peers[id].as_mut() {
+            if let Some(peer) = sfu.peers.get_mut(id).and_then(Option::as_mut) {
                 peer.dirty = false;
                 // str0m 0.26 直写后只报告到期计时器，需推进时钟才释放 SRTP。
                 let at = Instant::now();
@@ -1912,6 +1930,43 @@ mod tests {
         let slots: Vec<_> = speakers.iter().map(|&s| Some(Name::from(s))).collect();
         sfu.route("L", &slots, pinned.iter().copied().map(Name::from).collect());
         id
+    }
+
+    #[test]
+    fn stale_peer_work_is_ignored() {
+        let mut s = sfu(1);
+        let id = peer(&mut s, "old", 1);
+        let now = Instant::now();
+        assert!(!s.peers[id].as_mut().unwrap().opening(&[]));
+        s.remove(id, false);
+        for stale in [id, usize::MAX] {
+            s.remove(stale, false);
+            s.input(stale, Input::Timeout(now));
+            s.poll_peer(stale, now, None);
+            s.tx.enqueue(s.host, vec![0x80; 12], stale, &mut s.peers, now, None, &mut s.stats);
+        }
+        assert_eq!(s.free_peers, vec![id]);
+        assert!(s.tx.normal.is_empty());
+        assert!(rtp_key(&[0; 11]).is_none());
+    }
+
+    #[test]
+    fn stale_listeners_do_not_interrupt_routing() {
+        let mut s = sfu(1);
+        let live = listen(&mut s, &["A"], &[]);
+        let gone = peer(&mut s, "gone", 1);
+        s.remove(gone, false);
+        let speaker = Name::from("A");
+        for id in [gone, usize::MAX] {
+            s.ids.insert("gone".into(), id);
+            s.route("gone", &[Some(speaker.clone())], HashSet::new());
+            s.listeners.get_mut(&speaker).unwrap().targets.insert(0, (id, 0));
+        }
+        s.listeners.get_mut(&speaker).unwrap().targets.insert(0, (live, 9));
+        s.forward(&speaker, &[packet()], Instant::now(), BUDGETS);
+        assert_eq!(active(&s, live), ["A"]);
+        s.route("L", &[Some("B".into())], HashSet::new());
+        assert_eq!(s.listeners.get("B").unwrap().targets, [(live, 0)]);
     }
 
     fn active(sfu: &Sfu, id: PeerId) -> Vec<String> {
@@ -2694,11 +2749,13 @@ mod tests {
             rx.head = 15;
             let mut stun = [0; 20];
             stun[..8].copy_from_slice(&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]);
-            for data in [&[0][..], &rtp_header(0, 1), &stun, &rtp_header(0, 2)] {
+            let pressure_before = s.stats.pressure_drops();
+            for data in [&[0][..], &rtp_header(0, 1), &[], &stun, &rtp_header(0, 2)] {
                 tx.send_to(data, s.host).unwrap();
             }
             assert!(rx.read(&mut s, false));
-            assert_eq!((s.stats.rx_calls, s.stats.udp_in), (2, 3)); // 一批 + EAGAIN
+            assert_eq!((s.stats.rx_calls, s.stats.udp_in, s.stats.dropped_ingress), (2, 4, 0));
+            assert_eq!(s.stats.pressure_drops(), pressure_before);
             assert_eq!((rx.head, rx.len), (1, 0)); // 仅两个媒体包经过环
             for (index, seq) in [(15, 1), (0, 2)] {
                 assert_eq!(rx.ring[index].source, tx.local_addr().unwrap());
@@ -2707,7 +2764,7 @@ mod tests {
             tx.send_to(&[0], s.host).unwrap();
             tx.send_to(&stun, s.host).unwrap();
             assert!(rx.read(&mut s, true));
-            assert_eq!((s.stats.rx_calls, s.stats.udp_in, rx.head), (5, 4, 1));
+            assert_eq!((s.stats.rx_calls, s.stats.udp_in, rx.head), (5, 5, 1));
         }
     }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { trh } from '../public/i18n.js';
 import { initComposer } from '../public/app/composer.js';
 
 // 接入真实的输入、选图和表单回调，手动控制请求完成顺序。
@@ -23,7 +24,7 @@ function setup(t) {
   for (const id of ['#chat-form', '#dm-form']) $(id).elements = { text: $(id + ' textarea') };
   const ctx = {
     $, selected: 'a', dm: { peer: 'b' }, state: { account: { id: 'me' }, guild: { id: 'g' } },
-    tr: key => key, esc: text => text, icon: () => '', members: () => [{ id: 'b', name: 'Bob' }],
+    tr: key => key, trh: trh.bind(null, 'en'), esc: text => text, icon: () => '', members: () => [{ id: 'b', name: 'Bob' }],
     reactionEmojis: [], everyonePattern: /@everyone/, needMember: () => ctx.online, online: true,
     notify: message => notices.push(message), bindForm: (id, send) => { $(id).send = send; },
     api(path, body) {

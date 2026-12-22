@@ -330,6 +330,22 @@ function guildIndex(userId) {
   }
   return guildIdsByUser.get(userId);
 }
+// Keep collection indexes intact. Publish new cursor references only after SQLite succeeds.
+export function persistRead(guildId, userId, room, at) {
+  const items = guildIndex(userId)?.items || [];
+  const dm = room.startsWith('dm:');
+  const owner = dm ? userById(userId) : items.find(item => item.guildId === guildId);
+  if (!owner) return;
+  const field = dm ? 'dmRead' : 'read';
+  const cursors = { ...owner[field], [room]: at };
+  store.saveRead(dm ? 'user' : 'membership', { ...owner, [field]: cursors });
+  owner[field] = cursors;
+  for (const item of dm ? items : [owner]) {
+    const cached = mergedMembers.get(item);
+    if (cached) cached.member.reads = { ...cached.member.reads, [room]: at };
+  }
+}
+
 export const guildIdsOf = userId => guildIndex(userId)?.ids || [];
 export const isMemberOf = (guildId, userId) => guildIndex(userId)?.joined.has(guildId) ?? false;
 // 本人在某社区的成员视图(不是成员时为 undefined)
@@ -1177,7 +1193,7 @@ export function listSources(self, g, userId, now = Date.now()) {
     alerts: [g.alerts, who, hour], invites: [g.invites, g.rooms, g.settings, permissions, own?.superAdmin, hour],
     bans: [g.bans, g.settings, permissions], logs: [g.logs, g.rooms, g.settings, permissions, own?.superAdmin],
     // 只依赖本人各社区的成员关系,别人换房写入 lastRoomId 不影响我的未读。
-    guilds: [data.messages, data.guilds, data.rooms, spot?.guildId, memberships.length, ...memberships] };
+    guilds: [data.messages, data.guilds, data.rooms, spot?.guildId, memberships.length, ...memberships, ...memberships.map(item => item.read)] };
 }
 const sameSource = (before, after) => Boolean(before && after) && before.every((item, index) => item === after[index]);
 

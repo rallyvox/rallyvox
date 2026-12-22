@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canDmInGuild, canEnter, canManageRoom, canSeeRoom, canViewAudit, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, persistRead, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -58,7 +58,7 @@ function conversation(actor, value, g) {
   }
   const [prefix, a, b] = room.split(':');
   const peer = a === actor.id ? b : b === actor.id ? a : null;
-  if (prefix !== 'dm' || !peer || peer === actor.id || dmKey(actor.id, peer) !== room || !data.users.some(item => item.id === peer)) reject(400, 'err.conversation');
+  if (prefix !== 'dm' || !peer || peer === actor.id || dmKey(actor.id, peer) !== room || !userById(peer)) reject(400, 'err.conversation');
   return room;
 }
 
@@ -265,9 +265,8 @@ export const routes = {
     limitMember(readAttempts, actor.id, 10_000, 30, 'err.readRate');
     const at = Math.min(Number(input.at) || 0, Date.now());
     if (at <= (actor.reads?.[room] || 0)) return reply(res, 200, { ok: true });
-    const reads = { ...actor.reads, [room]: at };
     const before = listSources(null, g, actor.id).guilds;
-    persistGuild(g, { ...g, members: g.members.map(item => item.id === actor.id ? { ...item, reads } : item) });
+    persistRead(g.id, actor.id, room, at);
     // 已读位置与社区未读只有本人需要:只推给本人的连接,不触发全员推送
     pushReads(actor.id, before, listSources(null, g, actor.id).guilds);
     return reply(res, 200, { ok: true });

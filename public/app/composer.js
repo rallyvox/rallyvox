@@ -3,7 +3,7 @@ import { manages } from '../model.js';
 
 export function initComposer(ctx) {
   const {
-    $, esc, tr, older, api, notify, rooms, members, avatar, fullName, nameHtml, icon, renderTree, reactionEmojis, everyonePattern, renderMessages,
+    $, esc, tr, trh, older, api, notify, rooms, members, avatar, fullName, nameHtml, icon, renderTree, reactionEmojis, everyonePattern, renderMessages,
       renderDmDot, renderDm, needMember, bindForm,
   } = ctx;
 
@@ -44,7 +44,7 @@ export function initComposer(ctx) {
     const parts = [];
     if (draft.reply) {
       const author = members().find(member => member.id === draft.reply.author)?.name || tr('app.member.left');
-      parts.push(`<span class="draft-reply">${icon('reply')}<span class="truncate" title="${esc(author)}">${esc(tr('app.chat.replyingTo', { name: author }))}${draft.reply.text ? ` · ${esc([...draft.reply.text].slice(0, 40).join(''))}` : ''}</span><button class="ghost-icon" type="button" data-draft-clear="reply" title="${tr('ui.cancel')}" aria-label="${tr('ui.cancel')}"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></span>`);
+      parts.push(`<span class="draft-reply">${icon('reply')}<span class="truncate" title="${esc(author)}">${trh('app.chat.replyingTo', { name: author })}${draft.reply.text ? ` \xB7 ${esc([...draft.reply.text].slice(0, 40).join(''))}` : ''}</span><button class="ghost-icon" type="button" data-draft-clear="reply" title="${tr('ui.cancel')}" aria-label="${tr('ui.cancel')}"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button></span>`);
     }
     const { image } = draft;
     if (image) {

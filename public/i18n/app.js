@@ -1,4 +1,5 @@
 export const zh = {
+  'app.ui.discardChanges': 'Discard unsaved changes?',
   'app.accent.blue': '湛蓝',
   'app.accent.custom': '自定义颜色',
   'app.accent.customLabel': '自定义主色',
@@ -683,6 +684,7 @@ export const zh = {
 };
 
 export const en = {
+  'app.ui.discardChanges': 'Discard unsaved changes?',
   'app.accent.blue': 'Azure',
   'app.accent.custom': 'Custom color',
   'app.accent.customLabel': 'Custom accent color',

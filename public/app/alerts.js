@@ -4,7 +4,7 @@ import { setHtml } from '../overlay-view.js';
 
 export function initAlerts(ctx) {
   const {
-    $, esc, tr, desktop, api, voice, notify, rooms, members, roomName, icon, setText, render, bindForm, enterRoom,
+    $, esc, tr, trh, desktop, api, voice, notify, rooms, members, roomName, icon, setText, render, bindForm, enterRoom,
   } = ctx;
 
   // ===== 作战通知 =====
@@ -55,7 +55,7 @@ export function initAlerts(ctx) {
   const nameOf = id => members().find(member => member.id === id)?.name || tr('app.member.left');
   function alertScopeText(alert) {
     if (alert.scope.type === 'all') return tr('app.alert.scopeAll');
-    if (alert.scope.type === 'roles') return alert.scope.roles.map(role => ctx.roleLabel(role)).join(tr('app.list.separator'));
+    if (alert.scope.type === 'roles') return alert.scope.roles.map(role => ctx.roleText(role)).join(tr('app.list.separator'));
     // 按身份组:组已删除(或看不到)时显示兜底词条
     if (alert.scope.type === 'groups') return alert.scope.groups.map(id => alertGroups().find(group => group.id === id)?.name || tr('app.groups.gone')).join(tr('app.list.separator'));
     return alert.scope.rooms.map(roomName).join(tr('app.list.separator'));
@@ -82,7 +82,7 @@ export function initAlerts(ctx) {
     }
     const buttons = alertStatuses.map(status => `<button class="button ${status === 'ack' ? 'primary' : ''}" type="button" data-alert-respond="${status}" data-alert="${alert.id}">${tr(`app.alert.${status}`)}</button>`).join('');
     setHtml(banner, `${icon('siren')}<div class="ab-main"><strong class="truncate" title="${esc(alert.title)}">${esc(alertTag(alert))} · ${esc(alert.title)}</strong>
-    <small class="truncate">${esc(tr('app.alert.meta', { room: roomName(alert.room), time: alertTime(alert), when: alertWhen(alert), name: alert.byName }))}</small>${alert.note ? `<small class="truncate" title="${esc(alert.note)}">${esc(alert.note)}</small>` : ''}${more ? `<button class="text-button ab-more" type="button" data-alert-list>${tr('app.alert.more', { count: more })}</button>` : ''}</div>
+    <small class="truncate">${trh('app.alert.meta', { room: roomName(alert.room), time: alertTime(alert), when: alertWhen(alert), name: alert.byName })}</small>${alert.note ? `<small class="truncate" title="${esc(alert.note)}">${esc(alert.note)}</small>` : ''}${more ? `<button class="text-button ab-more" type="button" data-alert-list>${trh('app.alert.more', { count: more })}</button>` : ''}</div>
     <div class="ab-actions">${buttons}<button class="button" type="button" data-alert-join="${alert.room}" data-alert="${alert.id}">${tr('app.alert.join')}</button></div><button class="ghost-icon ab-close" type="button" data-alert-hide="${alert.id}" title="${tr('ui.close')}" aria-label="${tr('ui.close')}"><svg aria-hidden="true"><use href="#i-win-close"/></svg></button>`);
   }
 
@@ -99,7 +99,7 @@ export function initAlerts(ctx) {
     const manage = active && canManageAlert(alert) ? `<button class="chip" type="button" data-alert-action="nudge" data-alert="${alert.id}">${tr('app.alert.nudge')}</button><button class="chip danger" type="button" data-alert-action="close" data-alert="${alert.id}">${tr('app.alert.close')}</button>` : '';
     return `<article class="alert-card ${alert.level === 'urgent' ? 'urgent' : ''} ${active ? '' : 'ended'}">
     <header><strong class="truncate" title="${esc(alert.title)}">${esc(alert.title)}</strong>${alert.level === 'urgent' ? `<span class="mode-tag urgent">${tr('ui.alertUrgent')}</span>` : ''}<span class="grow"></span><small>${active ? esc(alertWhen(alert)) : tr('app.alert.ended')}</small></header>
-    <p class="ac-meta">${esc(tr('app.alert.cardMeta', { room: roomName(alert.room), time: alertTime(alert), scope: alertScopeText(alert), name: alert.byName }))}</p>
+    <p class="ac-meta">${trh('app.alert.cardMeta', { room: roomName(alert.room), time: alertTime(alert), scope: alertScopeText(alert), name: alert.byName })}</p>
     ${alert.note ? `<p class="ac-note">${esc(alert.note)}</p>` : ''}
     <div class="ac-stats">${[...alertStatuses, 'pending'].map(stat).join('')}</div>
     ${roster ? `<details class="ac-roster"${detailsAttr(`roster:${alert.id}`)}><summary>${tr('app.alert.roster')}</summary>${roster}</details>` : ''}
@@ -123,8 +123,8 @@ export function initAlerts(ctx) {
     $('#alerts-webhooks').toggleAttribute('hidden', !ctx.state.webhooks);
     const active = list.filter(alertActive).sort(alertPriority);
     const ended = list.filter(item => !alertActive(item)).sort((a, b) => b.at - a.at);
-    const groups = (active.length ? `<h3 class="alert-group">${tr('app.alert.activeGroup', { count: active.length })}</h3>${active.map(alertCard).join('')}` : `<p class="empty">${tr('app.alert.noneActive')}</p>`)
-      + (ended.length ? `<details class="alert-ended"${detailsAttr('ended')}><summary>${tr('app.alert.endedGroup', { count: ended.length })}</summary>${ended.map(alertCard).join('')}</details>` : '');
+    const groups = (active.length ? `<h3 class="alert-group">${trh('app.alert.activeGroup', { count: active.length })}</h3>${active.map(alertCard).join('')}` : `<p class="empty">${tr('app.alert.noneActive')}</p>`)
+      + (ended.length ? `<details class="alert-ended"${detailsAttr('ended')}><summary>${trh('app.alert.endedGroup', { count: ended.length })}</summary>${ended.map(alertCard).join('')}</details>` : '');
     setHtml($('#alert-list'), list.length ? groups : `<p class="empty">${tr('app.alert.empty')}</p>`);
   }
   // 外部推送列表(MA+):失去管理权限即清空
@@ -134,8 +134,8 @@ export function initAlerts(ctx) {
     const date = new Intl.DateTimeFormat(ctx.lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     setHtml($('#webhook-list'), hooks.length ? hooks.map(hook => {
       // 地址里带密钥,只露出主机和末尾几位,防止截图外泄
-      const result = !hook.lastAt ? tr('app.webhook.never') : hook.lastError ? tr('app.webhook.failed', { error: hook.lastError, time: date.format(hook.lastAt) }) : tr('app.webhook.ok', { time: date.format(hook.lastAt) });
-      return `<div class="ban-row"><div><strong>${esc(tr(`webhook.${hook.type}`))}</strong><small class="${hook.lastError ? 'error' : ''}">${esc(hook.host)}/…${esc(hook.tail)} · ${esc(result)}</small></div><button class="button" type="button" data-webhook-test="${hook.id}">${tr('app.webhook.test')}</button><button class="button" type="button" data-webhook-remove="${hook.id}">${tr('app.webhook.remove')}</button></div>`;
+      const result = !hook.lastAt ? tr('app.webhook.never') : hook.lastError ? trh('app.webhook.failed', { error: hook.lastError, time: date.format(hook.lastAt) }) : trh('app.webhook.ok', { time: date.format(hook.lastAt) });
+      return `<div class="ban-row"><div><strong>${esc(tr(`webhook.${hook.type}`))}</strong><small class="${hook.lastError ? 'error' : ''}">${esc(hook.host)}/\u2026${esc(hook.tail)} \xB7 ${result}</small></div><button class="button" type="button" data-webhook-test="${hook.id}">${tr('app.webhook.test')}</button><button class="button" type="button" data-webhook-remove="${hook.id}">${tr('app.webhook.remove')}</button></div>`;
     }).join('') : `<p class="empty">${tr('app.webhook.empty')}</p>`);
   }
   setInterval(renderAlerts, 15_000);
@@ -252,6 +252,7 @@ export function initAlerts(ctx) {
     $('#alert-external').toggleAttribute('hidden', !isGlobal(self.role) || !ctx.state.webhooks?.length);
     renderAlertPick();
     form.hidden = false;
+    ctx.trackForm(form);
     renderAlerts();
     form.elements.title.focus();
   }
@@ -261,7 +262,7 @@ export function initAlerts(ctx) {
     const type = alertForm.elements.scope.value;
     const pick = $('#alert-pick');
     pick.toggleAttribute('hidden', type === 'all');
-    const options = type === 'roles' ? Object.keys(roles).map(role => [role, ctx.roleLabel(role)])
+    const options = type === 'roles' ? Object.keys(roles).map(role => [role, ctx.roleText(role)])
       : type === 'groups' ? alertGroups().map(group => [group.id, group.name]) : alertRooms().map(room => [room.id, room.name]);
     pick.innerHTML = `<legend>${tr(type === 'roles' ? 'app.alert.pickRoles' : type === 'groups' ? 'app.alert.pickGroups' : 'app.alert.pickRooms')}</legend>${options.map(([value, label]) => `<label class="inline"><input type="checkbox" name="pick" value="${esc(value)}"><span class="truncate">${esc(label)}</span></label>`).join('')}`;
   }
@@ -272,11 +273,15 @@ export function initAlerts(ctx) {
     renderAlerts();
   };
   $('#alert-new').onclick = openAlertForm;
-  $('#alerts-webhooks').onclick = () => {
+  $('#alerts-webhooks').onclick = async () => {
+    if (!await ctx.canDiscard(alertForm)) return;
     alertsDialog.close();
     ctx.openGuildSettings('integrations');
   };
-  $('#alert-cancel').onclick = () => {
+  $('#alert-cancel').onclick = async () => {
+    if (!await ctx.canDiscard(alertForm)) return;
+    alertForm.reset();
+    ctx.trackForm(alertForm);
     alertForm.hidden = true;
     renderAlerts();
   };
@@ -332,7 +337,11 @@ export function initAlerts(ctx) {
     }
   });
 
-  const fillWebhookTypes = () => $('#webhook-form').elements.type.replaceChildren(...webhookTypes.map(type => new Option(tr(`webhook.${type}`), type)));
+  function fillWebhookTypes() {
+    const form = $('#webhook-form');
+    form.elements.type.replaceChildren(...webhookTypes.map(type => new Option(tr(`webhook.${type}`), type)));
+    ctx.trackForm(form);
+  }
   bindForm('#webhook-form', values => api('/api/webhooks', values), false);
 
 
