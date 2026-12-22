@@ -139,7 +139,7 @@ export const zh = {
   'ui.sensitivity': '触发灵敏度',
   'ui.threshold': '触发阈值',
   'ui.pttDelay': '语音保持（松键延迟闭麦）',
-  'ui.interfaceScale': 'Interface scale',
+  'ui.interfaceScale': '界面缩放',
   'ui.accent': '界面主色',
   'ui.audio': '降噪与音频处理',
   'ui.audioIn': '麦克风',
