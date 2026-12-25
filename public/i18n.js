@@ -6,6 +6,7 @@ export const languages = { 'zh-CN': '简体中文', en: 'English' };
 
 export const zh = {
   'product.name': 'RallyVox',
+  'err.timeout': '请求超时，请稍后重试。',
   'product.tagline': 'Rally your voice, fight as one.',
   'guild.defaultName': '我的社区',
   'guild.defaultTerm': '社区',
@@ -64,6 +65,7 @@ export const zh = {
 
 export const en = {
   'product.name': 'RallyVox',
+  'err.timeout': 'The request timed out. Please try again.',
   'product.tagline': 'Rally your voice, fight as one.',
   'guild.defaultName': 'My Community',
   'guild.defaultTerm': 'Community',

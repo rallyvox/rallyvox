@@ -79,6 +79,7 @@ const clientId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toStrin
 let noticeTimer;
 let held;
 let talkRequests = Promise.resolve();
+let talkSeq = 0;
 let renderedMessageRoom;
 let loadingHistory = false;
 // 按住麦克风按钮讲话:记录按下时间,区分「点击开关」与「长按讲话」
@@ -147,12 +148,18 @@ const actionFor = code => Object.keys(settings.keys).find(key => settings.keys[k
 const guildHeader = () => (state.member && state.guild?.id ? { 'X-Guild-Id': state.guild.id } : {});
 async function api(path, payload, { headers = guildHeader(), signal } = {}) {
   const options = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(payload) } : { headers };
-  const response = await fetch(path, { ...options, signal });
+  const requestError = error => {
+    if (error.name === 'TimeoutError' || (error.name === 'AbortError' && signal?.reason?.name === 'TimeoutError')) {
+      throw Object.assign(new Error(tr('err.timeout')), { name: 'TimeoutError' });
+    }
+    throw error;
+  };
+  const response = await fetch(path, { ...options, signal }).catch(requestError);
   const failed = () => Object.assign(new Error(`${tr('app.request.failed')} (${response.status})`), { status: response.status });
   if (!/application\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type'))) throw failed();
   const result = await response.json().catch(error => {
     if (error.name === 'SyntaxError') throw failed();
-    throw error;
+    requestError(error);
   });
   if (!response.ok) throw Object.assign(new Error(payloadText(result) || tr('app.request.failed')), { status: response.status, code: result.code, params: result.params });
   return result;
@@ -2154,7 +2161,7 @@ async function onVoiceMissing(origin) {
     if (!next.voice || !next.member || next.guild?.id !== state.guild?.id) return recoverEvents();
     // 旧房协商过期时由 accept 立即接入新房,同房再次被拒仍需退避
     const nextOrigin = voicePosition(next);
-    if (next.sfu && !voice.sfu && (!origin || nextOrigin === origin)) voice.retrySfu(5000);
+    if (next.sfu && !voice.sfu && (!origin || nextOrigin === origin)) voice.retrySfu();
     accept(next);
   } finally {
     if (voiceCheck === check) voiceCheck = null;
@@ -2359,7 +2366,7 @@ function speak(mode, trigger) {
     if (held !== press) return;
     voice.suppressed = false;
     const sentAt = voiceDebug && performance.now();
-    await api('/api/talk', { target: destination });
+    await api('/api/talk', { target: destination, client: clientId, seq: ++talkSeq }, { signal: AbortSignal.timeout(5000) });
     press.acked = true;
     voiceDebug?.('talk', destination, trigger, `${Math.round(performance.now() - sentAt)}ms`);
   }).catch(error => {
@@ -2405,12 +2412,20 @@ function stopTalk(trigger, hold = false) {
   voice.route();
   renderVoice();
   const epoch = eventsEpoch;
-  talkRequests = talkRequests.then(async () => {
-    if (!connected || epoch !== eventsEpoch) return;
+  const operation = voiceEpoch;
+  const payload = { target: null, ...(hold && { hold }), client: clientId, seq: ++talkSeq };
+  async function release(delay = 250) {
+    if (!connected || epoch !== eventsEpoch || operation !== voiceEpoch || payload.seq !== talkSeq || held) return;
     const sentAt = voiceDebug && performance.now();
-    await api('/api/talk', hold ? { target: null, hold: true } : { target: null });
-    voiceDebug?.('stop', trigger ?? 'any', hold ? 'hold' : 'release', `${Math.round(performance.now() - sentAt)}ms`);
-  }).catch(() => {});
+    try {
+      await api('/api/talk', payload, { signal: AbortSignal.timeout(5000) });
+      voiceDebug?.('stop', trigger ?? 'any', hold ? 'hold' : 'release', `${Math.round(performance.now() - sentAt)}ms`);
+    } catch (error) {
+      if (error.status && error.status < 500) return;
+      setTimeout(() => release(Math.min(delay * 2, 4000)), delay);
+    }
+  }
+  void release();
 }
 
 const copyText = async (value, done) => {

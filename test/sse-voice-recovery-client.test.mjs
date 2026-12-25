@@ -89,6 +89,7 @@ function browser() {
     MediaStream: class {},
   });
   const run = (source, filename) => runInContext(source, context, { filename });
+  run('Math.random = () => 0.5');
   run(voiceSource, 'public/voice.js');
   return { time, context, run, streams, peers, window, document };
 }
@@ -849,4 +850,168 @@ test('failed mic-only updates survive repeated sync until a successful retry', a
   assert.deepEqual(calls, Array(2).fill({ selfMuted: false, deafened: false }));
   await page.time.tick(60000);
   assert.equal(calls.length, 2);
+});
+
+function timedPage(fetch) {
+  const page = app(fetch);
+  page.context.AbortSignal = {
+    timeout(ms) {
+      const controller = new AbortController();
+      page.time.globals.setTimeout(() => controller.abort(new DOMException('expired', 'TimeoutError')), ms);
+      return controller.signal;
+    },
+  };
+  page.run('connectEvents()');
+  page.streams[0].emit('state', snapshot());
+  return page;
+}
+const hung = signal => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+
+test('hung press times out, translates the error and releases before another press', async () => {
+  const calls = [];
+  const notices = [];
+  const page = timedPage(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    calls.push(JSON.parse(options.body));
+    return calls.length === 1 ? hung(options.signal) : response({ ok: true });
+  });
+  page.context.notify = message => notices.push(message);
+  await setImmediate();
+  page.voice.mic = { readyState: 'live' };
+  page.run("speak('current', 'F7')");
+  await setImmediate();
+  await page.time.tick(4999);
+  assert.equal(calls.length, 1);
+  await page.time.tick(1);
+  assert.deepEqual(notices, ['err.timeout']);
+  page.run("speak('current', 'F7')");
+  await setImmediate();
+  assert.deepEqual(calls.map(x => [x.target, x.seq]), [['current', 1], [null, 2], ['current', 3]]);
+  assert.ok(calls.every(x => x.client && x.client === calls[0].client));
+});
+
+test('release mutes immediately and retries a timeout, network failure and 503', async () => {
+  const releases = [];
+  const page = timedPage(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    const input = JSON.parse(options.body);
+    if (input.target === null) {
+      releases.push(input.seq);
+      if (releases.length === 1) return hung(options.signal);
+      if (releases.length === 2) throw new TypeError('offline');
+      if (releases.length === 3) return response({}, 503);
+    }
+    return response({ ok: true });
+  });
+  await setImmediate();
+  page.voice.mic = { readyState: 'live' };
+  page.run("speak('current', 'F7')");
+  await setImmediate();
+  page.run('stopTalk()');
+  assert.equal(page.voice.suppressed, true);
+  await setImmediate();
+  for (const ms of [5000, 250, 500, 1000, 4000]) await page.time.tick(ms);
+  assert.deepEqual(releases, [2, 2, 2, 2]);
+});
+
+test('hung SFU offer expires at eight seconds and retries after jitter', async () => {
+  let attempts = 0;
+  const page = timedPage(async (path, options) => ++attempts === 1 ? hung(options.signal) : response(answer));
+  await setImmediate();
+  await page.time.tick(7999);
+  assert.ok(page.voice.sfu);
+  await page.time.tick(1);
+  assert.equal(page.voice.sfu, null);
+  await page.time.tick(5000);
+  assert.equal(attempts, 2);
+  assert.equal(page.voice.sfu.pc.remoteDescription.sdp, answer.sdp);
+});
+
+test('mesh timeouts release the peer queue and only descriptions retry once', async () => {
+  const calls = [];
+  const page = timedPage(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    calls.push(JSON.parse(options.body).signal.description?.type || 'ice');
+    return hung(options.signal);
+  });
+  const peer = { outgoing: Promise.resolve(), pc: {} };
+  for (const type of ['offer', 'answer']) page.voice.signalOut('peer', peer, { description: { type, sdp: 'v=0' } });
+  page.voice.signalOut('peer', peer, { candidate: {} });
+  await setImmediate();
+  for (let i = 0; i < 5; i++) await page.time.tick(5000);
+  await peer.outgoing;
+  assert.deepEqual(calls, ['offer', 'offer', 'answer', 'answer', 'ice']);
+});
+
+test('corrupt volume storage is ignored and finite gains are clamped', () => {
+  const page = browser();
+  for (const raw of ['{', 'null', '[]', '[1]', '"string"', '{"low":-1,"high":5,"wrong":"1","bad":1e999}']) {
+    page.context.localStorage.getItem = key => key === 'echo-volumes' ? raw : null;
+    const volumes = page.run('new Voice().volumes');
+    assert.deepEqual([...volumes].map(pair => [...pair]), raw.includes('low') ? [['low', 0], ['high', 3]] : []);
+  }
+});
+
+test('release overtakes a hung press and a new press cancels its retry', async () => {
+  const calls = [];
+  const page = timedPage(async (path, options) => {
+    if (path === '/api/voice/offer') return response(answer);
+    const { seq } = JSON.parse(options.body);
+    calls.push(seq);
+    if (seq === 1) return hung(options.signal);
+    return response({}, seq === 2 ? 503 : 200);
+  });
+  await setImmediate();
+  page.voice.mic = { readyState: 'live' };
+  page.run("speak('current', 'F7')");
+  await setImmediate();
+  page.run('stopTalk()');
+  await setImmediate();
+  assert.deepEqual(calls, [1, 2]);
+  page.run("speak('current', 'F7')");
+  await page.time.tick(250);
+  await page.time.tick(4750);
+  assert.deepEqual(calls, [1, 2, 3]);
+});
+
+for (const cancel of ['409', 'voiceEpoch', 'eventsEpoch']) {
+  test('release retry stops on ' + cancel, async () => {
+    const targets = [];
+    const page = timedPage(async (path, options) => {
+      if (path === '/api/voice/offer') return response(answer);
+      const { target } = JSON.parse(options.body);
+      targets.push(target);
+      return response({}, target ? 200 : cancel === '409' ? 409 : 503);
+    });
+    await setImmediate();
+    page.voice.mic = { readyState: 'live' };
+    page.run("speak('current', 'F7')");
+    await setImmediate();
+    page.run('stopTalk()');
+    await setImmediate();
+    if (cancel !== '409') page.run(cancel + '++');
+    await page.time.tick(500);
+    assert.deepEqual(targets, ['current', null]);
+  });
+}
+
+test('startup timeout keeps its translated message and selects the offline retry path', async () => {
+  const page = app(async () => { throw new DOMException('expired', 'TimeoutError'); });
+  const status = {};
+  const retry = {};
+  let failure;
+  page.document.documentElement = { dataset: {} };
+  Object.assign(page.context, {
+    pageGuild: '', pageSlug: '',
+    $: selector => selector === '#boot-status' ? status : retry,
+    setText: (element, value) => { element.textContent = value; },
+    finishBoot: noop,
+    console: { error: error => { failure = error; } },
+  });
+  page.run(section('async function entryState(', 'const stateOf =') + section('async function startApp()', "$('#boot-retry').onclick") + 'retryBoot();');
+  await setImmediate();
+  assert.equal(failure.name, 'TimeoutError');
+  assert.equal(failure.message, 'err.timeout');
+  assert.equal(status.textContent, 'app.boot.offline');
+  assert.equal(retry.hidden, false);
 });

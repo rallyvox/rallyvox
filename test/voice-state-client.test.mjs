@@ -26,7 +26,7 @@ function page(globals) {
     return elements.get(selector);
   };
   const context = createContext({
-    $, setInterval: noop, tr: key => key, notify: assert.fail,
+    $, AbortSignal, setInterval: noop, tr: key => key, notify: assert.fail,
     localStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),

@@ -87,7 +87,15 @@ export class Voice {
     // 自由说话门控的工作方式(见 setGate);开麦前先记着,处理链建好时下发
     this.gateConfig = { mode: 'open', threshold: 0 };
     // 按成员收听音量(Mumble 式),0~3,存于本地
-    this.volumes = new Map(Object.entries(JSON.parse(localStorage.getItem('echo-volumes') || '{}')));
+    this.volumes = new Map();
+    try {
+      const volumes = JSON.parse(localStorage.getItem('echo-volumes'));
+      if (volumes && typeof volumes === 'object' && !Array.isArray(volumes)) {
+        for (const [id, value] of Object.entries(volumes)) {
+          if (Number.isFinite(value)) this.volumes.set(id, Math.max(0, Math.min(3, value)));
+        }
+      }
+    } catch {}
     // 全局输出音量(0~3)、麦克风增益(0~2);boosts 记着每个播放元素的放大支路(见 applyVolume)
     this.masterVolume = 1;
     this.contextSink = '';
@@ -535,7 +543,15 @@ export class Voice {
 
   signalOut(id, peer, signal) {
     const tuned = signal.description ? { description: { type: signal.description.type, sdp: tuneOpus(signal.description.sdp) } } : signal;
-    peer.outgoing = peer.outgoing.then(() => this.send('/api/signal', { to: id, signal: tuned })).catch(error => this.report(peer, error));
+    const send = () => this.send('/api/signal', { to: id, signal: tuned }, { signal: AbortSignal.timeout(5000) });
+    peer.outgoing = peer.outgoing.then(async () => {
+      try {
+        await send();
+      } catch (error) {
+        if (!tuned.description || peer.pc.signalingState === 'closed') throw error;
+        await send();
+      }
+    }).catch(error => this.report(peer, error));
   }
 
   async offer(id, peer) {
@@ -1110,14 +1126,14 @@ export class Voice {
         console.warn('语音服务器连接失败', error);
         this.leaveSfu();
         if (error?.status === 409 && error?.code === 'err.joinVoice') this.onVoiceMissing?.(origin);
-        else this.retrySfu(5000);
+        else this.retrySfu();
       });
     }
     if (!origin && (this.sfu || this.retryTimer)) this.leaveSfu();
   }
 
   // 延迟后重新接入;同一时间只保留一个重连定时器
-  retrySfu(ms) {
+  retrySfu(ms = 4000 + Math.random() * 2000) {
     clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -1148,14 +1164,17 @@ export class Voice {
       // 连接失败(服务器重启、网络中断):断开后重连
       if (pc.connectionState === 'failed' && this.sfu === sfu) {
         this.leaveSfu();
-        this.retrySfu(2000);
+        const now = Date.now();
+        const repeated = now - this.lastSfuFailure < 10_000;
+        this.lastSfuFailure = now;
+        this.retrySfu(repeated ? undefined : 1800 + Math.random() * 400);
       }
       this.checkBlocked(pc.connectionState === 'failed');
       this.update();
     };
     await pc.setLocalDescription(await pc.createOffer());
     if (this.sfu !== sfu) return;
-    const { sdp, slots } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp });
+    const { sdp, slots } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp }, { signal: AbortSignal.timeout(8000) });
     if (this.sfu !== sfu) return;
     // 服务端答复里加上 FEC、DTX、码率上限,浏览器发送时据此编码
     await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
