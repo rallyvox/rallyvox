@@ -13,6 +13,9 @@ services:
     image: ${RALLYVOX_IMAGE:-${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}}
     build: .
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
     env_file: .env
     environment:
       TURN_SECRET: ${TURN_SECRET:-}
@@ -31,6 +34,9 @@ services:
     image: caddy:2-alpine
     profiles: ["https"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
     depends_on: [rallyvox]
     ports:
       - "80:80"
@@ -47,6 +53,9 @@ services:
     image: coturn/coturn:4.6
     profiles: ["turn"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
     network_mode: host
     environment:
       TURN_SECRET: ${TURN_SECRET:-}

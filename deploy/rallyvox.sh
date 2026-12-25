@@ -65,6 +65,9 @@ write_compose() {
     echo "  $SERVICE:"
     echo '    image: ${RALLYVOX_IMAGE:-${ECHO_IMAGE:-ghcr.io/rallyvox/rallyvox:stable}}'
     echo '    restart: unless-stopped'
+    echo '    logging:'
+    echo '      driver: json-file'
+    echo '      options: { max-size: "10m", max-file: "3" }'
     echo '    env_file: .env'
     echo '    read_only: true'
     echo '    ports:'
@@ -76,6 +79,9 @@ write_compose() {
       echo '  caddy:'
       echo '    image: caddy:2-alpine'
       echo '    restart: unless-stopped'
+      echo '    logging:'
+      echo '      driver: json-file'
+      echo '      options: { max-size: "10m", max-file: "3" }'
       echo "    depends_on: [$SERVICE]"
       echo '    ports:'
       echo '      - "80:80"'
@@ -91,6 +97,9 @@ write_compose() {
       echo '  coturn:'
       echo '    image: coturn/coturn:4.6'
       echo '    restart: unless-stopped'
+      echo '    logging:'
+      echo '      driver: json-file'
+      echo '      options: { max-size: "10m", max-file: "3" }'
       echo '    network_mode: host'
       echo '    environment:'
       echo '      TURN_SECRET: ${TURN_SECRET}'
@@ -317,22 +326,89 @@ restore_backup() {
   file=${pick#* }
   confirm "将用 $file 覆盖当前数据库(会先停服并把当前库另存为 before-restore-*.db),确认" "This replaces the current database with $file (the server stops and the current database is saved as before-restore-*.db). Continue" || return 0
   at=$(stamp)
-  dc stop "$SERVICE" || { warn '停服失败,未写入快照' 'Failed to stop the server. The snapshot was not written.'; return 1; }
-  # 临时容器(以服务同一用户、同一数据卷)完成:另存当前库 → 写入快照 → 删掉旧的 -wal / -shm
-  script='set -e; mkdir -p /app/data/backups; if [ -f /app/data/guild.db ]; then cp /app/data/guild.db "/app/data/backups/before-restore-$1.db"; fi
-    if [ "$2" = host ]; then cat > /app/data/guild.db.restore; else cp "$3" /app/data/guild.db.restore; fi
-    mv /app/data/guild.db.restore /app/data/guild.db; rm -f /app/data/guild.db-wal /app/data/guild.db-shm'
-  if [ "$where" = host ]; then
-    dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" host < "$file"
-  else
-    dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" volume "$file" < /dev/null
-  fi || { warn '恢复失败,无法将快照写入数据卷' 'Restore failed. Could not write the snapshot to the data volume.'; return 1; }
-  if ! dc up -d || ! wait_ready; then
-    warn "快照已写入数据卷,原数据库已另存为 /app/data/backups/before-restore-$at.db,但服务未在时限内就绪。请执行 sudo rallyvox logs 排查,必要时可用该备份再次恢复。" \
-      "The snapshot was written to the data volume and the previous database saved as /app/data/backups/before-restore-$at.db, but the server was not ready in time. Run sudo rallyvox logs to investigate and restore that backup if needed."
-    return 1
-  fi
-  say "✔ 已恢复;原数据库已另存为容器内 /app/data/backups/before-restore-$at.db" "✔ Restored; the previous database was saved as /app/data/backups/before-restore-$at.db in the volume"
+  script='set -eu
+    cd /app/data
+    mkdir -p backups
+    work=$(mktemp -d .restore.XXXXXX)
+    cleanup() {
+      if [ -f guild.db.restore ]; then
+        for part in guild.db-wal guild.db-shm; do
+          if [ -f "$work/old-$part" ]; then mv "$work/old-$part" "$part"; fi
+        done
+      fi
+      rm -f guild.db.restore guild.db.restore-wal guild.db.restore-shm
+      rm -rf "$work"
+    }
+    trap cleanup EXIT
+    rm -f guild.db.restore guild.db.restore-wal guild.db.restore-shm
+    if [ "$2" = host ]; then cat > guild.db.restore; else cp "$3" guild.db.restore; fi
+    validate() {
+      node --disable-warning=ExperimentalWarning -e "
+        const db = new (require(\"node:sqlite\").DatabaseSync)(process.argv[1], { readOnly: true });
+        try {
+          db.prepare(\"SELECT kind, id, body FROM docs LIMIT 1\").get();
+          if (db.prepare(\"PRAGMA integrity_check\").get().integrity_check !== \"ok\") process.exitCode = 1;
+        } finally { db.close(); }
+      " "$1"
+    }
+    validate guild.db.restore
+    backup=
+    if [ -f guild.db ]; then
+      dest=backups/before-restore-$1
+      mkdir "$work/live"
+      for part in guild.db guild.db-wal guild.db-shm; do
+        if [ -f "$part" ]; then cp "$part" "$work/live/"; fi
+      done
+      if [ "$4" = raw ]; then
+        mv "$work/live" "$dest.raw"
+        backup=$PWD/$dest.raw
+      elif node --disable-warning=ExperimentalWarning /app/server/backup.mjs "$work/live" "$work/snapshot" && validate "$work/snapshot"; then
+        mv "$work/snapshot" "$dest.db"
+        backup=$PWD/$dest.db
+      else
+        exit 42
+      fi
+    fi
+    for part in guild.db-wal guild.db-shm; do
+      if [ -f "$part" ]; then mv "$part" "$work/old-$part"; fi
+    done
+    mv guild.db.restore guild.db
+    echo "$backup"'
+  apply_restore() {
+    if [ "$where" = host ]; then
+      dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" host "$file" "$1" < "$file"
+    else
+      dc run --rm --no-deps -T --entrypoint sh "$SERVICE" -c "$script" sh "$at" volume "$file" "$1" < /dev/null
+    fi
+  }
+  (
+    abort_restore() {
+      warn "已中止恢复，线上数据库未被替换。" "Restore aborted before replacing the live database."
+      dc up -d || warn "服务重启失败，请检查日志。" "Service restart failed. Check the logs."
+    }
+    trap abort_restore EXIT
+    trap 'exit 1' HUP INT TERM
+    dc stop "$SERVICE" || exit 1
+    backup=$(apply_restore normal) || {
+      [ "$?" = 42 ] || exit 1
+      [ -n "$TTY" ] || {
+        warn "原始库文件隔离恢复需要交互确认。" "Interactive confirmation required for raw recovery."
+        exit 1
+      }
+      confirm "安全备份失败，是否先留存原始库文件并继续恢复" \
+        "Safety backup failed. Save raw database files and continue restore" || exit 1
+      backup=$(apply_restore raw) || exit 1
+    }
+    trap - EXIT
+    if ! dc up -d || ! wait_ready; then
+      warn "数据库已替换，但服务未就绪，请检查日志。" \
+        "Database replaced, but the service is not ready. Check the logs."
+      if [ -n "$backup" ]; then warn "数据卷内安全备份：$backup" "Safety backup in the volume: $backup"; fi
+      exit 1
+    fi
+    say "已恢复 $file" "Restored $file"
+    if [ -n "$backup" ]; then say "数据卷内安全备份：$backup" "Safety backup in the volume: $backup"; fi
+  )
 }
 
 # 当前配置需要放行的端口(防火墙检查与提示共用)
