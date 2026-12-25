@@ -499,6 +499,7 @@ export function placeIn(id, room) {
   const next = { guildId: room.guildId, room: room.id, roomName: room.name, talking: null, lastActiveAt: Date.now(), selfMuted: prev ? prev.selfMuted : true, deafened: Boolean(prev?.deafened) };
   // 新位置永远不继承录音:原频道补写停止记录
   endRecording(id, prev);
+  next.sfuLink = prev?.sfuLink || {};
   presence.set(id, next);
   refreshRoomTiers();
   if (prev?.guildId === next.guildId) {

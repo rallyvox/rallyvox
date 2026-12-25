@@ -28,7 +28,31 @@ const HID_SYSTEM_STATE: i32 = 1;
 const MOUSE: i32 = 0x100;
 
 const ACTIONS: [&str; 3] = ["current", "direct", "all"];
-pub type Keys = Arc<Mutex<[i32; 3]>>;
+pub type Keys = Arc<Mutex<Active>>;
+
+pub struct Active {
+    keys: [i32; 3],
+    bindings: Bindings,
+    last: Option<Instant>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Bindings {
+    current: String,
+    direct: String,
+    all: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ack {
+    ok: bool,
+    bindings: Bindings,
+    reason: Option<&'static str>,
+    retry_after_ms: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unsupported: Vec<&'static str>,
+}
 
 #[derive(Clone, Serialize)]
 struct Ptt {
@@ -38,7 +62,8 @@ struct Ptt {
 
 /// 默认键位与网页一致
 pub fn default_keys() -> Keys {
-    Arc::new(Mutex::new(["F7", "F8", "F9"].map(|code| vk(code).unwrap())))
+    let (bindings, keys) = parse_bindings(r#"{"current":"F7","direct":"F8","all":"F9"}"#).unwrap();
+    Arc::new(Mutex::new(Active { keys, bindings, last: None }))
 }
 
 /// 两次改绑生效之间至少间隔
@@ -51,24 +76,57 @@ pub fn allow_rebind(last: Option<Instant>, focused: bool, now: Instant) -> bool 
     last.map_or(true, |last| focused && now.duration_since(last) >= REBIND_INTERVAL)
 }
 
-/// 忽略多余动作。三个固定动作须同时有效且键位互异，才替换现有绑定。
-pub fn parse_keys(payload: &str) -> Option<[i32; 3]> {
-    #[derive(Deserialize)]
-    struct Bindings {
-        current: String,
-        direct: String,
-        all: String,
-    }
-    // serde 的结构体也接受位置数组，网页协议只接受按动作命名的对象。
-    if !payload.trim_start().starts_with('{') {
-        return None;
-    }
-    let bindings: Bindings = serde_json::from_str(payload).ok()?;
-    let keys = [vk(&bindings.current)?, vk(&bindings.direct)?, vk(&bindings.all)?];
-    (keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2]).then_some(keys)
+#[derive(Debug)]
+enum BindingError {
+    Invalid,
+    Duplicate,
+    Unsupported(Vec<&'static str>),
 }
 
-/// 把网页的 KeyboardEvent.code 换成 Windows 虚拟键码
+/// 忽略多余动作。三个固定动作须同时有效且键位互异，才替换现有绑定。
+fn parse_bindings(payload: &str) -> Result<(Bindings, [i32; 3]), BindingError> {
+    if !payload.trim_start().starts_with('{') {
+        return Err(BindingError::Invalid);
+    }
+    let bindings: Bindings = serde_json::from_str(payload).map_err(|_| BindingError::Invalid)?;
+    let codes = [vk(&bindings.current), vk(&bindings.direct), vk(&bindings.all)];
+    let [Some(a), Some(b), Some(c)] = codes else {
+        let missing = ACTIONS.into_iter().zip(codes).filter_map(|(action, code)| code.is_none().then_some(action)).collect();
+        return Err(BindingError::Unsupported(missing));
+    };
+    if a == b || a == c || b == c {
+        return Err(BindingError::Duplicate);
+    }
+    Ok((bindings, [a, b, c]))
+}
+
+impl Active {
+    pub fn rebind(&mut self, payload: &str, focused: bool, now: Instant) -> Ack {
+        let mut retry_after_ms = 0;
+        let mut unsupported = vec![];
+        let reason = match parse_bindings(payload) {
+            Err(BindingError::Invalid) => Some("invalid"),
+            Err(BindingError::Duplicate) => Some("duplicate"),
+            Err(BindingError::Unsupported(missing)) => {
+                unsupported = missing;
+                Some("unsupported")
+            }
+            Ok((_, keys)) if self.last.is_some() && keys == self.keys => None,
+            Ok((bindings, keys)) if allow_rebind(self.last, focused, now) => {
+                *self = Self { bindings, keys, last: Some(now) };
+                None
+            }
+            Ok(_) if !focused => Some("unfocused"),
+            Ok(_) => {
+                let remaining = REBIND_INTERVAL - now.duration_since(self.last.unwrap());
+                retry_after_ms = remaining.as_nanos().div_ceil(1_000_000) as u64;
+                Some("rate_limited")
+            }
+        };
+        Ack { ok: reason.is_none(), bindings: self.bindings.clone(), reason, retry_after_ms, unsupported }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn vk(code: &str) -> Option<i32> {
     let number = |prefix: &str| {
@@ -108,6 +166,7 @@ fn vk(code: &str) -> Option<i32> {
         "BracketLeft" => 0xDB,
         "BracketRight" => 0xDD,
         "Backslash" => 0xDC,
+        "IntlBackslash" => 0xE2, // VK_OEM_102
         "Semicolon" => 0xBA,
         "Quote" => 0xDE,
         "Comma" => 0xBC,
@@ -252,24 +311,49 @@ fn defer_to_web(focused: bool, mouse: bool, cursor: Option<(f64, f64)>, rect: Op
     }
 }
 
+#[derive(Default)]
+struct Press {
+    down: bool,
+    deferred: bool,
+}
+
+impl Press {
+    fn transition(&mut self, down: bool, defer: bool) -> Option<&'static str> {
+        let takeover = self.deferred && down && !defer;
+        if self.down == down && !takeover {
+            return None;
+        }
+        self.down = down;
+        self.deferred = down && defer;
+        // A deferred key may have been typed in an input. Only resume an existing web press.
+        if self.deferred {
+            None
+        } else if takeover {
+            Some("desktop-ptt-held")
+        } else {
+            Some("desktop-ptt")
+        }
+    }
+}
+
 /// 后台线程每 10ms 检查一次绑定的键,状态变化时通知主窗口网页
 pub fn spawn(app: AppHandle, keys: Keys) {
     thread::spawn(move || {
-        let mut down = [false; 3];
+        let mut presses = [Press::default(), Press::default(), Press::default()];
         loop {
             thread::sleep(Duration::from_millis(10));
-            let bindings = *keys.lock().unwrap();
+            let bindings = keys.lock().unwrap().keys;
             for (index, key) in bindings.into_iter().enumerate() {
                 let now = pressed(key);
-                if now == down[index] {
+                let press = &mut presses[index];
+                if now == press.down && !press.deferred {
                     continue;
                 }
-                down[index] = now;
                 // 主窗口在前台时由网页自己处理按下(见 defer_to_web);鼠标键按下且主窗口在前台时才查光标与窗口位置
                 let window = app.get_webview_window("main");
                 let focused = window.as_ref().and_then(|window| window.is_focused().ok()).unwrap_or(false);
                 let mouse = is_mouse_key(key);
-                let (cursor, rect) = match window.filter(|_| now && focused && mouse) {
+                let (cursor, rect) = match window.filter(|_| now && !press.deferred && focused && mouse) {
                     Some(window) => (
                         window.cursor_position().ok().map(|position| (position.x, position.y)),
                         window
@@ -280,10 +364,10 @@ pub fn spawn(app: AppHandle, keys: Keys) {
                     ),
                     None => (None, None),
                 };
-                if now && defer_to_web(focused, mouse, cursor, rect) {
-                    continue;
+                let defer = if press.deferred { focused } else { defer_to_web(focused, mouse, cursor, rect) };
+                if let Some(event) = press.transition(now, defer) {
+                    let _ = app.emit_to("main", event, Ptt { action: ACTIONS[index], down: now });
                 }
-                let _ = app.emit_to("main", "desktop-ptt", Ptt { action: ACTIONS[index], down: now });
             }
         }
     });
@@ -293,6 +377,52 @@ pub fn spawn(app: AppHandle, keys: Keys) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse_keys(payload: &str) -> Option<[i32; 3]> {
+        parse_bindings(payload).ok().map(|(_, keys)| keys)
+    }
+
+    #[test]
+    fn only_take_over_a_physical_hold_once() {
+        let mut press = Press::default();
+        assert_eq!(press.transition(false, false), None);
+        assert_eq!(press.transition(true, true), None);
+        assert_eq!(press.transition(false, true), Some("desktop-ptt"));
+        assert_eq!(press.transition(false, false), None);
+        assert_eq!(press.transition(true, true), None);
+        assert_eq!(press.transition(true, false), Some("desktop-ptt-held"));
+        assert_eq!(press.transition(true, false), None);
+        assert_eq!(press.transition(false, false), Some("desktop-ptt"));
+    }
+
+    #[test]
+    fn unsupported_actions_are_reported_without_partial_rebind() {
+        let keys = default_keys();
+        let input = json!({"current":"KeyA","direct":"Unknown","all":"KeyB"});
+        let ack = keys.lock().unwrap().rebind(&input.to_string(), true, Instant::now());
+        assert_eq!(ack.unsupported, ["direct"]);
+        assert_eq!(ack.bindings.current, "F7");
+        assert_eq!(ack.bindings.all, "F9");
+    }
+
+    #[test]
+    fn acknowledgements_report_only_active_bindings() {
+        let keys = default_keys();
+        let mut active = keys.lock().unwrap();
+        let now = Instant::now();
+        let input = |code| json!({"current":code,"direct":"F8","all":"F9"}).to_string();
+        assert!(active.rebind(&input("F1"), false, now).ok);
+        let ack = active.rebind(&input("F2"), true, now + Duration::from_millis(250));
+        assert_eq!(serde_json::to_value(ack).unwrap()["retryAfterMs"], 1750);
+        for (code, reason) in [("F8", "duplicate"), ("Unknown", "unsupported"), ("F2", "rate_limited")] {
+            let ack = active.rebind(&input(code), true, now);
+            assert_eq!(ack.reason, Some(reason));
+            assert_eq!(ack.bindings.current, "F1");
+        }
+        assert_eq!(active.rebind("[]", true, now).reason, Some("invalid"));
+        assert_eq!(active.rebind(&input("F2"), false, now).reason, Some("unfocused"));
+        assert!(active.rebind(&input("F2"), true, now + REBIND_INTERVAL).ok);
+    }
 
     #[cfg(target_os = "windows")]
     #[test]
@@ -336,6 +466,8 @@ mod tests {
             ]
             .map(String::from),
         );
+        #[cfg(target_os = "windows")]
+        codes.extend(["IntlBackslash", "Pause", "ScrollLock", "F21", "F22", "F23", "F24"].map(String::from));
         let keys: Vec<i32> = codes.iter().map(|code| vk(code).unwrap_or_else(|| panic!("{code} 没有映射"))).collect();
         let unique: std::collections::HashSet<_> = keys.iter().collect();
         assert_eq!(unique.len(), keys.len());

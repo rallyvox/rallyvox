@@ -78,7 +78,7 @@ export function guardDialog(dialog, confirmDiscard) {
 
 export function initDialogs(ctx) {
   const {
-    $, esc, tr, trh, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
+    $, esc, tr, trh, defaultKeys, settings, desktop, saveSettings, keyName, requestKeys, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
       avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm,
       openDm, stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip,
   } = ctx;
@@ -1110,11 +1110,16 @@ export function initDialogs(ctx) {
   };
   // 绑定新按键;与其他动作冲突时互换
   function assignKey(id, code) {
-    const other = actionFor(code);
-    if (other && other !== id) settings.keys[other] = settings.keys[id];
-    settings.keys[id] = code;
+    const keys = { ...(ctx.requestedKeys || settings.keys) };
+    const other = Object.keys(keys).find(key => keys[key] === code);
+    if (other && other !== id) keys[other] = keys[id];
+    keys[id] = code;
     capturing = null;
-    saveSettings();
+    if (desktop) requestKeys(keys);
+    else {
+      settings.keys = keys;
+      saveSettings();
+    }
     renderSettings();
     renderVoice();
   }

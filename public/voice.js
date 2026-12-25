@@ -80,6 +80,8 @@ export class Voice {
     this.peers = new Map();
     // 转发模式:一个连接到转发服务的 PeerConnection,接收槽位 i 播放 slots[i] 这位成员
     this.sfu = null;
+    this.sfuFailures = 0;
+    this.lastSfuRetry = -Infinity;
     this.slots = [];
     this.slotAudios = [];
     this.suppressed = false;
@@ -1129,13 +1131,24 @@ export class Voice {
         else this.retrySfu();
       });
     }
-    if (!origin && (this.sfu || this.retryTimer)) this.leaveSfu();
+    if (!origin) {
+      this.sfuFailures = 0;
+      if (this.sfu || this.retryTimer) this.leaveSfu();
+    }
   }
 
   // 延迟后重新接入;同一时间只保留一个重连定时器
-  retrySfu(ms = 4000 + Math.random() * 2000) {
-    clearTimeout(this.retryTimer);
+  retrySfu(fast = false) {
+    if (this.retryTimer) return;
+    const first = fast && !this.sfuFailures && Date.now() - this.lastSfuRetry >= 4000;
+    const base = first ? 500 : Math.min(24000, 4000 * 2 ** this.sfuFailures);
+    this.sfuFailures++;
+    this.scheduleSfuRetry(base * (1 + Math.random() / 2));
+  }
+
+  scheduleSfuRetry(ms) {
     this.retryTimer = setTimeout(() => {
+      this.lastSfuRetry = Date.now();
       this.retryTimer = null;
       this.syncSfu();
     }, ms);
@@ -1158,25 +1171,24 @@ export class Voice {
     }
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected' && this.sfu === sfu) {
+        this.sfuFailures = 0;
         sfu.failedBitrate = undefined;
         this.tuneSender(sfu, this.state?.voice?.bitrate || 40000);
       }
       // 连接失败(服务器重启、网络中断):断开后重连
       if (pc.connectionState === 'failed' && this.sfu === sfu) {
         this.leaveSfu();
-        const now = Date.now();
-        const repeated = now - this.lastSfuFailure < 10_000;
-        this.lastSfuFailure = now;
-        this.retrySfu(repeated ? undefined : 1800 + Math.random() * 400);
+        this.retrySfu(true);
       }
       this.checkBlocked(pc.connectionState === 'failed');
       this.update();
     };
     await pc.setLocalDescription(await pc.createOffer());
     if (this.sfu !== sfu) return;
-    const { sdp, slots } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp }, { signal: AbortSignal.timeout(8000) });
+    const { sdp, slots, session } = await this.send('/api/voice/offer', { sdp: pc.localDescription.sdp }, { signal: AbortSignal.timeout(8000) });
     if (this.sfu !== sfu) return;
     // 服务端答复里加上 FEC、DTX、码率上限,浏览器发送时据此编码
+    sfu.session = session;
     await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
     if (this.sfu !== sfu) return;
     if (!sfu.slotsReceived) this.slots = slots;
@@ -1198,10 +1210,17 @@ export class Voice {
     this.update();
   }
 
-  // 转发服务重启:丢弃旧连接立即重连
-  resetSfu() {
+  resetSfu(payload) {
+    if (!voicePosition(this.state)) return;
+    if (payload?.session == null) {
+      this.leaveSfu();
+      this.sfuFailures = 0;
+      this.scheduleSfuRetry(Math.random() * 1500);
+      return;
+    }
+    if (this.retryTimer || payload.session !== this.sfu?.session) return;
     this.leaveSfu();
-    this.retrySfu(Math.random() * 1500);
+    this.retrySfu(true);
   }
 
   setSlots(slots) {

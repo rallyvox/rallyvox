@@ -22,6 +22,11 @@ let sfuResetPending = false;
 // 进程正在退出:转发服务结束后不再重启
 let stopping = false;
 let restartTimer;
+let watchdog;
+export function statsStaleMs(value) {
+  const ms = Number(value);
+  return value && Number.isFinite(ms) ? Math.min(2_147_483_647, Math.max(15_000, ms)) : 30_000;
+}
 // 公网部署却没填公网 IP:转发服务默认只报 127.0.0.1,外网玩家连不上语音
 const loopback = ['', 'localhost', '127.0.0.1', '::1', '[::1]'];
 export const sfuLocalOnly = Boolean(sfuBin && origin && !loopback.includes(new URL(origin).hostname) && loopback.includes(process.env.SFU_PUBLIC_IP || ''));
@@ -71,7 +76,7 @@ export function sfuStatus() {
       fleetProtect, protectLevel: levels.every(Number.isFinite) ? Math.min(...levels) : null,
       protectRooms: sum('protectRooms'), protectDrops: sum('protectDrops'), cmdIngressSaved: sum('cmdIngressSaved') } };
 }
-export function startSfu() {
+export function startSfu({ staleMs = statsStaleMs(process.env.SFU_STATS_STALE_MS), now = () => performance.now() } = {}) {
   if (stopping || sfuProcess) return;
   clearTimeout(restartTimer);
   let child = null;
@@ -79,6 +84,7 @@ export function startSfu() {
   function finalize(code, signal) {
     if (finished || child !== sfuProcess) return;
     finished = true;
+    clearTimeout(watchdog);
     sfuProcess = null;
     for (const resolve of sfuWaiting.values()) resolve(null);
     sfuWaiting.clear();
@@ -96,7 +102,7 @@ export function startSfu() {
     voiceSlots.clear();
     voiceRouteKeys.clear();
     pendingVoiceSlots.clear();
-    restartTimer = setTimeout(startSfu, delay).unref();
+    restartTimer = setTimeout(startSfu, delay, { staleMs, now }).unref();
   }
 
   try {
@@ -118,6 +124,21 @@ export function startSfu() {
     finalize(null, 'missing pipe');
     return;
   }
+  let lastSeen = [];
+  function checkWorkers(afterGrace = false) {
+    if (stopping || child !== sfuProcess) return;
+    const oldest = Math.min(...lastSeen);
+    const remaining = staleMs - (now() - oldest);
+    if (remaining > 0) {
+      watchdog = setTimeout(checkWorkers, Math.min(staleMs, remaining)).unref();
+    } else if (!afterGrace) {
+      // Drain buffered stats after a VM pause before declaring a worker hung.
+      watchdog = setTimeout(checkWorkers, 50, true).unref();
+    } else {
+      recordError('sfu', `SFU stats timeout on worker ${lastSeen.indexOf(oldest)}`);
+      child.kill('SIGKILL');
+    }
+  }
   createInterface({ input: child.stdout }).on('line', line => {
     if (child !== sfuProcess) return;
     let message;
@@ -127,15 +148,20 @@ export function startSfu() {
     if (message.op === 'stats') {
       workerStats.set(message.worker, message);
       statsAt = Date.now();
+      lastSeen[message.worker] = now();
     }
     if (message.op === 'ready') {
       sfuReadyAt = Date.now();
+      lastSeen = Array(message.workers || 1).fill(now());
+      clearTimeout(watchdog);
+      watchdog = setTimeout(checkWorkers, staleMs).unref();
       Object.assign(status, { workers: message.workers, port: message.port, fleetProtect: Boolean(message.fleetProtect) });
       if (sfuResetPending) {
         sfuResetPending = false;
         for (const id of presence.keys()) tell(id, 'voice-reset', {});
       }
     }
+    if ((message.op ?? message.type) === 'state' && message.connected === false) resetDisconnected(message, child);
     if (message.op === 'answer' || message.op === 'error') {
       sfuWaiting.get(message.req)?.(message);
       sfuWaiting.delete(message.req);
@@ -145,11 +171,34 @@ export function startSfu() {
 export function sfuSend(message) {
   sfuProcess?.stdin.write(JSON.stringify(message) + '\n');
 }
-export function sfuOffer(peer, sdp) {
+
+function resetDisconnected({ peer, session }, child) {
+  const link = presence.get(peer)?.sfuLink;
+  if (session == null || link?.session !== session || link.pending === session) return;
+  link.pending = session;
+  const send = () => {
+    if (stopping || child !== sfuProcess || presence.get(peer)?.sfuLink !== link || link.session !== session) return;
+    link.session = null;
+    link.nextReset = Date.now() + 5000;
+    tell(peer, 'voice-reset', { session });
+  };
+  const delay = (link.nextReset || 0) - Date.now();
+  if (delay > 0) setTimeout(send, delay).unref();
+  else send();
+}
+
+export function sfuOffer(peer, sdp, link) {
   return new Promise(resolve => {
     if (!sfuProcess) return resolve(null);
     const req = ++sfuRequest;
-    sfuWaiting.set(req, resolve);
+    sfuWaiting.set(req, answer => {
+      // Record before readline can deliver the next frame in the same chunk.
+      if (link && answer?.op === 'answer' && req > (link.req || 0)) {
+        link.req = req;
+        link.session = answer.session;
+      }
+      resolve(answer);
+    });
     sfuSend({ op: 'offer', req, peer, sdp });
     setTimeout(() => sfuWaiting.delete(req) && resolve(null), 5000).unref();
   });
@@ -157,6 +206,7 @@ export function sfuOffer(peer, sdp) {
 // 进程退出时调用:结束转发服务且不再重启
 export function stopSfu() {
   stopping = true;
+  clearTimeout(watchdog);
   clearTimeout(restartTimer);
   sfuProcess?.kill();
 }

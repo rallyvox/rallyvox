@@ -1577,20 +1577,10 @@ fn main() {
             // 此后须主窗口在前台且距上次生效满 2 秒(hotkey::allow_rebind),防服务器页面在后台循环改绑采样按键。
             // 键位没变的(网页每次保存设置都会重发)不算一次改绑,免得调个音量就挡住紧接着的改键
             let keys_handle = handle.clone();
-            let last_rebind = Mutex::new(None);
             app.listen_any("desktop-keys", move |event| {
-                let Some(next) = hotkey::parse_keys(event.payload()) else { return };
                 let focused = keys_handle.get_webview_window("main").and_then(|window| window.is_focused().ok()).unwrap_or(false);
-                let mut last = last_rebind.lock().unwrap();
-                let mut keys = listener_keys.lock().unwrap();
-                if last.is_some() && *keys == next {
-                    return;
-                }
-                let now = Instant::now();
-                if hotkey::allow_rebind(*last, focused, now) {
-                    *last = Some(now);
-                    *keys = next;
-                }
+                let ack = listener_keys.lock().unwrap().rebind(event.payload(), focused, Instant::now());
+                let _ = keys_handle.emit_to("main", "desktop-keys-ack", ack);
             });
             let alert_handle = handle.clone();
             app.listen_any("desktop-alert", move |event| show_alert(&alert_handle, event.payload()));

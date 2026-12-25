@@ -1015,3 +1015,180 @@ test('startup timeout keeps its translated message and selects the offline retry
   assert.equal(status.textContent, 'app.boot.offline');
   assert.equal(retry.hidden, false);
 });
+
+test('session resets ignore stale events and back off until connected', async () => {
+  const { run, time, peers } = browser();
+  let session = 0;
+  const voice = new (run('Voice'))(async () => ({ ...answer, session: ++session }), noop);
+  voice.sync(snapshot());
+  await setImmediate();
+  for (const delay of [625, 10000, 20000, 30000, 30000]) {
+    const active = voice.sfu;
+    assert.equal(active.session, session);
+    voice.resetSfu({ session: session - 1 });
+    assert.equal(voice.sfu, active);
+    voice.resetSfu({ session });
+    voice.resetSfu({ session });
+    assert.equal(active.pc.connectionState, 'closed');
+    await time.tick(delay - 1);
+    assert.equal(voice.sfu, null);
+    await time.tick(1);
+  }
+  const pc = peers.at(-1);
+  voice.tuneSender = noop;
+  pc.connectionState = 'connected';
+  pc.onconnectionstatechange();
+  assert.equal(voice.sfuFailures, 0);
+  voice.sync(snapshot(null));
+  voice.resetSfu({ session });
+  voice.resetSfu({});
+  await time.tick(60000);
+  assert.equal(peers.length, 6);
+  assert.equal(voice.retryTimer, null);
+});
+
+test('desktop blur transfers a confirmed hold only and browser blur stops immediately', async () => {
+  const page = browser();
+  const { context, run, time } = page;
+  Object.assign(context, {
+    desktop: {}, settings: { keys: { current: 'F7' } }, pendingTalk: null,
+    speak: () => assert.fail('unexpected new press'),
+    stopTalk: trigger => { if (!trigger || context.held?.trigger === trigger) context.held = null; },
+  });
+  run(section('const keepOnBlur =', "document.addEventListener('visibilitychange'"));
+  const blur = () => run('if (!keepOnBlur()) stopTalk()');
+  const press = () => context.held = { mode: 'current', trigger: 'F7' };
+  const takeover = () => run("desktopPtt({ payload: { action: 'current', down: true } }, true)");
+  press();
+  blur();
+  takeover();
+  await time.tick(250);
+  assert.equal(context.held.trigger, 'desktop');
+  run("desktopPtt({ payload: { action: 'current', down: false } })");
+  assert.equal(context.held, null);
+  press();
+  blur();
+  await time.tick(250);
+  assert.equal(context.held, null);
+  press().releasing = true;
+  blur();
+  takeover();
+  assert.equal(context.held, null);
+  context.desktop = undefined;
+  press();
+  blur();
+  assert.equal(context.held, null);
+});
+
+test('desktop hotkey acknowledgements retry only the latest change once and restore active keys', async () => {
+  const { run, context, time } = browser();
+  const sent = [], notices = [];
+  const keys = current => ({ current, direct: 'F8', all: 'F9' });
+  Object.assign(context, {
+    defaultKeys: keys('F7'), settings: {}, state: {}, saveSettings: noop, $: () => ({}),
+    desktop: { emit: (_, bindings) => sent.push(bindings.current) }, notify: key => notices.push(key), tr: key => key,
+  });
+  run(section('let requestedKeys,', 'function setScale('));
+  const ack = (reason, current = 'F7') => context.acknowledgeKeys({ payload: { ok: !reason, bindings: keys(current), reason, retryAfterMs: 100 } });
+  context.requestKeys(keys('F1'));
+  ack('rate_limited');
+  context.requestKeys(keys('F2'));
+  ack('rate_limited');
+  await time.tick(99);
+  assert.deepEqual(sent, ['F1', 'F2']);
+  await time.tick(1);
+  ack('rate_limited');
+  await time.tick(200);
+  assert.deepEqual(sent, ['F1', 'F2', 'F2']);
+  for (const reason of ['unsupported', 'duplicate', 'invalid', 'unfocused']) {
+    context.requestKeys(keys('F3'));
+    ack(reason);
+    assert.equal(context.settings.keys.current, 'F7');
+    assert.equal(notices.at(-1), 'app.key.' + reason);
+  }
+  context.requestKeys(keys('F4'));
+  ack(null, 'F4');
+  assert.equal(context.settings.keys.current, 'F4');
+});
+
+test('global SFU ready replaces exponential backoff with one spread reconnect', async () => {
+  const { run, time, peers } = browser();
+  let session = 0;
+  const voice = new (run('Voice'))(async () => ({ ...answer, session: ++session }), noop);
+  voice.sync(snapshot());
+  await setImmediate();
+  voice.sfuFailures = 5;
+  voice.resetSfu({ session });
+  await time.tick(2000);
+  assert.equal(peers.length, 1);
+  run('Math.random = () => 0.9');
+  voice.resetSfu({});
+  assert.equal(voice.sfuFailures, 0);
+  await time.tick(1349);
+  assert.equal(peers.length, 1);
+  await time.tick(1);
+  assert.equal(peers.length, 2);
+  assert.equal(voice.retryTimer, null);
+  await time.tick(40000);
+  assert.equal(peers.length, 2);
+});
+
+function desktopKeys(keys) {
+  const { run, context, time } = browser();
+  const sent = [], notices = [], saved = [];
+  const defaultKeys = { current: 'F7', direct: 'F8', all: 'F9' };
+  Object.assign(context, {
+    defaultKeys, settings: { keys: keys || defaultKeys }, state: {}, $: () => ({}),
+    saveSettings: () => saved.push({ ...context.settings.keys }),
+    desktop: { emit: (_, bindings) => sent.push({ ...bindings }) }, notify: key => notices.push(key), tr: key => key,
+  });
+  run(section('let requestedKeys,', 'function setScale('));
+  context.requestKeys(context.settings.keys);
+  return { context, time, sent, saved, notices };
+}
+
+test('legacy desktop silently persists edits after boot timeout and applies later edits immediately', async () => {
+  const { context, time, sent, saved, notices } = desktopKeys();
+  await time.tick(5000);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(saved, []);
+  for (const current of ['F1', 'F2']) {
+    const keys = { ...context.defaultKeys, current };
+    context.requestKeys(keys);
+    assert.deepEqual(saved.at(-1), keys);
+    assert.deepEqual(sent.at(-1), keys);
+  }
+  await time.tick(5000);
+  assert.deepEqual(notices, []);
+  assert.equal(saved.length, 2);
+});
+
+test('legacy startup flushes the latest queued edit without another timeout', async () => {
+  const { context, time, sent, saved, notices } = desktopKeys();
+  const keys = { ...context.defaultKeys, all: 'F3' };
+  context.requestKeys(keys);
+  await time.tick(5000);
+  assert.deepEqual(sent, [context.defaultKeys, keys]);
+  assert.deepEqual(saved, [keys]);
+  assert.deepEqual(notices, []);
+});
+
+test('malformed desktop acknowledgement warns without switching to legacy mode', () => {
+  const { context, saved, notices } = desktopKeys();
+  context.acknowledgeKeys({ payload: null });
+  context.requestKeys({ ...context.defaultKeys, current: 'F2' });
+  assert.deepEqual(notices, ['app.key.invalid']);
+  assert.deepEqual(saved, []);
+});
+
+test('startup repairs only unsupported slots without clobbering valid custom keys', () => {
+  const keys = { current: 'F8', direct: 'Unsupported', all: 'KeyQ' };
+  const { context, sent, saved, notices } = desktopKeys(keys);
+  context.acknowledgeKeys({ payload: { ok: false, reason: 'unsupported', unsupported: ['direct'], bindings: context.defaultKeys } });
+  const repaired = { ...keys, direct: 'F7' };
+  assert.deepEqual(sent, [keys, repaired]);
+  assert.deepEqual(saved, []);
+  context.acknowledgeKeys({ payload: { ok: true, bindings: repaired } });
+  assert.deepEqual(saved, [repaired]);
+  assert.deepEqual(notices, ['app.key.unsupported']);
+});

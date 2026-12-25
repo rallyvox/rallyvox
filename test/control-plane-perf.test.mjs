@@ -187,8 +187,8 @@ function startTestSfu(t) {
     proc = spawn(file, ['-e', `
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const msg = JSON.parse(line);
-        if (msg.op === 'offer') console.log(JSON.stringify({ op: 'answer', req: msg.req, sdp: msg.sdp.includes('m=audio') ? msg.sdp : 'answer' }));
-        if (msg.op === 'ready' || msg.op === 'stats') console.log(line);
+        if (msg.op === 'offer') console.log(JSON.stringify({ op: 'answer', req: msg.req, session: msg.req, sdp: msg.sdp.includes('m=audio') ? msg.sdp : 'answer' }));
+        if (msg.op === 'ready' || msg.op === 'stats' || msg.op === 'state') console.log(line);
       });`], options);
     const write = proc.stdin.write.bind(proc.stdin);
     proc.stdin.write = batch => { writes.push(batch.trim().split('\n').map(JSON.parse)); return write(batch); };
@@ -226,7 +226,7 @@ test('每轮立即写一批 route，槽位只发最终值，offer 即读，独�
   assert.deepEqual(slots(), [['a', null, null]]);
   const res = response();
   await routes['/api/voice/offer']({ req: res.req, res, input: { sdp: 'v=0' }, actor: member('b'), current: presence.get('b') });
-  assert.deepEqual(res.data, { sdp: 'answer', slots: ['a', null, null] });
+  assert.deepEqual(res.data, { session: writes.flat().find(msg => msg.op === 'offer').req, sdp: 'answer', slots: ['a', null, null] });
   assert.equal(slots().length, 1);
   await delay(30);
   assert.equal(slots().length, 2);
@@ -679,4 +679,88 @@ test('talk sequences retain the eight most recently updated clients per member',
   assert.equal(sequences.get('tab0'), 2);
   core.clearClient('a');
   assert.equal(core.talkSequences.has('a'), false);
+});
+
+test('SFU disconnect follows the active offer across moves and stops on leave', async t => {
+  startTestSfu(t);
+  enter('a', 'lobby');
+  const stream = connect('a');
+  const offer = async () => {
+    const res = response();
+    await routes['/api/voice/offer']({ req: res.req, res, input: { sdp: 'v=0' }, actor: member('a'), current: presence.get('a') });
+    return res.data.session;
+  };
+  const disconnect = session => sfu.sfuSend({ op: 'state', peer: 'a', connected: false, session });
+  const old = await offer();
+  const active = await offer();
+  enter('a', 'side');
+  disconnect(old);
+  disconnect(active);
+  disconnect(active);
+  await until(() => stream.events('voice-reset').length, 'matching reset');
+  disconnect(await offer());
+  const last = await offer();
+  core.leaveRoom('a');
+  disconnect(last);
+  await sfu.sfuOffer('probe', 'v=0');
+  assert.deepEqual(stream.events('voice-reset'), [{ session: active }]);
+});
+
+test('SFU stats timeout uses safe production timer bounds', () => {
+  for (const [input, expected] of [['-5', 15000], ['Infinity', 30000], ['100', 15000], ['9999999999', 2147483647],
+    [undefined, 30000], ['bad', 30000], ['45000', 45000]]) {
+    assert.equal(sfu.statsStaleMs(input), expected, input);
+  }
+});
+
+test('SFU watchdog allows buffered stats then restarts on one silent worker', async t => {
+  const supervisor = await import('../server/sfu.mjs?watchdog');
+  const children = [];
+  const spawn = child.spawn;
+  child.spawn = () => {
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(),
+      kill(signal) { this.signal = signal; this.emit('exit', null, signal); },
+    });
+    children.push(proc);
+    return proc;
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    supervisor.stopSfu();
+    child.spawn = spawn;
+    syncBuiltinESMExports();
+  });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  supervisor.startSfu({ staleMs: 100, now: Date.now });
+  const [proc] = children;
+  const stats = worker => proc.stdout.write(JSON.stringify({ op: 'stats', worker }) + '\n');
+  proc.stdout.write('{"op":"ready","workers":2}\n');
+  t.mock.timers.tick(110);
+  assert.equal(proc.signal, undefined);
+  stats(0);
+  stats(1);
+  t.mock.timers.tick(50);
+  assert.equal(proc.signal, undefined);
+  stats(0);
+  t.mock.timers.tick(50);
+  stats(0);
+  t.mock.timers.tick(49);
+  assert.equal(proc.signal, undefined);
+  t.mock.timers.tick(1);
+  assert.equal(proc.signal, 'SIGKILL');
+  assert.ok(core.recentErrors.some(item => item.source === 'sfu' && item.message === 'SFU stats timeout on worker 1'));
+  t.mock.timers.tick(1999);
+  assert.equal(children.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(children.length, 2);
+  children[1].stdout.write('{"op":"ready"}\n');
+  assert.equal(supervisor.sfuStatus().running, true);
+  t.mock.timers.tick(100);
+  assert.equal(children[1].signal, undefined);
+  t.mock.timers.tick(50);
+  assert.equal(children[1].signal, 'SIGKILL');
+  supervisor.stopSfu();
+  t.mock.timers.tick(5000);
+  assert.equal(children.length, 2);
 });

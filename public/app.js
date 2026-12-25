@@ -105,9 +105,80 @@ const desktop = window.__TAURI__?.event;
 const canSaveRecording = !window.RallyVoxMobile && !(desktop && /Mac/i.test(navigator.platform));
 const saveSettings = () => {
   localStorage.setItem('echo-settings', JSON.stringify(settings));
-  desktop?.emit('desktop-keys', settings.keys);
   syncGate();
 };
+let requestedKeys, sentKeys, keyRetry, keyAckSupported;
+
+function applyKeys(bindings) {
+  if (Object.keys(defaultKeys).some(id => settings.keys?.[id] !== bindings[id])) {
+    settings.keys = { current: bindings.current, direct: bindings.direct, all: bindings.all };
+    saveSettings();
+    if ($('#settings-dialog').open) renderSettings();
+    if (state.member) renderVoice();
+  }
+}
+
+function requestKeys(keys, retry = false) {
+  requestedKeys = keys;
+  if (sentKeys) return;
+  clearTimeout(keyRetry);
+  if (keyAckSupported === false) {
+    requestedKeys = null;
+    desktop.emit('desktop-keys', keys);
+    return applyKeys(keys);
+  }
+  sentKeys = { keys, retry };
+  keyRetry = setTimeout(() => {
+    sentKeys = null;
+    if (keyAckSupported) {
+      requestedKeys = null;
+      return notify(tr('app.key.invalid'));
+    }
+    // Legacy shells never acknowledge. Flush any edit queued during startup.
+    keyAckSupported = false;
+    if (requestedKeys !== keys) return requestKeys(requestedKeys);
+    requestedKeys = null;
+    applyKeys(keys);
+  }, 5000);
+  desktop.emit('desktop-keys', keys);
+}
+
+function acknowledgeKeys({ payload }) {
+  if (!sentKeys) return;
+  clearTimeout(keyRetry);
+  const { keys, retry } = sentKeys;
+  sentKeys = null;
+  keyAckSupported = true;
+  const { ok, bindings, reason, retryAfterMs, unsupported = [] } = payload || {};
+  const actions = Object.keys(defaultKeys);
+  const codes = actions.map(id => bindings?.[id]);
+  if (typeof ok !== 'boolean' || codes.some(code => typeof code !== 'string' || !/^[A-Za-z0-9]+$/.test(code)) || new Set(codes).size !== 3
+      || !Array.isArray(unsupported) || unsupported.some(id => !actions.includes(id))) {
+    requestedKeys = null;
+    return notify(tr('app.key.invalid'));
+  }
+  if (!ok && reason === 'unsupported' && keys === settings.keys && keys === requestedKeys && unsupported.length) {
+    // Startup only. Reserve valid keys before choosing non-conflicting defaults.
+    const repaired = Object.fromEntries(actions.filter(id => !unsupported.includes(id)).map(id => [id, keys[id]]));
+    for (const id of unsupported) {
+      repaired[id] = [defaultKeys[id], ...Object.values(defaultKeys)].find(code => !Object.values(repaired).includes(code));
+    }
+    notify(tr('app.key.unsupported'));
+    return requestKeys(repaired);
+  }
+  applyKeys(bindings);
+  if (keys !== requestedKeys) return requestKeys(requestedKeys);
+  if (!ok && reason === 'rate_limited' && !retry && Number.isFinite(retryAfterMs)) {
+    keyRetry = setTimeout(() => requestKeys(keys, true), retryAfterMs);
+    return;
+  }
+  requestedKeys = null;
+  if (!ok) {
+    const warnings = { unsupported: 'app.key.unsupported', duplicate: 'app.key.duplicate', unfocused: 'app.key.unfocused', rate_limited: 'app.key.rateLimited' };
+    notify(tr(warnings[reason] || 'app.key.invalid'));
+  }
+}
+
 function setScale(value, persist = true) {
   const scale = Math.max(90, Math.min(150, Math.round((Number(value) || 100) / 10) * 10));
   settings.interfaceScale = scale;
@@ -2228,7 +2299,7 @@ function connectEvents(resume = false) {
   listen('message-delete', message => removeMessage(JSON.parse(message.data).id));
   listen('signal', message => voice.receive(JSON.parse(message.data)));
   listen('voice-slots', message => voice.setSlots(JSON.parse(message.data).slots));
-  listen('voice-reset', () => voice.resetSfu());
+  listen('voice-reset', message => voice.resetSfu(JSON.parse(message.data)));
   // 失去录音权限(社区改了录音策略、被降为游客、身份组撤掉「频道录音」):服务端已补写停止记录,本机立即停录并保存已录片段
   listen('recording-stop', () => {
     voice.stopRecording().catch(error => console.warn('停止录音失败', error));
@@ -2304,7 +2375,7 @@ let pendingTalk = null;
 // 语音操作提示音(个人设置 voiceSounds,闭听时不响):按键说话开口 / 真正停麦各一声;开关麦在开关成功(麦克风设备在)时才响
 const pttSound = on => { if (settings.voiceSounds && !voice.deafened) voice.playPttSound(on); };
 const micSound = () => { if (settings.voiceSounds && !voice.deafened && voice.mic?.readyState === 'live') voice.playMicSound(voice.micActive); };
-function speak(mode, trigger) {
+function speak(mode, trigger, press = {}) {
   const destination = mode === 'direct' ? target : mode;
   // 语音保持期间又按下:同一种说话(定向喊话的目标也没变)无缝续上,不断麦、不重发;换了一种先立即停掉上一段再开始
   if (held?.releasing) {
@@ -2337,7 +2408,7 @@ function speak(mode, trigger) {
       if (mine) pendingTalk = null;
       // 开麦途中挂断、离开语音或失去发言权(releaseMic 作废了这次开麦):既不开口,也不提示已开麦
       if (!voice.micActive) return;
-      if (mine) speak(mode, trigger);
+      if (mine) speak(mode, pending.trigger, pending);
       else if (!pendingTalk) notify(tr('app.voice.micAutoOn'));
     }).catch(error => {
       if (pendingTalk === pending) pendingTalk = null;
@@ -2347,7 +2418,7 @@ function speak(mode, trigger) {
   }
   if (!destination) return;
   // cue:这一下开口与真正停麦时响提示音。自由说话不响;按着状态栏麦克风按钮(按下 250 毫秒内分不出是长按说话还是点击开关麦)不响,免得与开关麦的提示音叠响
-  const press = { mode, trigger, destination, eventsEpoch, voiceEpoch, cue: allowed && trigger !== 'vad' && Date.now() - micPressAt > 250 };
+  Object.assign(press, { mode, trigger, destination, eventsEpoch, voiceEpoch, cue: allowed && trigger !== 'vad' && Date.now() - micPressAt > 250 });
   held = press;
   syncGate();
   // 本地校验能说话(按键与自由说话都一样):立即开麦防吞字;转发服务在 /api/talk 生效前不会转发给任何人
@@ -4214,7 +4285,24 @@ $('#voice-card').onpointerdown = event => {
 window.addEventListener('pointerup', event => stopTalk(event.pointerId));
 window.addEventListener('pointercancel', event => stopTalk(event.pointerId));
 // 切到游戏等其他窗口时立即松开按键说话(不走语音保持);自由说话、桌面端全局热键(本来就在游戏里按)不受影响
-const keepOnBlur = () => held?.trigger === 'vad' || held?.trigger === 'desktop';
+const keepOnBlur = () => {
+  const press = held || pendingTalk;
+  if (press?.trigger === 'vad' || press?.trigger === 'desktop') return true;
+  if (!press || !desktop || press.releasing || settings.keys[press.mode] !== press.trigger) return false;
+  // Allow the native poller to confirm the physical hold, even if blur arrives first.
+  setTimeout(() => {
+    if ((held || pendingTalk) === press && press.trigger !== 'desktop') stopTalk();
+  }, 200);
+  return true;
+};
+function desktopPtt({ payload: { action, down } }, takeover = false) {
+  const press = held || pendingTalk;
+  if (!down) {
+    if (press?.mode === action) stopTalk('desktop');
+  } else if (press?.mode === action && !press.releasing && press.trigger === settings.keys[action]) {
+    press.trigger = 'desktop';
+  } else if (!takeover) speak(action, 'desktop');
+}
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) checkEventWatchdog();
   else if (!keepOnBlur()) stopTalk();
@@ -4363,13 +4451,10 @@ if (desktop) {
   });
 
   // 全局按键说话(游戏在前台也有效)、悬浮窗就绪、托盘切换悬浮窗显示模式
-  desktop.emit('desktop-keys', settings.keys);
+  desktop.listen('desktop-keys-ack', acknowledgeKeys).then(() => requestKeys(settings.keys));
   desktop.emit('desktop-lang', lang);
-  desktop.listen('desktop-ptt', ({ payload: { action, down } }) => {
-    if (down) speak(action, 'desktop');
-    // 松开:正在说的这一种走语音保持;还在等开麦的那一下作废
-    else if (held?.mode === action || pendingTalk?.mode === action) stopTalk('desktop');
-  });
+  desktop.listen('desktop-ptt', desktopPtt);
+  desktop.listen('desktop-ptt-held', event => desktopPtt(event, true));
   desktop.listen('desktop-overlay-ready', () => { desktopOverlay = undefined; renderPip(); });
   // 原生悬浮窗显隐与解锁状态(托盘、设置里的总开关、关闭按钮都会改):同步设置里的总开关与「调整 / 锁定」按钮文案
   desktop.listen('desktop-overlay-state', ({ payload: { visible, unlocked } }) => {
@@ -4430,7 +4515,7 @@ const ctx = {
   get clockOffset() { return clockOffset; },
   get overlayVisible() { return overlayVisible; },
   get pip() { return pip; },
-  $, esc, tr, trh, trackForm, canDiscard, roleText, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, actionFor, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
+  $, esc, tr, trh, trackForm, canDiscard, roleText, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, requestKeys, get requestedKeys() { return requestedKeys; }, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
     stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, voiceStateMark, openRoomMenu, unreadSummary, memberVolume, coarse,

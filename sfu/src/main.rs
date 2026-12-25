@@ -1,7 +1,7 @@
 //! RallyVox · 音频转发服务(SFU)
 //! 只转发 Opus 音频,不解码、不混音。由 Node 控制面以子进程启动,经 stdin/stdout 交换 JSON 行:
 //!   Node→SFU:{op:"offer",req,peer,sdp} / {op:"route",peer,slots:[speaker|null…]} / {op:"drop",peer}
-//!   SFU→Node:{op:"answer",req,sdp} / {op:"error",req,message} / {op:"state",peer,connected} / {op:"stats",…}
+//!   SFU -> Node: {op:"answer",req,sdp,session} / {op:"error",req,message} / {op:"state",peer,connected,session} / {op:"stats",...}
 //! 每个收听者固定若干接收槽位,Node 决定槽位里放谁;切换说话者时序号连续、时间戳接上,无需重新协商。
 //! 多工作线程:SFU_WORKERS 个线程(默认 CPU 核数,最多 8),各占一个 UDP 端口(SFU_PORT 起连续);
 //! 新连接分给连接最少的线程;稳态语音只投递给拥有订阅者的线程,各线程只负责本地收听者。
@@ -83,6 +83,8 @@ struct Peer {
     // 原路数独立保留迟滞与首帧补位，统计保护实际拦下的包。
     full_gate: Gate,
     session: u64,
+    // Failed renegotiation advances dispatcher ownership but keeps the live session.
+    dispatch_session: u64,
     rtc: Rtc,
     slots: Vec<Slot>,
     gate: Gate,
@@ -94,6 +96,12 @@ struct Peer {
     last_spoke_at: Option<Instant>,
     opening_batches: u8,
     received: Vec<Pkt>,
+}
+
+impl Peer {
+    fn state(&self, connected: bool) -> Value {
+        json!({ "op": "state", "type": "state", "peer": self.name.as_ref(), "connected": connected, "session": self.session })
+    }
 }
 
 /// 写一行 JSON 到 stdout(给 Node)
@@ -840,7 +848,7 @@ impl Sfu {
         let old = self.ids.get(name).copied().filter(|&id| self.peers.get(id).is_some_and(Option::is_some));
         if let Some(id) = old {
             // 协商失败时旧连接仍在,后续 gone 也必须对应主线程的最新分派。
-            if let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) { peer.session = session; }
+            if let Some(peer) = self.peers.get_mut(id).and_then(Option::as_mut) { peer.dispatch_session = session; }
         }
         let reply_error = |message: String| {
             emit(json!({ "op": "error", "req": req, "message": message }));
@@ -876,7 +884,7 @@ impl Sfu {
             self.remove(id, false);
         }
         self.insert(name.into(), session, rtc, slots, pt, now);
-        emit(json!({ "op": "answer", "req": req, "sdp": answer.to_sdp_string() }));
+        emit(json!({ "op": "answer", "req": req, "session": session, "sdp": answer.to_sdp_string() }));
     }
 
     fn insert(&mut self, name: Name, session: u64, rtc: Rtc, slots: Vec<Slot>, pt: Option<Pt>, now: Instant) -> PeerId {
@@ -890,7 +898,7 @@ impl Sfu {
         self.peers[id] = Some(Peer {
             room: "".into(), is_pinned_source: self.pinned_sources.contains(&name),
             room_loudest: self.loudest, base_loudest: self.loudest, effective_loudest: self.loudest, full_gate: Gate::default(),
-            name, session, rtc, slots, pt, timeout: now, connected: false,
+            name, session, dispatch_session: session, rtc, slots, pt, timeout: now, connected: false,
             peer_gen: self.generation,
             priority_mask: 0, gate: Gate::default(),
             dirty: false, last_spoke_at: None, opening_batches: 0, received: Vec::new(),
@@ -906,8 +914,8 @@ impl Sfu {
         unlisten(&mut self.listeners, id, &peer.slots);
         self.free_peers.push(id);
         if report {
-            emit(json!({ "op": "state", "peer": peer.name.as_ref(), "connected": false }));
-            let _ = self.main.send(MainEvent::Gone(peer.name, self.index, peer.session));
+            emit(peer.state(false));
+            let _ = self.main.send(MainEvent::Gone(peer.name, self.index, peer.dispatch_session));
         }
     }
 
@@ -1163,7 +1171,7 @@ impl Sfu {
                 }
                 Ok(Output::Event(Event::Connected)) => {
                     peer.connected = true;
-                    emit(json!({ "op": "state", "peer": peer.name.as_ref(), "connected": true }));
+                    emit(peer.state(true));
                 }
                 Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected))) => {
                     eprintln!("连接 {} ICE 断开", peer.name);
@@ -2055,6 +2063,8 @@ fn main() {
         let _ = main_tx.send(MainEvent::Eof);
     });
     let mut dispatcher = Dispatcher::new(workers);
+    // Keep session numbers distinct across supervisor restarts and safe in JS.
+    dispatcher.generation = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
     let mut routes: HashMap<Name, CachedRoute> = HashMap::new();
     let mut subs = Subscriptions(HashMap::new());
     let mut pins = PinnedSpeakers::default();
@@ -2188,6 +2198,22 @@ mod tests {
         let slots: Vec<_> = speakers.iter().map(|&s| Some(Name::from(s))).collect();
         sfu.route("L", &slots, pinned.iter().copied().map(Name::from).collect());
         id
+    }
+
+    #[test]
+    fn failed_offer_preserves_active_session_and_drop_is_silent() {
+        let mut s = sfu(1);
+        let (tx, rx) = mpsc::channel();
+        s.main = tx;
+        let id = peer(&mut s, "a", 0);
+        s.offer(&json!(1), "a", "invalid", 2);
+        assert_eq!(s.peers[id].as_ref().unwrap().state(false),
+            json!({"op":"state", "type":"state", "peer":"a", "connected":false, "session":1}));
+        s.remove(id, true);
+        assert!(matches!(rx.try_recv(), Ok(MainEvent::Gone(_, 0, 2))));
+        let id = peer(&mut s, "a", 0);
+        s.remove(id, false);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

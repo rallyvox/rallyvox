@@ -858,7 +858,7 @@ export const routes = {
     if (!current) reject(409, 'err.joinVoice');
     if (typeof input.sdp !== 'string' || !input.sdp.startsWith('v=0')) reject(400, 'err.signal');
     limitMember(voiceOfferAttempts, actor.id, 60_000, 20, 'err.signalRate');
-    const answer = await sfuOffer(actor.id, input.sdp);
+    const answer = await sfuOffer(actor.id, input.sdp, current.sfuLink);
     if (presence.get(actor.id) !== current) {
       if (!presence.has(actor.id)) sfuSend({ op: 'drop', peer: actor.id });
       reject(409, 'err.joinVoice');
@@ -869,7 +869,7 @@ export const routes = {
     voiceRouteKeys.delete(actor.id);
     routeVoice();
     const ptime = sfuAdaptive ? voiceTiers[roomTierOf(current.guildId, current.room)].ptime : 20;
-    return reply(res, 200, { sdp: applyAnswerPtime(entryAnswer(req, answer.sdp), ptime), slots: voiceSlots.get(actor.id) || [] });
+    return reply(res, 200, { session: answer.session, sdp: applyAnswerPtime(entryAnswer(req, answer.sdp), ptime), slots: voiceSlots.get(actor.id) || [] });
   },
   '/api/signal': ({ res, input, actor, current, g }) => {
     const peer = g.members.find(item => item.id === input.to);

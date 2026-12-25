@@ -6,6 +6,11 @@ export const languages = { 'zh-CN': '简体中文', en: 'English' };
 
 export const zh = {
   'product.name': 'RallyVox',
+  'app.key.unsupported': '该按键不支持设为全局热键，请换一个按键。',
+  'app.key.duplicate': '三个全局热键不能重复，请分别设置。',
+  'app.key.unfocused': '请先将 RallyVox 窗口切到前台后再设置热键。',
+  'app.key.invalid': '无法确认全局热键，请检查快捷键设置。',
+  'app.key.rateLimited': '快捷键修改过快，请等待两秒后重试。',
   'err.timeout': '请求超时，请稍后重试。',
   'product.tagline': 'Rally your voice, fight as one.',
   'guild.defaultName': '我的社区',
@@ -65,6 +70,11 @@ export const zh = {
 
 export const en = {
   'product.name': 'RallyVox',
+  'app.key.unsupported': 'This key is unavailable as a global hotkey. Choose another key.',
+  'app.key.duplicate': 'Choose a different global hotkey for each action.',
+  'app.key.unfocused': 'Bring RallyVox to the foreground and set the hotkey again.',
+  'app.key.invalid': 'Could not confirm the global hotkeys. Check your key settings.',
+  'app.key.rateLimited': 'Hotkeys changed too quickly. Wait two seconds and try again.',
   'err.timeout': 'The request timed out. Please try again.',
   'product.tagline': 'Rally your voice, fight as one.',
   'guild.defaultName': 'My Community',
