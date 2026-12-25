@@ -383,7 +383,7 @@ Requires Node.js 22.13 or later (`/usr/bin/node`), with zero `npm install` neede
 2. Configuration: copy `.env.example` to `/etc/rallyvox.env` (`chmod 600`), set `PUBLIC_ORIGIN`, `OWNER_CODE`, `DATA_DIR=/var/lib/rallyvox`, and `TRUST_PROXY=1`.
 3. Systemd service: copy `deploy/rallyvox.service` to `/etc/systemd/system/`, then run `systemctl daemon-reload && systemctl enable --now rallyvox`. The unit locks the filesystem read-only except `/var/lib/rallyvox` (add custom `BACKUP_DIR` paths to `ReadWritePaths`).
 4. Reverse proxy: use `deploy/nginx.conf` with your domain and TLS certs. `/events` and `/overlay-events` disable buffering and raise idle timeouts to 1 hour so SSE streams stay alive.
-5. Optional bare-metal auto-updater: install `deploy/rallyvox-pull.sh` and `deploy/rallyvox-deploy.sh` to `/usr/local/bin/` (without `.sh`) and enable `rallyvox-pull.timer`.
+5. Optional bare-metal auto-updater: install `deploy/rallyvox-pull.sh` and `deploy/rallyvox-deploy.sh` to `/usr/local/bin/` (without `.sh`) and enable `rallyvox-pull.timer`. Only stable `vX.Y.Z` tags qualify. The updater stops after three consecutive deployment failures for the same tag. A new stable tag resets the counter. Remove `/var/lib/rallyvox-deploy/version.failed` to retry the same tag immediately.
 
 ### Installing & Updating the SFU Binary (Bare-Metal)
 
@@ -446,6 +446,8 @@ Apply with `sysctl --system` and restart the service.
 
 All persistent data (accounts, channels, chat history, uploaded images) lives in a single SQLite file `guild.db` inside your data directory.
 
+- `MAX_IMAGE_STORAGE_MB` caps total chat image storage at 256 MiB by default. Set it to `0` to disable the cap. If your server already stores more than 256 MiB of chat images, raise or disable the cap before upgrading. Existing images remain available, but new uploads return HTTP 507 until they fit within the limit.
+- `DISK_LOW_MB` defaults to 256 MiB. Diagnostics reports `disk_low` when free space falls below this threshold on the data volume or the scheduled backup volume. Set it to `0` to disable the warning. The backup free-space check remains active.
 - **Scheduled online backups**: runs every 24 hours without downtime or blocking writes, stored at `<data-dir>/backups/guild-<date>-<time>.db` (retains 7 copies). Configure via `BACKUP_INTERVAL_HOURS` (`0` disables), `BACKUP_KEEP`, and `BACKUP_DIR`.
 - **Manual online backup** (safe while running):
 

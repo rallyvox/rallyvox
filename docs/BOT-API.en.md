@@ -221,6 +221,7 @@ Read-only runtime summary for monitoring dashboards and troubleshooting. Contain
   | `sfu_public_ip` | `warn` | SFU enabled with public `PUBLIC_ORIGIN`, but `SFU_PUBLIC_IP` is missing or loopback |
   | `sfu_down` | `error` | `SFU_BIN` is set, but the SFU process is not running |
   | `trust_proxy` | `warn` | `PUBLIC_ORIGIN` uses `https://` without `TRUST_PROXY=1` |
+  | `disk_low` | `warn` | Free space on the data or scheduled backup volume is below `DISK_LOW_MB` (default 256 MiB, `0` disables the warning) |
   | `backup_failed` | `warn` | Most recent scheduled backup failed |
   | `turn_partial` | `warn` | Only one of `TURN_URLS` or `TURN_SECRET` is configured |
 

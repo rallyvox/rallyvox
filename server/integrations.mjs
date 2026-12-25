@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as eve from '../plugins/eve.mjs';
 import { t } from '../public/i18n.js';
 import { activeSeconds, hasSeeRule, holdsReception, isGlobal, levelOf, maxGroups, roles, roomDescendants, ruleGroups, scopeFits } from '../public/model.js';
-import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, requestOrigin, secure, serverBuildInfo, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
+import { alertCounts, altGroups, backupStatus, banned, body, clearTalk, closeRevokedStreams, data, demoteGuest, digest, escapeHtml, eveConfig, evictUnwelcome, extraOrigins, memberMax, finishKick, guildData, guildIdsOf, guildLang, guildView, kickMember, limitMember, localRequest, lowDiskSpace, logMeta, memberIn, notice, notify, origin, overlays, persist, persistGuild, pickGuild, presence, publicMember, receptionRoom, recentErrors, registerLimiter, reject, reply, requestOrigin, secure, serverBuildInfo, sfuBin, startSession, store, streams, termParams, text, trustProxy, turnInfo, userById, weekSeconds, withLog } from './core.mjs';
 import { sfuLocalOnly, sfuStatus } from './sfu.mjs';
 import { alertActive, publishAlert } from './alerts.mjs';
 import { createTempLink, hashPassword, purgeGuildTemps, revokeTempLink, validPassword } from './auth.mjs';
@@ -220,6 +220,7 @@ function diagnostics(g) {
     sfuLocalOnly && { id: 'sfu_public_ip', level: 'warn', detail: 'SFU_PUBLIC_IP is unset or loopback while PUBLIC_ORIGIN is public; remote clients cannot reach voice' },
     sfuBin && !sfu.running && { id: 'sfu_down', level: 'error', detail: 'SFU_BIN is set but the forwarder process is not running' },
     origin.startsWith('https://') && !trustProxy && { id: 'trust_proxy', level: 'warn', detail: 'PUBLIC_ORIGIN is https but TRUST_PROXY is not 1; rate limits see the proxy address' },
+    lowDiskSpace() && { id: 'disk_low', level: 'warn', detail: 'Available data or backup storage is below the configured threshold' },
     backupStatus.enabled && backupStatus.lastError && { id: 'backup_failed', level: 'warn', detail: 'the last scheduled backup failed' },
     turnInfo().partial && { id: 'turn_partial', level: 'warn', detail: 'only one of TURN_URLS and TURN_SECRET is set; relay is disabled' },
   ].filter(Boolean);

@@ -1119,6 +1119,7 @@ export const routes = {
       result = await runBackupNow();
     } catch (error) {
       if (error.busy) reject(409, 'err.backupBusy');
+      if (error.code === 'ENOSPC') reject(507, 'err.backupSpace');
       console.error('立即备份失败', error.message);
       reject(500, 'err.backupFailed');
     }
@@ -1222,6 +1223,7 @@ export const early = {
       await vacuumAsync(store.path, file);
     } catch (error) {
       if (error.busy) reject(409, 'err.backupBusy');
+      if (error.code === 'ENOSPC') reject(507, 'err.backupSpace');
       throw error;
     }
     const now = new Date();

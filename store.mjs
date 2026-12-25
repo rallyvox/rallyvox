@@ -189,6 +189,7 @@ export function openStore(dir) {
   const putFile = db.prepare('INSERT INTO files (id, mime, size, owner, at, data) VALUES (?, ?, ?, ?, ?, ?)');
   const getFile = db.prepare('SELECT mime, data FROM files WHERE id = ?');
   // 聊天图片(chat- 开头)由消息引用,不参与头像 / 频道图 / 标志的清理
+  const chatBytes = db.prepare("SELECT COALESCE(SUM(size), 0) AS bytes FROM files WHERE id LIKE 'chat-%'");
   const fileIds = db.prepare("SELECT id FROM files WHERE id NOT LIKE 'chat-%'");
   const fileOwner = db.prepare('SELECT owner FROM files WHERE id = ?');
   const getMessage = db.prepare('SELECT body FROM messages WHERE id = ?');
@@ -274,6 +275,7 @@ export function openStore(dir) {
     // 解散社区:在 persist 的写库回调里调用,与社区数据同一事务删除
     dropGuildVoiceLogs: guildId => dropGuildVoice.run(guildId),
     migrateGuilds,
+    chatFilesBytes: () => chatBytes.get().bytes,
     putFile: (id, mime, bytes, owner) => putFile.run(id, mime, bytes.length, owner ?? null, Date.now(), bytes),
     getFile: id => getFile.get(id),
     dropUnusedFiles,

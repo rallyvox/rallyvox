@@ -382,7 +382,7 @@ systemctl enable --now rallyvox-docker-pull.timer
 2. 配置:把 `.env.example` 复制为 `/etc/rallyvox.env`(权限 600),填 `PUBLIC_ORIGIN`、`OWNER_CODE` 等,并加上 `DATA_DIR=/var/lib/rallyvox`、`TRUST_PROXY=1`。
 3. 服务:`deploy/rallyvox.service` 复制到 `/etc/systemd/system/`,然后 `systemctl daemon-reload && systemctl enable --now rallyvox`。模板把整个文件系统设为只读,只有 `/var/lib/rallyvox` 可写;自定义的 `BACKUP_DIR` 不在数据目录里时,要加进 `ReadWritePaths`。
 4. 反向代理:`deploy/nginx.conf` 是 HTTPS 模板,换成自己的域名和证书路径。`/events` 与 `/overlay-events` 已关闭缓冲并把空闲超时放到 1 小时,否则实时推送会卡住或被掐断。
-5. 自动更新(可选):`deploy/rallyvox-pull.sh`、`deploy/rallyvox-deploy.sh` 安装到 `/usr/local/bin/`(去掉 `.sh` 后缀),`rallyvox-pull.service` 与 `.timer` 安装到 systemd。定时器每 2 分钟拉一次版本标签,发现新版本就:校验语法 → 在线备份数据库 → 停服替换代码 → 健康检查,失败自动回滚代码和数据库。`rallyvox-pull.sh` 里的仓库地址与部署密钥路径按自己的改。**这两个脚本更新后要手动同步到服务器**,自动更新不会更新它们自己。
+5. 自动更新(可选):`deploy/rallyvox-pull.sh`、`deploy/rallyvox-deploy.sh` 安装到 `/usr/local/bin/`(去掉 `.sh` 后缀),`rallyvox-pull.service` 与 `.timer` 安装到 systemd。定时器每 2 分钟拉一次版本标签,仅认纯正式版 `vX.Y.Z` 标签(忽略 `-rc` 等预发布标签),发现新版本就:校验语法 → 在线备份数据库 → 停服替换代码 → 健康检查,失败自动回滚代码和数据库。同一标签连续失败 3 次后暂停重试,出现新正式版标签时自动重置;删除 `/var/lib/rallyvox-deploy/version.failed` 可立即重新尝试同一标签。`rallyvox-pull.sh` 里的仓库地址与部署密钥路径按自己的改。**这两个脚本更新后要手动同步到服务器**,自动更新不会更新它们自己。
 
 **转发服务的安装与更新**
 
@@ -450,6 +450,8 @@ net.core.rmem_default=2097152
 
 所有数据(账号、频道、聊天记录、图片)都在数据目录的 `guild.db` 一个文件里。
 
+- **聊天图片容量上限**:`MAX_IMAGE_STORAGE_MB` 默认为 `256`(MiB),设为 `0` 关闭上限。已有服务器若历史聊天图片超过 256 MiB,升级前请先调大或设为 `0`;已有图片不受影响,但新聊天图片上传会返回 HTTP 507,直到清理后低于上限。
+- **低磁盘告警**:`DISK_LOW_MB` 默认为 `256`(MiB),数据卷或定时备份卷可用空间低于该值时诊断接口会上报 `disk_low`。设为 `0` 仅关闭告警,备份前剩余空间检查仍保持生效。
 - **定时备份**:默认每 24 小时一次,不停服、不阻塞读写,存到 `<数据目录>/backups/guild-<日期>-<时间>.db`,保留最近 7 份。用 `BACKUP_INTERVAL_HOURS`(`0` 关闭)、`BACKUP_KEEP`、`BACKUP_DIR` 调整。
 - **手动备份**(服务运行中即可):
 

@@ -5,19 +5,47 @@
 set -eu
 
 REPO="${REPO:-https://github.com/rallyvox/rallyvox.git}"
-CACHE=/var/cache/rallyvox-repo
-STATE=/var/lib/rallyvox-deploy/version
+CACHE="${CACHE:-/var/cache/rallyvox-repo}"
+STATE="${STATE:-/var/lib/rallyvox-deploy/version}"
+DEPLOY_BIN="${DEPLOY_BIN:-/usr/local/bin/rallyvox-deploy}"
 export GIT_SSH_COMMAND="ssh -i /root/.ssh/rallyvox-pull -o IdentitiesOnly=yes -o BatchMode=yes"
 
 [ -d "$CACHE" ] || git clone --quiet --bare "$REPO" "$CACHE"
 git -C "$CACHE" fetch --quiet --prune origin '+refs/tags/*:refs/tags/*'
 
-LATEST=$(git -C "$CACHE" tag -l 'v*' --sort=-v:refname | head -n 1)
+TAGS=$(git -C "$CACHE" for-each-ref --sort=-v:refname --format='%(refname:strip=2)' refs/tags)
+LATEST=$(printf '%s\n' "$TAGS" | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }')
 [ -n "$LATEST" ] || exit 0
+FAILED="$STATE.failed"
+FAILS=0
+if [ -f "$FAILED" ]; then
+  read -r TAG COUNT < "$FAILED" || :
+  if [ "$TAG" = "$LATEST" ]; then
+    case "$COUNT" in
+      1|2) FAILS=$COUNT ;;
+      3) echo "Skipping $LATEST after 3 failed attempts"; exit 0 ;;
+    esac
+  else
+    rm -f "$FAILED"
+  fi
+fi
 [ "$LATEST" = "$(cat "$STATE" 2>/dev/null || true)" ] && exit 0
 
-echo "发现新版本 $LATEST,开始部署"
-install -d /var/lib/rallyvox-deploy
-# 无论成败都记下版本,避免每 2 分钟重复部署同一个有问题的版本;修复后打新标签即可
-echo "$LATEST" > "$STATE"
-git -C "$CACHE" archive --format=tar.gz "$LATEST" server.mjs store.mjs package.json LICENSE server public plugins | /usr/local/bin/rallyvox-deploy
+echo "Deploying $LATEST"
+mkdir -p "$(dirname "$STATE")"
+ARCHIVE=$(mktemp)
+NEXT=
+trap 'rm -f "$ARCHIVE" "$NEXT"' EXIT
+trap 'exit 1' HUP INT TERM
+git -C "$CACHE" archive --format=tar.gz "refs/tags/$LATEST" server.mjs store.mjs package.json LICENSE server public plugins > "$ARCHIVE"
+NEXT=$(mktemp "$STATE.XXXXXX")
+if "$DEPLOY_BIN" < "$ARCHIVE"; then
+  printf '%s\n' "$LATEST" > "$NEXT"
+  mv -f "$NEXT" "$STATE"
+  rm -f "$FAILED"
+else
+  STATUS=$?
+  printf '%s %s\n' "$LATEST" "$((FAILS + 1))" > "$NEXT"
+  mv -f "$NEXT" "$FAILED"
+  exit "$STATUS"
+fi

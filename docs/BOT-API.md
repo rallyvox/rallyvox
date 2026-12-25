@@ -200,6 +200,7 @@ Content-Type: application/json
   | `sfu_public_ip` | warn | 已启用转发服务、`PUBLIC_ORIGIN` 是公网地址,但 `SFU_PUBLIC_IP` 没填或是本机地址:外网成员连不上语音 |
   | `sfu_down` | error | 配置了 `SFU_BIN`,但转发服务当前没在运行(正在重启或启动失败) |
   | `trust_proxy` | warn | `PUBLIC_ORIGIN` 是 `https://` 但没设 `TRUST_PROXY=1`:限流看到的都是反向代理的地址 |
+  | `disk_low` | warn | 数据卷或定时备份卷的可用空间低于 `DISK_LOW_MB`(默认 256 MiB,设为 `0` 关闭告警) |
   | `backup_failed` | warn | 最近一次定时备份失败 |
   | `turn_partial` | warn | `TURN_URLS` 与 `TURN_SECRET` 只配了一个:中继不会生效 |
 

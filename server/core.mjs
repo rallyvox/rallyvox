@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { membershipKeys, openStore } from '../store.mjs';
-import { runOnlineBackup } from './backup.mjs';
+import { availableBytes, runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
 import { activeSeconds, levelOf, manages, voiceBitrate, voiceRoomTier } from '../public/model.js';
@@ -563,6 +563,17 @@ pruneVoiceLogs();
 setInterval(guarded('清理语音进出日志', pruneVoiceLogs), 3_600_000).unref();
 
 // ===== 定时在线备份:不停服导出到 BACKUP_DIR,滚动保留最近 BACKUP_KEEP 份 =====
+function storageBytes(value) {
+  const mb = Number(value?.trim() || 256);
+  return (mb >= 0 && Number.isFinite(mb * 1024 ** 2) ? mb : 256) * 1024 ** 2;
+}
+export const maxImageStorage = storageBytes(process.env.MAX_IMAGE_STORAGE_MB);
+const diskLow = storageBytes(process.env.DISK_LOW_MB);
+export function lowDiskSpace(statfs) {
+  return availableBytes(dataDir, statfs) < diskLow
+    || (backupStatus.enabled && backupDir !== dataDir && availableBytes(backupDir, statfs) < diskLow);
+}
+
 const backupDir = resolve(process.env.BACKUP_DIR || join(dataDir, 'backups'));
 const backupHours = Number(process.env.BACKUP_INTERVAL_HOURS || 24);
 // BACKUP_INTERVAL_MS 仅测试用(优先于小时数);定时器最长约 24.8 天

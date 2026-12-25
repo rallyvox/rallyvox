@@ -1,7 +1,7 @@
 // 聊天:公屏消息、私聊、历史分页、已读、正在输入、表情回应、删消息、上传
 import { randomBytes, randomUUID } from 'node:crypto';
 import { canDeleteMessage, canDmInGuild, canEnter, canManageRoom, canSeeRoom, canViewAudit, isGlobal, isMutedIn, manages } from '../public/model.js';
-import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, listSources, memberIn, notify, persist, persistGuild, persistRead, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
+import { altGroups, data, logMeta, event, guildData, guildIdsOf, guildSummaries, guildView, imageType, isMemberOf, limitMember, maxImageStorage, listSources, memberIn, notify, persist, persistGuild, persistRead, registerLimiter, reject, reply, rosterLogView, sent, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 
 const roomMessageLimit = 50;
 const dmKey = (a, b) => `dm:${[a, b].sort().join(':')}`;
@@ -366,6 +366,7 @@ export const routes = {
     // 聊天图片:单独计数,返回文件 id,由随后发送的消息引用
     if (input.purpose === 'chat') {
       limitMember(chatUploadAttempts, actor.id, 3_600_000, 30, 'err.uploadRate');
+      if (maxImageStorage && store.chatFilesBytes() + bytes.length > maxImageStorage) reject(507, 'err.imageStorageFull');
       const file = `chat-${randomBytes(12).toString('base64url')}`;
       store.putFile(file, mime, bytes, actor.id);
       return reply(res, 200, { file });
