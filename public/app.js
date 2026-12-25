@@ -560,7 +560,7 @@ function renderTree() {
     // 未读:本频道显示条数;折叠后子频道有未读时只加粗
     const unread = readableRoom(room) ? unreadLabel(room.id) : '';
     // 未读里有 @我 或 @全体:徽标变红并带 @
-    const mention = unread && unreadIn(visibleChannelMessages(room.id), room.id).some(mentionsMe);
+    const mention = unread && roomUnread(room.id).mention;
     const bold = unread || (!open && kids.some(hasUnread));
     const cls = `${selected === room.id ? 'selected' : ''} ${self?.room === room.id ? 'joined' : ''} ${bold ? 'unread' : ''}`;
     // 有子频道或有人的频道都能收起(收起时连同本频道的人一起);空频道只占位
@@ -614,7 +614,8 @@ memberSearch.onkeydown = event => {
 // 右侧成员:按身份分组,在线优先(Discord 式)
 function renderRoster() {
   const list = members();
-  const online = list.filter(member => member.online).length;
+  let online = 0;
+  for (const member of list) if (member.online) online++;
   // 人数(在线 / 总数、各分组人数)默认只给 MA 及以上看;社区设了人数统计可见范围时按它(设成 VP 或 OW 时 MA 也看不到)
   const showCount = canSeeTotal(state.member, state.guild);
   const count = $('#member-count');
@@ -622,6 +623,8 @@ function renderRoster() {
   setText(count, showCount ? `${online}/${list.length}` : '');
   const countTip = showCount ? tr('app.roster.count', { online, total: list.length }) : '';
   if (count.dataset.tip !== countTip) count.dataset.tip = countTip;
+  const panel = $('#members');
+  if (panel.hidden || !panel.getClientRects().length || getComputedStyle(panel).visibility === 'hidden') return;
   const query = memberSearch.value.trim().toLowerCase();
   clearSearch.hidden = !memberSearch.value;
   const groups = new Map([...Object.keys(roles), 'offline'].map(role => [role, []]));
@@ -635,7 +638,7 @@ function renderRoster() {
     const label = group === 'offline' ? tr('app.status.offline') : roleLabel(group);
     rows.push({ key: `group:${group}`, html: `<div class="role-group">${label}${showCount ? ` — ${matches.length}` : ''}</div>` });
     for (const member of matches) {
-      const canEdit = state.member && menuItems(member).some(item => item.action !== 'dm');
+      const canEdit = canManageMemberRow(member);
       // 社区开了「成员列表不显示他人所在频道」时,他人只显示说话态或在线 / 离线;频道树与同频道语音仍按 member.room
       const room = state.guild?.hideMemberRoom && member.id !== state.member?.id ? '' : roomName(member.room);
       const sub = talkLabel(member) || room || (member.online ? tr('app.status.online') : tr('app.status.offline'));
@@ -747,6 +750,7 @@ function selectRosterTab(tab) {
   else {
     ++rosterLogRun;
     rosterFeed = null;
+    renderRoster();
     $('#roster-logs').replaceChildren();
     $('#roster-logs-scope').textContent = '';
   }
@@ -1312,8 +1316,20 @@ $('#obs-copy').onclick = async () => {
 };
 
 const messageOrder = (a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+let indexedMessages;
+const recentByRoom = new Map();
+const unreadByRoom = new Map();
 function channelMessages(room) {
-  const recent = (state.messages || demoMessages()).filter(item => item.room === room);
+  if (indexedMessages !== state.messages) {
+    indexedMessages = state.messages;
+    recentByRoom.clear();
+    unreadByRoom.clear();
+    for (const item of indexedMessages || []) {
+      if (!recentByRoom.has(item.room)) recentByRoom.set(item.room, []);
+      recentByRoom.get(item.room).push(item);
+    }
+  }
+  const recent = state.messages ? recentByRoom.get(room) || [] : demoMessages().filter(item => item.room === room);
   const messages = new Map([...(older.get(room) || []), ...recent].map(item => [item.id, item]));
   return [...messages.values()].sort(messageOrder);
 }
@@ -1331,14 +1347,32 @@ const readAt = room => state.reads?.[room] || 0;
 // 系统事件(录音开始 / 停止)不算普通聊天未读
 const unreadIn = (messages, room) => messages.filter(item => !item.system && item.author !== state.member?.id && item.at > readAt(room));
 const atBottom = list => list.scrollHeight - list.clientHeight - list.scrollTop <= 2;
+// Recent snapshots and history pages are replaced on edits. Room access is checked by callers.
+function roomUnread(room) {
+  const cached = unreadByRoom.get(room);
+  const floor = roomFloor(room);
+  const read = readAt(room);
+  const history = older.get(room);
+  if (cached && indexedMessages === state.messages && cached.member === state.member && cached.guild === state.guild
+      && cached.groups === state.groups && cached.history === history && cached.read === read
+      && floor >= cached.floor && floor < cached.first) return cached;
+  const visible = visibleChannelMessages(room);
+  const list = unreadIn(visible, room);
+  const summary = {
+    count: list.length, mention: list.some(mentionsMe), total: visible.length,
+    first: visible[0]?.at ?? Infinity, floor, read, history, member: state.member, guild: state.guild, groups: state.groups,
+  };
+  if (state.member && state.messages) unreadByRoom.set(room, summary);
+  return summary;
+}
+
 function unreadLabel(room) {
   if (!state.member) return '';
-  const list = visibleChannelMessages(room);
-  const count = unreadIn(list, room).length;
+  const { count, total } = roomUnread(room);
   if (!count) return '';
   if (count > 99) return '99+';
   // 快照每频道只有最近 50 条,全部未读时实际可能更多
-  return count === list.length && count >= 50 ? `${count}+` : String(count);
+  return count === total && count >= 50 ? `${count}+` : String(count);
 }
 const readableRoom = room => state.member && canEnter(state.member, room, state.guild, rooms());
 // 所有能进的频道的未读总数,以及其中有没有 @我(手机底部「频道」Tab 的角标)
@@ -1346,9 +1380,9 @@ function unreadSummary() {
   let count = 0, mention = false;
   for (const room of rooms()) {
     if (!readableRoom(room)) continue;
-    const list = unreadIn(visibleChannelMessages(room.id), room.id);
-    count += list.length;
-    mention ||= list.some(mentionsMe);
+    const summary = roomUnread(room.id);
+    count += summary.count;
+    mention ||= summary.mention;
   }
   return { count, mention };
 }
@@ -1400,7 +1434,7 @@ function renderJump(list, button, count) {
 }
 function renderJumps() {
   if (!state.member) return;
-  renderJump(messageList, $('#chat-form .jump-latest'), unreadIn(visibleChannelMessages(selected), selected).length);
+  renderJump(messageList, $('#chat-form .jump-latest'), roomUnread(selected).count);
   if (dm) renderJump(dmList, $('#dm-form .jump-latest'), unreadIn(dm.messages, convKey(dm.peer)).length);
 }
 for (const [form, list] of [['#chat-form', '#messages'], ['#dm-form', '#dm-messages']]) {
@@ -2779,7 +2813,10 @@ async function enterPortal(next) {
   }
   if (next.member) return next;
   accept(next);
-  if (next.guild.publicJoin && document.documentElement.dataset.boot) finishBoot('ready');
+  if (next.guild.publicJoin && document.documentElement.dataset.boot) {
+    finishBoot('ready');
+    renderRoster();
+  }
   if (!next.guild.publicJoin) notify(tr('app.portal.private', { name: next.guild.name }));
   else if (await confirmBox(tr('app.portal.joinConfirm', { name: next.guild.name }))) {
     try {
@@ -3370,6 +3407,19 @@ async function enterRoom(id) {
 }
 
 // 根据权限生成成员菜单项
+function canManageMemberRow(member) {
+  const self = state.member;
+  if (!self || !state.members || member.id === self.id) return false;
+  const room = roomOf(member);
+  const groups = groupDefs();
+  return Boolean((room?.mode === 'queue' && canManageQueue(self, room, groups, rooms()))
+    || (!member.temp && (self.role === 'owner' || canChangeRole(self, member, room, roomFor(member.scope), rooms())
+      || (groups.length && (isGlobal(self.role) || (canAssignAnyGroup(self, groups) && canOutrank(self, member, groups))))))
+    || canModerate(self, member, room, groups, 'mute', rooms())
+    || (member.room && canModerate(self, member, room, groups, 'move', rooms()))
+    || canKickGuild(self, member, groups));
+}
+
 function menuItems(member) {
   const self = state.member;
   if (!self || !state.members || member.id === self.id) return [];
@@ -4259,6 +4309,7 @@ function setRoster(shown, remember = false) {
   fitPaneWidths();
   rosterOpen.hidden = !wide || shown;
   for (const button of document.querySelectorAll('[aria-controls="roster"]')) button.setAttribute('aria-pressed', String(shown));
+  if (shown) renderRoster();
   if (wide && remember) localStorage.setItem('echo-roster', shown ? 'shown' : 'hidden');
 }
 const restoreRoster = () => setRoster(rosterWide.matches ? localStorage.getItem('echo-roster') !== 'hidden' : rosterDocked.matches && rosterToggle.getAttribute('aria-pressed') === 'true');
@@ -4517,7 +4568,7 @@ const ctx = {
   get pip() { return pip; },
   $, esc, tr, trh, trackForm, canDiscard, roleText, roleLabel, withRoleNames, defaultKeys, settings, desktop, saveSettings, keyName, requestKeys, get requestedKeys() { return requestedKeys; }, api, voice, notify, hideNotice, rooms, members, roomName, roleTag,
     avatar, fullName, nameHtml, levelHtml, activeDot, icon, qualityBadge, talkLabel, setText, setTip, renderVoice, render, renderPip, renderDm, openDm,
-    stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, reactionEmojis, everyonePattern, renderMessages,
+    stopTalk, copyText, logout, bindForm, menuItems, openMenu, hideTooltip, older, renderTree, renderRoster, reactionEmojis, everyonePattern, renderMessages,
     renderDmDot, needMember, enterRoom, renderQueue, fillMicTime, confirmBox, mutedMark, voiceStateMark, openRoomMenu, unreadSummary, memberVolume, coarse,
     guildAction, openGuildMenu, switchGuild, away, applyTheme, onAccent, setScale, fillAccount, runVoiceProbe, portRange, guildUrl, setLanguage,
 };
@@ -4560,6 +4611,7 @@ async function startApp() {
     history.replaceState(null, '', location.pathname + location.search);
   } else if (linkTemp) showTemp(next.tempLink);
   finishBoot(next.account ? 'ready' : setupOpen() ? 'setup' : 'auth');
+  renderRoster();
 }
 function retryBoot() {
   startApp().catch(error => {

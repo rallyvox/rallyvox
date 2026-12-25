@@ -319,9 +319,9 @@ export function initComposer(ctx) {
   // 回应变化:近 50 条随增量推送,其余(历史、私聊)靠 message-update
   function updateMessage(message) {
     if (ctx.state.messages?.some(item => item.id === message.id)) ctx.state = { ...ctx.state, messages: ctx.state.messages.map(item => (item.id === message.id ? message : item)) };
-    for (const list of older.values()) {
+    for (const [room, list] of older) {
       const index = list.findIndex(item => item.id === message.id);
-      if (index !== -1) list[index] = message;
+      if (index !== -1) older.set(room, list.map(item => item.id === message.id ? message : item));
     }
     const index = ctx.dm?.messages.findIndex(item => item.id === message.id) ?? -1;
     if (index !== -1) {

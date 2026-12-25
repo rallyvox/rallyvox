@@ -24,6 +24,7 @@ export function initMobile(ctx) {
     setConsole(false);
     // 切到聊天才算「看到了」:重画一次,让已读同步与「跳到最新」按当前可见状态重算
     if (next === 'chat') ctx.render();
+    if (next === 'members') ctx.renderRoster();
   }
   tabbar.onclick = event => {
     const next = event.target.closest('[data-tab]')?.dataset.tab;
@@ -143,6 +144,7 @@ export function initMobile(ctx) {
   // 舞台的成员条只在手机上画(见 renderVoice):跨过断点时重画一次
   narrow.addEventListener('change', () => {
     place();
+    ctx.renderRoster();
     ctx.renderVoice();
   });
   place();
