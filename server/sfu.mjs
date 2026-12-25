@@ -21,6 +21,7 @@ let sfuReadyAt = 0;
 let sfuResetPending = false;
 // 进程正在退出:转发服务结束后不再重启
 let stopping = false;
+let restartTimer;
 // 公网部署却没填公网 IP:转发服务默认只报 127.0.0.1,外网玩家连不上语音
 const loopback = ['', 'localhost', '127.0.0.1', '::1', '[::1]'];
 export const sfuLocalOnly = Boolean(sfuBin && origin && !loopback.includes(new URL(origin).hostname) && loopback.includes(process.env.SFU_PUBLIC_IP || ''));
@@ -71,8 +72,54 @@ export function sfuStatus() {
       protectRooms: sum('protectRooms'), protectDrops: sum('protectDrops'), cmdIngressSaved: sum('cmdIngressSaved') } };
 }
 export function startSfu() {
-  sfuProcess = spawn(sfuBin, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-  createInterface({ input: sfuProcess.stdout }).on('line', line => {
+  if (stopping || sfuProcess) return;
+  clearTimeout(restartTimer);
+  let child = null;
+  let finished = false;
+  function finalize(code, signal) {
+    if (finished || child !== sfuProcess) return;
+    finished = true;
+    sfuProcess = null;
+    for (const resolve of sfuWaiting.values()) resolve(null);
+    sfuWaiting.clear();
+    if (stopping) return;
+    Object.assign(status, { restarts: status.restarts + 1, lastExitCode: code, lastExitAt: Date.now() });
+    workerStats.clear();
+    statsAt = null;
+    recordError('sfu', `SFU exited(${code ?? signal})`);
+    if (sfuReadyAt && Date.now() - sfuReadyAt > 30_000) sfuBackoff = 2000;
+    const delay = sfuBackoff;
+    sfuBackoff = Math.min(sfuBackoff * 2, 15_000);
+    sfuReadyAt = 0;
+    sfuResetPending = true;
+    console.error(`SFU exited(${code ?? signal}),${delay / 1000} seconds until restart`);
+    voiceSlots.clear();
+    voiceRouteKeys.clear();
+    pendingVoiceSlots.clear();
+    restartTimer = setTimeout(startSfu, delay).unref();
+  }
+
+  try {
+    child = spawn(sfuBin, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  } catch (error) {
+    finalize(null, error.message);
+    return;
+  }
+  sfuProcess = child;
+  child.on('exit', finalize);
+  child.on('error', error => {
+    if (child !== sfuProcess) return;
+    if (child.pid === undefined) finalize(null, error.code || error.message);
+    else recordError('sfu', error.message);
+  });
+  child.stdin?.on('error', () => {});
+  if (!child.stdout || !child.stdin) {
+    child.kill?.();
+    finalize(null, 'missing pipe');
+    return;
+  }
+  createInterface({ input: child.stdout }).on('line', line => {
+    if (child !== sfuProcess) return;
     let message;
     try { message = JSON.parse(line); } catch { return; }
     // 运维排查:SFU_STATS=1 时打印转发服务每 5 秒的收发包统计
@@ -94,29 +141,6 @@ export function startSfu() {
       sfuWaiting.delete(message.req);
     }
   });
-  sfuProcess.stdin.on('error', () => {});
-  sfuProcess.on('exit', (code, signal) => {
-    if (stopping) return;
-    // 被信号结束(如工作线程 panic 后 abort)时 code 为 null,记信号名
-    Object.assign(status, { restarts: status.restarts + 1, lastExitCode: code, lastExitAt: Date.now() });
-    workerStats.clear();
-    statsAt = null;
-    recordError('sfu', `转发服务退出(${code ?? signal})`);
-    // 异常退出:清空状态,退避后重启;新进程就绪后再通知客户端重连
-    if (sfuReadyAt && Date.now() - sfuReadyAt > 30_000) sfuBackoff = 2000;
-    const delay = sfuBackoff;
-    sfuBackoff = Math.min(sfuBackoff * 2, 15_000);
-    sfuReadyAt = 0;
-    sfuResetPending = true;
-    console.error(`转发服务退出(${code ?? signal}),${delay / 1000} 秒后重启`);
-    sfuProcess = null;
-    voiceSlots.clear();
-    voiceRouteKeys.clear();
-    pendingVoiceSlots.clear();
-    for (const resolve of sfuWaiting.values()) resolve(null);
-    sfuWaiting.clear();
-    setTimeout(startSfu, delay).unref();
-  });
 }
 export function sfuSend(message) {
   sfuProcess?.stdin.write(JSON.stringify(message) + '\n');
@@ -133,6 +157,7 @@ export function sfuOffer(peer, sdp) {
 // 进程退出时调用:结束转发服务且不再重启
 export function stopSfu() {
   stopping = true;
+  clearTimeout(restartTimer);
   sfuProcess?.kill();
 }
 

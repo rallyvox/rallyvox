@@ -396,9 +396,11 @@ export const voiceHooks = { route() {}, drop() {}, flushSlots() {} };
 export const streams = new Map();
 export const sent = new Map();
 export const presence = new Map();
+export const talkSequences = new Map();
 export const activeClients = new Map(); // userId -> { clientId, sessionHash, expiresAt }
 export const recentVoice = new Map(); // userId -> { clientId, guildId, roomId, until }
 export function clearClient(id) {
+  talkSequences.delete(id);
   activeClients.delete(id);
   recentVoice.delete(id);
 }
@@ -433,11 +435,11 @@ export function startHead(roomId, ms) {
   }
   queue.remaining = null;
   queue.endsAt = Date.now() + left;
-  queue.timer = setTimeout(() => {
+  queue.timer = setTimeout(guarded('mic queue', () => {
     queue.list.shift();
     startHead(roomId);
     notify();
-  }, left);
+  }), left);
 }
 
 function dequeue(memberId) {
@@ -453,10 +455,14 @@ function dequeue(memberId) {
 // 只记成员名、动作、频道名与时间。频道名取此刻的名字;频道刚被删(删频道把人挪回接待频道时)用进入时记下的名字
 const spotRoomName = spot => data.rooms.find(room => room.id === spot.room)?.name ?? spot.roomName;
 function logVoice(guildId, userId, action, spot, from) {
-  const entry = { id: randomUUID(), userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
-    fromRoomId: from?.room ?? null, fromRoomName: from ? spotRoomName(from) : null, at: Date.now() };
-  store.addVoiceLog({ ...entry, guildId });
-  pushRosterLog(guildId, 'voice', entry);
+  try {
+    const entry = { id: randomUUID(), userId, userName: userById(userId).name, action, roomId: spot.room, roomName: spotRoomName(spot),
+      fromRoomId: from?.room ?? null, fromRoomName: from ? spotRoomName(from) : null, at: Date.now() };
+    store.addVoiceLog({ ...entry, guildId });
+    pushRosterLog(guildId, 'voice', entry);
+  } catch (error) {
+    recordError('voice', error.message);
+  }
 }
 // ===== 频道录音的透明告知:音频只在客户端本机混音录制,服务端只记 recording 状态。开始 / 停止各记一条 voice_logs(record_start / record_stop),
 // 并在该频道公屏写一条不可单条删除的系统事件(随频道消息的推送、准入与历史分页走;频道已被删时只记日志) =====
@@ -468,7 +474,15 @@ export function logRecording(id, spot, enabled) {
   const messages = [...g.messages, message];
   // 内存窗口每频道最近 50 条(同 /api/message)
   if (messages.filter(item => item.room === spot.room).length > 50) messages.splice(messages.findIndex(item => item.room === spot.room), 1);
-  persistGuild(g, { ...g, messages }, () => store.addMessage(message));
+  try {
+    persistGuild(g, { ...g, messages }, () => store.addMessage(message));
+  } catch (error) {
+    recordError('recording', error.message);
+    if (enabled) {
+      spot.recording = false;
+      throw error;
+    }
+  }
 }
 // 录音中的在线位置收口(换频道、离开语音、掉线、失去录音权限、被新页面顶号):清标志并给原社区原频道补写停止记录
 export function endRecording(id, spot) {
@@ -501,9 +515,9 @@ export function leaveRoom(memberId, staying = false) {
   if (!staying && presence.delete(memberId)) refreshRoomTiers();
   dequeue(memberId);
   if (staying) return;
+  voiceHooks.drop(memberId);
   endRecording(memberId, spot);
   if (spot) logVoice(spot.guildId, memberId, 'leave', spot);
-  voiceHooks.drop(memberId);
 }
 
 // ===== 音频转发服务(SFU,sfu/ 目录的 Rust 程序)=====
@@ -676,6 +690,7 @@ export function closeRevokedStreams(account, payload) {
   // 以免异地重登的新连接抢先接入后沿用残留的 talking
   if (connections && !connections.size) {
     streams.delete(account.id);
+    talkSequences.delete(account.id);
     leaveRoom(account.id);
     notify();
   }
@@ -1182,7 +1197,7 @@ export function notify() {
   enforceTalking();
   refreshRoomTiers();
   voiceHooks.route(true);
-  notifyTimer ??= setTimeout(flushNotify, 10);
+  notifyTimer ??= setTimeout(guarded('flushNotify', flushNotify), 10);
 }
 // 有待发的状态广播就立即发出,没有则什么都不做。给「必须排在状态之后到达」的定向消息用(如直连信令):
 // 不能无条件冲刷,否则每条 ICE 候选都会触发一次全员广播

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { voiceBitrate, voiceRoomTier } from '../public/model.js';
 import { openStore } from '../store.mjs';
 import child from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { after, afterEach, beforeEach, test } from 'node:test';
@@ -103,6 +104,7 @@ afterEach(() => {
   sfu.voiceRouteKeys.clear();
 });
 after(() => {
+  sfu.stopSfu();
   core.store.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -196,7 +198,7 @@ function startTestSfu(t) {
   try { sfu.startSfu(); } finally { child.spawn = spawn; syncBuiltinESMExports(); }
   t.after(async () => {
     const exited = once(proc, 'close');
-    sfu.stopSfu();
+    proc.kill();
     await exited;
   });
   return writes;
@@ -567,4 +569,114 @@ test('role and priority group changes patch bitrate without changing tier', () =
     const voice = stream.events('patch').at(-1).set.voice;
     assert.deepEqual([voice.tier, voice.bitrate], [2, bitrate]);
   }
+});
+
+test('voice persistence failures cannot skip disclosure attempts or disconnect cleanup', t => {
+  const calls = [];
+  t.mock.method(core.voiceHooks, 'drop', id => calls.push('drop:' + id));
+  t.mock.method(core.store, 'addVoiceLog', entry => {
+    calls.push(entry.action);
+    throw new Error('voice write failed');
+  });
+  t.mock.method(core.store, 'addMessage', message => {
+    calls.push(message.system);
+    throw new Error('disclosure failed');
+  });
+  enter('a', 'lobby');
+  const current = presence.get('a');
+  const record = enabled => routes['/api/recording']({ actor: member('a'), current, g: guild(), input: { enabled } });
+  assert.throws(() => record(true), /disclosure failed/);
+  assert.equal(current.recording, false);
+  current.recording = true;
+  record(false);
+  assert.equal(current.recording, false);
+  current.recording = true;
+  core.leaveRoom('a');
+  assert.deepEqual(calls, ['join', 'record_start', 'recordStart', 'record_stop', 'recordStop', 'drop:a', 'record_stop', 'recordStop', 'leave']);
+  assert.deepEqual(core.recentErrors.slice(-3).map(x => x.source), ['voice', 'recording', 'voice']);
+});
+
+test('queue and broadcast timers report failures while synchronous flush still throws', async t => {
+  t.mock.method(core.store, 'addMessage', () => { throw new Error('timer write failed'); });
+  t.mock.method(core.voiceHooks, 'route', () => core.store.addMessage());
+  core.queueOf('lobby').list.push('a');
+  core.startHead('lobby', 1);
+  await until(() => core.recentErrors.at(-1)?.message === 'mic queue:timer write failed', 'mic timer');
+  core.voiceHooks.route.mock.restore();
+  t.mock.method(core.voiceHooks, 'flushSlots', () => core.store.addMessage());
+  notify();
+  await until(() => core.recentErrors.at(-1)?.message === 'flushNotify:timer write failed', 'flush timer');
+  notify();
+  assert.throws(flushPendingNotify, /timer write failed/);
+  core.voiceHooks.flushSlots.mock.restore();
+});
+
+test('noop stops finish before notify, clear slot holds and tolerate direct invocation', () => {
+  enter('a', 'lobby');
+  const current = presence.get('a');
+  current.slotHoldUntil = Date.now() + 1000;
+  for (const route of ['talk', 'priority', 'listen']) {
+    const res = response();
+    const args = { actor: member('a'), current, g: guild(), input: { target: null, enabled: false } };
+    routes['/api/' + route]({ ...args, res });
+    assert.deepEqual(res.data, { ok: true });
+    routes['/api/' + route](args);
+  }
+  assert.equal(current.slotHoldUntil, 0);
+});
+
+test('SFU spawn failures finalize once and stale callbacks cannot affect the replacement', async t => {
+  const supervisor = await import('../server/sfu.mjs?supervisor');
+  const fake = () => Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() {} });
+  const old = fake();
+  const next = fake();
+  next.pid = 123;
+  const spawn = child.spawn;
+  const attempts = [old, next];
+  child.spawn = () => {
+    if (!attempts.length) throw new Error('spawn failed');
+    return attempts.shift();
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    supervisor.stopSfu();
+    child.spawn = spawn;
+    syncBuiltinESMExports();
+  });
+  supervisor.startSfu();
+  const pending = supervisor.sfuOffer('a', 'offer');
+  supervisor.voiceSlots.set('a', []);
+  old.emit('error', new Error('ENOENT'));
+  assert.equal(await pending, null);
+  assert.equal(supervisor.voiceSlots.size, 0);
+  supervisor.startSfu();
+  next.stdout.write('{"op":"ready","workers":2}\n');
+  next.emit('error', new Error('still running'));
+  old.emit('exit', 1);
+  old.stdout.write('{"op":"ready","workers":9}\n');
+  const status = supervisor.sfuStatus();
+  assert.deepEqual([status.running, status.workers, status.restarts], [true, 2, 1]);
+  next.emit('exit', 1);
+  supervisor.startSfu();
+  assert.equal(supervisor.sfuStatus().restarts, 3);
+  supervisor.stopSfu();
+  supervisor.startSfu();
+  assert.equal(supervisor.sfuStatus().restarts, 3);
+});
+
+test('talk sequences retain the eight most recently updated clients per member', () => {
+  enter('a', 'lobby');
+  const current = presence.get('a');
+  const release = (client, seq) => routes['/api/talk']({
+    actor: member('a'), current, g: guild(), input: { client, seq, target: null },
+  });
+  for (let i = 0; i < 8; i++) release('tab' + i, 1);
+  release('tab0', 2);
+  release('tab1', 1);
+  release('tab8', 1);
+  const sequences = core.talkSequences.get('a');
+  assert.deepEqual([...sequences.keys()], ['tab2', 'tab3', 'tab4', 'tab5', 'tab6', 'tab7', 'tab0', 'tab8']);
+  assert.equal(sequences.get('tab0'), 2);
+  core.clearClient('a');
+  assert.equal(core.talkSequences.has('a'), false);
 });

@@ -282,7 +282,7 @@ export const routes = {
     const guild = guildView(g);
     for (const id of streams.keys()) {
       if (id === actor.id) continue;
-      const member = g.members.find(item => item.id === id);
+      const member = g.memberById.get(id);
       if (channel) {
         if (member && canEnter(member, channel, guild, g.rooms)) tellIn(id, g.id, 'typing', payload);
       } else if (room === dmKey(actor.id, id)) tell(id, 'typing', payload);
@@ -311,7 +311,7 @@ export const routes = {
     const channel = g.rooms.find(item => item.id === message.room);
     const guild = guildView(g);
     for (const id of streams.keys()) {
-      const member = g.members.find(item => item.id === id);
+      const member = g.memberById.get(id);
       if (channel) {
         if (member && canEnter(member, channel, guild, g.rooms)) tellIn(id, g.id, 'message-update', { message });
       } else if (message.room === dmKey(message.author, message.to) && [message.author, message.to].includes(id)) tell(id, 'message-update', { message });
@@ -342,7 +342,7 @@ export const routes = {
     persistGuild(g, found.author === actor.id ? next : withLog(next, actor, 'log.deleteMessage', { name: author?.name || found.authorName || '' }, channel.name, {}, logMeta(g, [channel.id])), write);
     const guild = guildView(g);
     for (const streamId of streams.keys()) {
-      const member = g.members.find(item => item.id === streamId);
+      const member = g.memberById.get(streamId);
       if (channel) {
         if (member && canEnter(member, channel, guild, g.rooms)) tellIn(streamId, g.id, 'message-delete', { id, room: found.room });
       } else if ([found.author, found.to].includes(streamId)) tell(streamId, 'message-delete', { id, room: found.room });

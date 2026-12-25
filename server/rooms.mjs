@@ -8,7 +8,7 @@ import { canAssignAnyGroup, canAssignGroup, canManageGroups, canManageQueue, can
 import { canPlaceRoom, holdsReception, isSecretGroup, maxRoomDepth, nameTaken, roomAncestors, roomDepth, roomDescendants, scopeFits, sortRooms, underHidden } from '../public/model.js';
 import { assignable, canChangeRole, canDeleteRoom, canEnter, canKickGuild, canModerate, canMoveTo, canPersonalListen, canPriority, canSetListenFrom, canShoutTo, canSpeakIn, defaultMicTime, guestCanTalk, isGlobal, isMutedIn, manages, modes, rank, roles, voiceTiers } from '../public/model.js';
 import { findInvite, newMembership, smtpConfig, useInvite, validEmail } from './auth.mjs';
-import { listenMax, memberMax, roomMax, roomTierOf, sfuAdaptive } from './core.mjs';
+import { talkSequences, listenMax, memberMax, roomMax, roomTierOf, sfuAdaptive } from './core.mjs';
 import { afkConfig, backupStatus, banned, guarded, logRecording, baseDomain, domainPattern, envBaseDomain, canCreateGuild, clearClient, clearTalk, currentSmtpInfo, data, defaultGuildId, recentErrors, recentVoice, runBackupNow, sendSystemMail, sfuSlots, turnInfo, evictUnwelcome, finishKick, guildData, guildIdsOf, isMemberOf, memberIn, notify, openView, persistGuild, persistMembership, persistUser, placeIn, pruneExpiredMessages, purgeTemps, logMeta, uniqueGuildNumber, flushPendingNotify, guildLang, guildView, guildZone, leaveRoom, limitMember, notice, overlays, persist, presence, queueOf, queues, receptionRoom, registerLimiter, reject, reply, roomBanMs, roomBans, roomView, serverBuildInfo, sfuBin, slotHoldMs, startHead, store, streams, tell, termParams, text, userById, withLog } from './core.mjs';
 import { applyAnswerPtime, entryAnswer, routeVoice, sfuLocalOnly, sfuOffer, sfuSend, sfuStatus, voiceProbe, voiceRouteKeys, voiceSlots } from './sfu.mjs';
 import { smtpInfo } from './smtp.mjs';
@@ -20,6 +20,12 @@ const smtpTestAttempts = registerLimiter(new Map(), 60_000);
 const backupAttempts = registerLimiter(new Map(), 60_000);
 const downloadAttempts = registerLimiter(new Map(), 60_000);
 const publicSearches = registerLimiter(new Map(), 60_000);
+const roomAttempts = registerLimiter(new Map(), 10_000);
+const talkAttempts = registerLimiter(new Map(), 10_000);
+const priorityAttempts = registerLimiter(new Map(), 10_000);
+const listenAttempts = registerLimiter(new Map(), 10_000);
+const stateAttempts = registerLimiter(new Map(), 10_000);
+const queueAttempts = registerLimiter(new Map(), 10_000);
 const recordAttempts = registerLimiter(new Map(), 10_000);
 
 // 社区专属域名前缀(slug):3–24 位小写字母、数字、连字符,首尾不能是连字符;保留词与全服重名拒绝;空串表示清除
@@ -104,6 +110,14 @@ function rememberRoom(g, member, room) {
   if (!member.temp && !(afkEnabled && afkRoomId === room.id)) persistMembership(g.id, member.id, { lastRoomId: room.id });
 }
 
+function rememberTalkSequence(id, client, seq) {
+  let sequences = talkSequences.get(id);
+  if (!sequences) talkSequences.set(id, sequences = new Map());
+  sequences.delete(client);
+  sequences.set(client, seq);
+  if (sequences.size > 8) sequences.delete(sequences.keys().next().value);
+}
+
 export const routes = {
   '/api/profile': ({ input, actor, g }) => {
     // 昵称是全局账号字段:全服唯一;名称黑名单只看本人所在的社区
@@ -125,6 +139,7 @@ export const routes = {
       if (streams.has(actor.id) || presence.has(actor.id)) leaveRoom(actor.id);
       return;
     }
+    limitMember(roomAttempts, actor.id, 10_000, 15, 'err.typingRate');
     if (!streams.has(actor.id)) reject(409, 'err.connection');
     const room = g.rooms.find(item => item.id === input.room);
     if (!room) reject(404, 'err.roomMissing');
@@ -144,10 +159,15 @@ export const routes = {
     placeIn(actor.id, room);
     rememberRoom(g, actor, room);
   },
-  '/api/talk': ({ input, actor, user, current, g }) => {
+  '/api/talk': ({ res, input, actor, user, current, g }) => {
+    const { client, seq } = input;
+    const ordered = typeof client === 'string' && client.length > 0 && client.length <= 64 && Number.isSafeInteger(seq);
+    if (ordered && seq <= talkSequences.get(actor.id)?.get(client)) return res && reply(res, 200, { ok: true });
+    if (ordered && input.target === null) rememberTalkSequence(actor.id, client, seq);
     if (!current) reject(409, 'err.joinVoice');
     const room = g.rooms.find(item => item.id === current.room);
     if (input.target !== null) {
+      limitMember(talkAttempts, actor.id, 10_000, 60, 'err.typingRate');
       // 仅收听的临时访客链接:一律不能开麦
       if (actor.temp && !actor.temp.allowTalk) reject(403, 'err.tempListenOnly');
       // 游客只能在接待频道的本频道讲话;其他频道、喊话都不行
@@ -167,8 +187,11 @@ export const routes = {
       // 不能向看不到的隐藏频道喊话
       const aimed = input.target !== 'current' && g.rooms.find(item => item.id === String(input.target).replace(/^branch:/, ''));
       if (aimed && !canSeeRoom(actor, aimed, guildView(g), g.rooms)) reject(404, 'err.targetRoom');
+      if (ordered) rememberTalkSequence(actor.id, client, seq);
+    } else if (!current.talking) {
+      clearTalk(current);
+      return res && reply(res, 200, { ok: true });
     }
-    // 记录开口时间,转发槽位按先开口者优先
     if (input.target !== null && !current.talking) current.since = Date.now();
     // 槽位粘滞(hold):自由说话因安静自动停麦时,说话态立即熄灭,转发槽位再留一会儿;
     // 只对本频道说话生效,喊话 / 广播、显式停麦、重新开麦都不留
@@ -179,36 +202,42 @@ export const routes = {
     if (hold) Object.assign(current, { slotHoldUntil: Date.now() + slotHoldMs, slotHoldRoom: current.room });
   },
   // 优先发言开关:所在频道的管理者或持「优先发言」能力的成员能开;换频道、离开语音、失去权限时自动关(见 core 的 enforceTalking)
-  '/api/priority': ({ input, actor, current, g }) => {
+  '/api/priority': ({ res, input, actor, current, g }) => {
     if (!current) reject(409, 'err.joinVoice');
     const enabled = input.enabled === true;
+    if (!enabled && !current.priority) return res && reply(res, 200, { ok: true });
+    if (enabled) limitMember(priorityAttempts, actor.id, 10_000, 30, 'err.typingRate');
     if (enabled && !canPriority(actor, g.rooms.find(item => item.id === current.room), g.settings.groups, g.rooms)) reject(403, 'err.priorityDenied');
     current.priority = enabled;
     if (enabled) current.lastActiveAt = Date.now();
   },
   // 个人旁听:人在一个语音频道,另外多听自己管理的频道(最多 LISTEN_MAX 个,默认 2,只在转发模式下);是在线位置上的临时状态,
   // 换频道、离开语音、掉线时清零,失去权限时自动收回(见 core 的 enforceTalking)。关闭时不带 room 或 room 为 '*' 即全部停止
-  '/api/listen': ({ input, actor, current, g }) => {
+  '/api/listen': ({ res, input, actor, current, g }) => {
     if (!current) reject(409, 'err.joinVoice');
     const listening = current.listening || [];
     if (input.enabled !== true) {
-      current.listening = input.room === undefined || input.room === '*' ? [] : listening.filter(id => id !== input.room);
+      const next = input.room === undefined || input.room === '*' ? [] : listening.filter(id => id !== input.room);
+      if (next.length === listening.length) return res && reply(res, 200, { ok: true });
+      current.listening = next;
       return;
     }
+    limitMember(listenAttempts, actor.id, 10_000, 30, 'err.typingRate');
     if (!sfuBin) reject(409, 'err.listenNeedSfu');
     const room = g.rooms.find(item => item.id === input.room);
     if (!canPersonalListen({ ...actor, room: current.room }, room, guildView(g), g.rooms)) reject(403, 'err.listenDenied');
-    if (listening.includes(room.id)) return;
+    if (listening.includes(room.id)) return res && reply(res, 200, { ok: true });
     if (listening.length >= listenMax) reject(409, 'err.listenLimit', { max: listenMax });
     current.listening = [...listening, room.id];
   },
   // 闭麦 / 闭听:前端开关麦克风、切换闭听、进语音后上报,只改内存里的在线位置(不写库);跨社区浏览时同样记在语音所在的在线位置上。没变化不推送
-  '/api/voice-state': ({ res, input, current }) => {
+  '/api/voice-state': ({ res, actor, input, current }) => {
     if (!current) reject(409, 'err.joinVoice');
     if ([input.selfMuted, input.deafened].some(value => value !== undefined && typeof value !== 'boolean')) reject(400, 'err.params');
     const selfMuted = input.selfMuted ?? current.selfMuted;
     const deafened = input.deafened ?? current.deafened;
-    if (selfMuted === current.selfMuted && deafened === current.deafened) return reply(res, 200, { ok: true });
+    if (selfMuted === current.selfMuted && deafened === current.deafened) return res && reply(res, 200, { ok: true });
+    if (actor) limitMember(stateAttempts, actor.id, 10_000, 30, 'err.typingRate');
     Object.assign(current, { selfMuted, deafened });
   },
   // 频道录音开关(只同步状态,音频在客户端本机混音录制,服务端不收不存):先经这里校验并公开(成员红点、频道提示条、公屏系统事件、语音日志),
@@ -217,7 +246,7 @@ export const routes = {
     if (typeof input.enabled !== 'boolean') reject(400, 'err.params');
     if (!current) reject(409, 'err.joinVoice');
     if (input.enabled && !canRecordVoice(actor, guildView(g), g.settings.groups)) reject(403, 'err.recordDenied');
-    limitMember(recordAttempts, actor.id, 10_000, 6, 'err.recordRate');
+    if (input.enabled) limitMember(recordAttempts, actor.id, 10_000, 6, 'err.recordRate');
     if (Boolean(current.recording) === input.enabled) return;
     current.recording = input.enabled;
     current.lastActiveAt = Date.now();
@@ -663,6 +692,7 @@ export const routes = {
     const inRoom = id => presence.get(id)?.room === room.id;
     const wasHead = queue.list[0];
     const { action } = input;
+    if (action !== 'leave') limitMember(queueAttempts, actor.id, 10_000, 30, 'err.typingRate');
     if (action === 'grab') {
       if (!inRoom(actor.id)) reject(409, 'err.joinChannel');
       if (!guestCanTalk(actor, roomView(room)) || isMutedIn(actor, room, g.rooms)) reject(403, 'err.takeMic');

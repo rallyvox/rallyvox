@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { t } from './public/i18n.js';
 import { canEnter } from './public/model.js';
-import { activeClients, baseDomain, body, clearClient, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, eventRaw, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, recentVoice, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, text, userById, validHost, voiceHooks, who } from './server/core.mjs';
+import { recordError, activeClients, baseDomain, body, clearClient, clearTalk, data, sent, deviceOf, endRecording, extraOrigins, guildBySlug, hostGuild, digest, event, eventRaw, guildData, guildIdsOf, guildView, host, hubFor, isMemberOf, leaveRoom, localRequest, memberIn, notice, notify, openView, origin, overlayState, overlays, ownerCode, persistUser, pickGuild, placeIn, port, presence, receptionRoom, recentVoice, reject, reply, requestGuild, requestOrigin, roomBans, sessionKey, sfuBin, snapshot, store, streams, termParams, text, userById, validHost, voiceHooks, who } from './server/core.mjs';
 import { dropVoice, flushVoiceSlots, routeVoice, startSfu, stopSfu } from './server/sfu.mjs';
 import * as auth from './server/auth.mjs';
 import { liveTempLink } from './server/auth.mjs';
@@ -24,6 +24,7 @@ const routes = new Map(Object.entries({ ...auth.routes, ...rooms.routes, ...chat
 // 不要求是请求社区成员的接口:账号本身(退出、改密、资料、叠加密钥、头像 / 聊天图上传、私聊)、社区管理(建、加入、退出、解散、切换浏览、转让所有者)与站长管理面板
 const globalRoutes = new Set(['/api/logout', '/api/account', '/api/profile', '/api/overlay-key', '/api/upload', '/api/dm', '/api/guilds', '/api/guilds/join', '/api/guilds/leave', '/api/guilds/delete', '/api/guilds/view', '/api/guilds/transfer', '/api/admin/system', '/api/admin/guild-domain', '/api/admin/smtp-test', '/api/admin/smtp', '/api/admin/turn', '/api/admin/backup-now', '/api/admin/voice-probe', '/api/account/email-code', '/api/account/change-email-code', '/api/account/change-email']);
 // 作用于本人当前语音所在社区的接口(跨社区浏览时仍控制原社区的语音)
+const ackRoutes = new Set(['/api/talk', '/api/priority', '/api/listen', '/api/voice-state']);
 const voiceRoutes = new Set(['/api/voice-state', '/api/talk', '/api/priority', '/api/listen', '/api/voice/offer', '/api/signal', '/api/recording']);
 // 临时访客只能用这些接口(白名单):进出绑定的频道、说话、闭麦 / 闭听状态、语音信令、频道聊天、麦序与退出;其余(私聊、作战通知、跨社区、账号、资料、上传、管理)一律 403。
 // GET 放行频道历史、右栏日志与私聊列表（临时访客的私聊列表恒为空）
@@ -162,7 +163,7 @@ async function handle(req, res) {
       etag = `${etag.slice(0, -1)}-${shortGuild.slug}"`;
     }
     const headers = { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag, 'Permissions-Policy': 'microphone=(self), camera=()' };
-    if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
+    if (req.headers['if-none-match']?.split(',').some(tag => tag.trim() === '*' || tag.trim().replace(/^W\//, '') === etag)) return res.writeHead(304, headers).end();
     res.writeHead(200, headers);
     res.end(bytes);
     return;
@@ -302,8 +303,8 @@ async function handle(req, res) {
         else if (current && res.clientId && activeClients.get(member.id)?.sessionHash === key) {
           recentVoice.set(member.id, { clientId: res.clientId, guildId: current.guildId, roomId: current.room, until: now + 600_000 });
         }
-        leaveRoom(member.id);
-        notify();
+        try { leaveRoom(member.id); } catch (error) { recordError('disconnect', error.message); }
+        try { notify(); } catch (error) { recordError('notify', error.message); }
       }
     });
     return;
@@ -333,6 +334,7 @@ async function handle(req, res) {
   await route({ req, res, input, actor: self || user, user, g, key, current, device, view });
   if (res.headersSent) return;
   notify();
+  if (ackRoutes.has(path)) return reply(res, 200, { ok: true });
   // 回本人快照:默认是正在浏览的社区;处理函数可改 view.guildId(建 / 加入社区后切过去);已不是成员(退出、被删)则换本人默认社区
   const back = view.guildId && isMemberOf(view.guildId, user.id) ? view.guildId : pickGuild(userById(user.id));
   reply(res, 200, snapshot(user.id, guildData(back)));

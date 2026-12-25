@@ -136,17 +136,21 @@ describe('认证、多社区与临时访客', () => {
     assert.deepEqual([away.voice.guildId, away.voice.roomId, away.voice.canTalk, away.voice.canRecord], [s.alpha, 'lobby', true, true]);
     assert.ok(Array.isArray(away.voice.prioritySpeakers), '跨社区时另给语音所在社区的优先发言者');
     const deafen = await s.bob.post('/api/voice-state', { deafened: true }, inGuild(s.beta));
-    assert.deepEqual([deafen.status, deafen.data.guild.id, deafen.data.voice.deafened], [200, s.beta, true]);
+    assert.deepEqual([deafen.status, deafen.data], [200, { ok: true }]);
+    const afterDeafen = (await s.bob.get('/api/state', inGuild(s.beta))).data;
+    assert.deepEqual([afterDeafen.guild.id, afterDeafen.voice.deafened], [s.beta, true]);
     assert.equal((await s.bob.post('/api/guilds/leave', { guild: s.beta })).status, 200);
     const undeafen = await s.bob.post('/api/voice-state', { deafened: false }, inGuild(s.beta));
-    assert.equal(undeafen.status, 200);
-    assert.equal(undeafen.data.guilds.some(guild => guild.id === s.beta), false);
-    assert.deepEqual([undeafen.data.voice.guildId, undeafen.data.voice.deafened], [s.alpha, false]);
+    assert.deepEqual([undeafen.status, undeafen.data], [200, { ok: true }]);
+    const afterUndeafen = (await s.bob.get('/api/state')).data;
+    assert.equal(afterUndeafen.guilds.some(guild => guild.id === s.beta), false);
+    assert.deepEqual([afterUndeafen.voice.guildId, afterUndeafen.voice.deafened], [s.alpha, false]);
     assert.equal((await s.bob.post('/api/guilds/join', { number: s.betaNumber })).status, 200);
     assert.equal((await s.bob.get('/api/state', inGuild(s.beta))).data.voice.deafened, false);
     const talk = await s.bob.post('/api/talk', { target: 'current' }, inGuild(s.beta));
-    assert.equal(talk.status, 200, JSON.stringify(talk.data));
-    assert.deepEqual([talk.data.guild.id, talk.data.voice.talking], [s.beta, 'current'], '回快照仍按正在浏览的 Beta,说话态落在 Alpha');
+    assert.deepEqual([talk.status, talk.data], [200, { ok: true }]);
+    const afterTalk = (await s.bob.get('/api/state', inGuild(s.beta))).data;
+    assert.deepEqual([afterTalk.guild.id, afterTalk.voice.guildId, afterTalk.voice.talking], [s.beta, s.alpha, 'current']);
     assert.equal((await s.bob.post('/api/talk', { target: null }, inGuild(s.beta))).status, 200);
     const record = await s.bob.post('/api/recording', { enabled: true }, inGuild(s.beta));
     assert.deepEqual([record.status, record.data.voice.recording], [200, true]);
@@ -288,6 +292,72 @@ test('a foreign session cookie before the local cookie allows API access, events
   try {
     assert.equal((await admin.post('/api/logout', {}, headers)).status, 200);
     assert.equal((await admin.get('/api/state', { Cookie: local })).data.member, null);
+  } finally {
+    stream.close();
+  }
+});
+
+test('voice contracts, sequencing and quotas survive a missing SFU executable', async t => {
+  const dir = tempDir();
+  const server = await startServer(dir, { SFU_BIN: dir + '/missing' });
+  t.after(async () => {
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { get, post, cookie } = client(server.base);
+  const asset = await get('/app.js');
+  const tag = asset.headers.get('etag');
+  assert.ok(tag);
+  for (const match of [tag, 'W/' + tag, '"other", W/' + tag, '*']) {
+    assert.equal((await get('/app.js', { 'If-None-Match': match })).status, 304);
+  }
+  assert.equal((await post('/api/setup', { token: ownerCode, username: 'owner', password, createGuild: true, guildName: 'Alpha' })).status, 201);
+  const stream = await openEvents(server.base, { cookie });
+  try {
+    const state = async () => (await get('/api/state')).data;
+    await until(async () => (await state()).voice?.roomId === 'lobby', 'voice joined');
+    assert.equal((await post('/api/message', { room: 'lobby', text: 'chat works' })).status, 200);
+    const ack = async (route, body) => {
+      const { status, data } = await post('/api/' + route, body);
+      assert.deepEqual([status, data], [200, { ok: true }]);
+    };
+    const limited = async (route, body) => assert.equal((await post('/api/' + route, body)).status, 429, route);
+    await ack('talk', { target: null, client: 'tab', seq: 2 });
+    assert.equal((await post('/api/room', { room: 'team-a' })).data.voice.roomId, 'team-a');
+    await ack('talk', { target: 'current', client: 'tab', seq: 1 });
+    assert.equal((await state()).voice.talking, null);
+    await ack('talk', { target: 'current', client: 'tab', seq: 3 });
+    await until(() => stream.events.some(e => e.event === 'patch' && e.data.set.voice?.talking === 'current'), 'talk SSE');
+    for (const [route, on, off, remaining] of [
+      ['talk', { target: 'current' }, { target: null }, 59],
+      ['priority', { enabled: true }, { enabled: false }, 30],
+      ['listen', { enabled: true, room: 'lobby' }, { enabled: false }, 30],
+    ]) {
+      for (let i = 0; i < remaining; i++) {
+        await ack(route, off);
+        await ack(route, on);
+      }
+      await limited(route, on);
+      await ack(route, off);
+      await ack(route, off);
+    }
+    for (let i = 0; i < 30; i++) await ack('voice-state', { deafened: i % 2 === 0 });
+    await ack('voice-state', { deafened: false });
+    await limited('voice-state', { deafened: true });
+    const room = 'team-a';
+    assert.equal((await post('/api/room-settings', { room, mode: 'queue' })).status, 200);
+    for (let i = 0; i < 30; i++) {
+      assert.ok((await post('/api/queue', { room, action: 'leave' })).data.voice);
+      assert.ok((await post('/api/queue', { room, action: 'grab' })).data.voice);
+    }
+    await limited('queue', { room, action: 'grab' });
+    assert.ok((await post('/api/queue', { room, action: 'leave' })).data.voice);
+    for (let i = 0; i < 14; i++) {
+      assert.equal((await post('/api/room', { room: null })).data.voice, null);
+      assert.ok((await post('/api/room', { room })).data.voice);
+    }
+    await limited('room', { room });
+    assert.equal((await post('/api/room', { room: null })).data.voice, null);
   } finally {
     stream.close();
   }

@@ -240,7 +240,7 @@ describe('频道调度、隐私隔离与录音审计', () => {
     assert.equal(memberIn(await state('vp'), 'owner').recording, true);
     ok(await post('owner', '/api/recording', { enabled: false }));
     ok(await post('owner', '/api/room', { room: 'lobby' }));
-    for (let i = 0; i < 6; i++) ok(await post('vp', '/api/recording', { enabled: i % 2 === 0 }));
+    for (let i = 0; i < 12; i++) ok(await post('vp', '/api/recording', { enabled: i % 2 === 0 }));
     await fails(await post('vp', '/api/recording', { enabled: true }), 429, 'err.recordRate');
     assert.ok((await systemIn('lobby')).length > 0);
     ok(await post('owner', '/api/room-clear', { room: 'lobby' }));

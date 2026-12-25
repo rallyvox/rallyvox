@@ -112,6 +112,27 @@ describe('SSE 语音恢复', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test('talk sequence survives SSE reconnect and releases outside voice', async t => {
+    const { session } = await register('talkresume');
+    const talk = (seq, target) => session.post('/api/talk', { client: 'page', seq, target }, inGuild(alpha));
+    const stream = await open(t, session, 'page');
+    await initial(stream);
+    ok(await talk(2, null));
+    stream.close();
+    await offline(session);
+    const resumed = await open(t, session, 'page', alpha, true);
+    assert.ok((await initial(resumed)).voice);
+    ok(await talk(1, 'current'));
+    assert.equal((await state(session)).voice.talking, null);
+    await enter(session, null);
+    assertJoinVoice(await talk(4, null));
+    await enter(session, 'lobby');
+    ok(await talk(3, 'current'));
+    assert.equal((await state(session)).voice.talking, null);
+    ok(await talk(5, 'current'));
+    assert.equal((await state(session)).voice.talking, 'current');
+  });
+
   test('旧客户端建流照常，收到具名 ping 后仍能接收状态更新', async t => {
     const { session } = await register('heartbeat');
     const stream = await open(t, session);
