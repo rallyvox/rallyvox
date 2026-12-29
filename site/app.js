@@ -1,3 +1,4 @@
+import { navigation, clipboard, lightbox, sizes } from './shared.js';
 // 官网脚本:中英 / 明暗切换、按配置显隐入口、竞品对比表、一键复制、同主域「已加入的社区」快捷条、
 // 模拟指挥压音演示台与滚屏渐入。零依赖、零外部请求。
 import config from './config.js';
@@ -10,7 +11,7 @@ const store = (key, value) => { try { localStorage.setItem(key, value); } catch 
 let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
 let theme = root.dataset.theme === 'light' ? 'light' : 'dark';
 const t = key => dict[lang][key] ?? dict.zh[key] ?? key;
-const fill = text => text.replace('{license}', config.licenseName).replace('{name}', config.licenseName).replace('{version}', config.version).replace('{image}', config.image);
+const fill = text => sizes(text).replace('{license}', config.licenseName).replace('{name}', config.licenseName).replace('{version}', config.desktopVersion).replace('{image}', config.image);
 
 // ---------- 同主域书签:与 public/model.js 的 hubHost / readHubGuilds / hubCookie 规则一致(官网单独部署,不能直接导入) ----------
 export function hubHost(host, hubDomain) {
@@ -46,6 +47,7 @@ const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 const escape = text => String(text).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
 function render() {
+  navigation(lang);
   root.lang = lang === 'zh' ? 'zh-CN' : 'en';
   root.dataset.lang = lang;
   root.dataset.theme = theme;
@@ -69,6 +71,7 @@ function render() {
   toggle.innerHTML = icon(theme === 'dark' ? 'i-sun' : 'i-moon');
   toggle.title = toggle.ariaLabel = t(theme === 'dark' ? 'nav.themeLight' : 'nav.themeDark');
   $('#lang-toggle').ariaLabel = t('nav.langTitle');
+  for (const image of $$('[data-scene]')) image.src = `assets/scene-${image.dataset.scene}-${lang}.webp`;
   $('#shot-desktop').src = `assets/app-desktop-${lang}-${theme}.webp`;
   $('#shot-mobile').src = $('#shot-tree').src = `assets/app-mobile-${lang}-${theme}.webp`;
   // 手机上表格改成卡片,产品名经 data-label 显示在每格前面
@@ -103,9 +106,22 @@ function links() {
 // 下载区平台切换:没配直链的平台连同切换按钮一起隐藏(iOS 只有说明,始终保留);默认选中访客所在的平台,该平台没有时选第一个
 const platformLinks = { windows: ['msStoreUrl', 'winInstallerUrl', 'winPortableUrl'], mac: ['macArmUrl', 'macX64Url'], android: ['androidApkUrl'], ios: [] };
 function showPlatform(id) {
-  for (const tab of $$('#dl-tabs [data-platform]')) tab.ariaSelected = String(tab.dataset.platform === id);
+  for (const tab of $$('#dl-tabs [data-platform]')) {
+    tab.ariaSelected = String(tab.dataset.platform === id);
+    tab.tabIndex = tab.dataset.platform === id ? 0 : -1;
+  }
   for (const panel of $$('.dl-panel')) panel.hidden = panel.dataset.platform !== id;
 }
+$('#dl-tabs').addEventListener('keydown', event => {
+  const tabs = $$('#dl-tabs [role=tab]:not([hidden])');
+  const index = tabs.indexOf(event.target);
+  const position = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+  if (position === undefined || index < 0) return;
+  event.preventDefault();
+  const next = tabs[(position + tabs.length) % tabs.length];
+  showPlatform(next.dataset.platform);
+  next.focus();
+});
 function platformTabs() {
   const ua = navigator.userAgent;
   const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
@@ -120,15 +136,18 @@ $('#dl-tabs').addEventListener('click', event => {
 });
 
 // 「欢迎回来 · 已加入的社区」:只在配了 hubDomain 且浏览器里有合法书签时出现
+function bookmarks() {
+  try { return readHubGuilds(document.cookie, config.hubDomain); } catch { return []; }
+}
 function renderHub() {
-  const list = config.hubDomain ? readHubGuilds(document.cookie, config.hubDomain) : [];
+  const list = config.hubDomain ? bookmarks() : [];
   $('#hub').hidden = !list.length;
   $('#hub-list').innerHTML = list.map(item => `<li><a href="https://${escape(item.h)}" rel="noopener"><i class="dot"${item.c ? ` style="background:${item.c}"` : ''}></i><span>${escape(item.n || item.h)}</span></a><button type="button" class="hub-remove" data-host="${escape(item.h)}" title="${escape(t('hub.remove'))}" aria-label="${escape(t('hub.remove'))}">${icon('i-win-close')}</button></li>`).join('');
 }
 $('#hub-list').addEventListener('click', event => {
   const button = event.target.closest('.hub-remove');
   if (!button) return;
-  const rest = readHubGuilds(document.cookie, config.hubDomain).filter(item => item.h !== button.dataset.host);
+  const rest = bookmarks().filter(item => item.h !== button.dataset.host);
   document.cookie = hubCookie(rest, config.hubDomain, location.protocol === 'https:');
   renderHub();
 });
@@ -148,29 +167,9 @@ $('#theme-toggle').addEventListener('click', () => {
 });
 
 // 一键复制:优先用剪贴板接口,不可用时退回选中文字 + execCommand;提示 1.8 秒后恢复按钮原来的文案(「复制」或「复制开服命令」)
-for (const button of $$('[data-copy]')) {
-  const label = button.querySelector('[data-i18n]').dataset.i18n;
-  button.addEventListener('click', async () => {
-    const code = document.getElementById(button.dataset.copy);
-    let ok = false;
-    try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      try { ok = document.execCommand('copy'); } catch { ok = false; }
-    }
-    button.classList.toggle('done', ok);
-    button.innerHTML = icon(ok ? 'i-check' : 'i-copy') + `<span>${escape(t(ok ? 'deploy.copied' : 'deploy.copyFail'))}</span>`;
-    clearTimeout(button.timer);
-    button.timer = setTimeout(() => {
-      button.classList.remove('done');
-      button.innerHTML = icon('i-copy') + `<span data-i18n="${label}">${escape(t(label))}</span>`;
-    }, 1800);
-  });
-}
+clipboard(t, 'deploy.');
+lightbox(() => t('show.close'));
 
-// ---------- 模拟指挥压音:按住 = 指挥发言,松开 300 毫秒后回弹;快速点一下保持 2.4 秒,方便看清 ----------
 const demo = $('#duck-demo'), duckButton = $('#duck-btn'), duckLabel = $('#duck-label');
 let releaseTimer = 0, downAt = 0;
 function duck(on) {
@@ -180,23 +179,52 @@ function duck(on) {
   duckLabel.dataset.i18n = on ? 'demo.pressing' : 'demo.press';
   duckLabel.textContent = t(duckLabel.dataset.i18n);
 }
-const release = delay => { clearTimeout(releaseTimer); releaseTimer = setTimeout(() => duck(false), delay); };
-duckButton.addEventListener('pointerdown', event => {
-  if (event.button) return;
+let active = null;
+function press(input) {
+  if (active !== null) return;
+  active = input;
   downAt = performance.now();
-  duckButton.setPointerCapture?.(event.pointerId);
   duck(true);
+}
+function release(input) {
+  if (active !== input) return;
+  active = null;
+  releaseTimer = setTimeout(() => duck(false), performance.now() - downAt < 300 ? 2400 : 300);
+}
+function reset() {
+  active = null;
+  duck(false);
+}
+duckButton.addEventListener('pointerdown', event => {
+  if (event.button || !event.isPrimary) return;
+  duckButton.setPointerCapture(event.pointerId);
+  press(event.pointerId);
 });
-duckButton.addEventListener('pointerup', () => release(performance.now() - downAt < 300 ? 2400 : 300));
-duckButton.addEventListener('pointercancel', () => release(300));
+duckButton.addEventListener('pointerup', event => release(event.pointerId));
+duckButton.addEventListener('lostpointercapture', event => {
+  if (active === event.pointerId) reset();
+});
+duckButton.addEventListener('pointercancel', reset);
 duckButton.addEventListener('keydown', event => {
-  if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); downAt = performance.now(); duck(true); }
+  if (event.key === ' ' || event.key === 'Enter') {
+    event.preventDefault();
+    if (!event.repeat) press(event.key);
+  }
 });
-duckButton.addEventListener('keyup', event => {
-  if (event.key === ' ' || event.key === 'Enter') release(performance.now() - downAt < 300 ? 2400 : 300);
-});
+duckButton.addEventListener('keyup', event => release(event.key));
+duckButton.addEventListener('blur', reset);
+window.addEventListener('blur', reset);
+let visible = !('IntersectionObserver' in window);
+const animate = () => demo.classList.toggle('paused', !visible || document.hidden);
+document.addEventListener('visibilitychange', () => { reset(); animate(); });
+animate();
+if ('IntersectionObserver' in window) {
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    animate();
+  }).observe(demo);
+}
 
-// ---------- 滚屏渐入(减少动效时不做) ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 if (calm || !('IntersectionObserver' in window)) {
   root.classList.add('reveal-off');

@@ -1,3 +1,12 @@
+const pendingZh = {
+  's2.p1': 'Your community operator manages accounts, chat, uploads and activity logs. Voice travels through its SFU or directly between participants in mesh mode. A configured TURN relay may carry traffic when required or forced. Direct peers may see each other’s network address.',
+  's3.p1': 'Local data can include the following items.',
+  's3.li3': 'Session cookies and WebView cache. On shared domains the rv_guilds cookie remembers community hosts, names and colors for the switcher across subdomains.',
+  's3.p2': 'The desktop client keeps sanitized troubleshooting events in desktop.log. Clear site data to remove cookies and cached preferences. Remove local app files separately to clear logs.',
+  's5.li1': 'Standalone desktop builds may request latest.json from GitHub Releases and download an installer when you accept an update. These requests expose network metadata such as your IP address to the download host.',
+};
+
+import { navigation } from './shared.js';
 // 隐私政策页脚本:中英 / 明暗切换(与首页共用 rv-site-lang / rv-site-theme)与配置链接同步。零依赖、零外部请求。
 import config from './config.js';
 import home from './i18n.js';
@@ -38,6 +47,8 @@ const dict = {
     's6.p1': '如对本隐私政策或客户端权限有任何疑问，欢迎查阅公开源码或通过项目仓库提交反馈：',
     's6.repo': '查看 GitHub 源码',
     's6.issues': '提交问题反馈',
+    // Step 4B: retain original translations above until the revised copy is localized.
+    ...pendingZh,
   },
   en: {
     'meta.title': 'RallyVox Privacy Policy',
@@ -55,20 +66,20 @@ const dict = {
     'site.p1': 'Cloudflare Pages hosts the static pages on rallyvox.app. Cloudflare Web Analytics loads its script from static.cloudflareinsights.com/beacon.min.js and sends page performance and visit data to /cdn-cgi/rum. We use aggregate statistics only to understand site traffic and page load times. We use no tracking cookies and do not build cross-site profiles.',
     'site.p2': 'This script runs only on the public project website. It is absent from the RallyVox self-hosted server image and from the source code and releases of the server, web voice interface, desktop apps and Android app.',
     's2.title': 'Your Self-Hosted Server',
-    's2.p1': 'To use RallyVox, you connect to a server address hosted by yourself or your community. Your account credentials, display name, avatar, voice audio, chat messages, uploaded images, and channel activity logs are transmitted only to that chosen server and are governed solely by its operator. The RallyVox project has no access to that data.',
+    's2.p1': 'Your community operator manages accounts, chat, uploads and activity logs. Voice travels through its SFU or directly between participants in mesh mode. A configured TURN relay may carry traffic when required or forced. Direct peers may see each other’s network address.',
     's3.title': 'Local Device Storage',
-    's3.p1': 'To provide basic functionality, the client stores only the following data locally on your device:',
+    's3.p1': 'Local data can include the following items.',
     's3.li1': 'The server address you entered and your preferred interface language;',
     's3.li2': 'Audio device selections, volume levels, push-to-talk key bindings, and in-game overlay position;',
-    's3.li3': 'Session cookies issued by your chosen server and standard WebView cache.',
-    's3.p2': 'You can sign out, switch servers, or clear local configuration data at any time by uninstalling the app or deleting its local config folder.',
+    's3.li3': 'Session cookies and WebView cache. On shared domains the rv_guilds cookie remembers community hosts, names and colors for the switcher across subdomains.',
+    's3.p2': 'The desktop client keeps sanitized troubleshooting events in desktop.log. Clear site data to remove cookies and cached preferences. Remove local app files separately to clear logs.',
     's4.title': 'Microphone Access & Local Recording',
     's4.li1': 'RallyVox accesses your microphone only when you join a voice channel or start the local mic test in personal settings.',
     's4.mute': 'Muting in a channel immediately stops sending your voice. With this soft mute, the browser or app may keep the microphone track open so you can use push-to-talk or unmute without waiting. Your system may still show the microphone indicator. Leaving the voice channel releases the microphone immediately. If only the local mic test is using it, ending the test releases it immediately.',
     's4.li2': 'Global hotkey polling on desktop checks only the state of your configured push-to-talk key (such as F7 or a mouse side button). Keystrokes are never logged or transmitted.',
     's4.li3': 'Channel recording mixes audio locally and saves the file directly to your device. Starting or stopping a recording displays a visible notice to everyone in the channel and never uploads recordings to the RallyVox project.',
     's5.title': 'App Updates & External Requests',
-    's5.li1': 'Aside from your chosen RallyVox server, standalone desktop releases (from GitHub Releases) only fetch a read-only release manifest (latest.json) from GitHub Releases to check for updates, with no personal identifiers attached.',
+    's5.li1': 'Standalone desktop builds may request latest.json from GitHub Releases and download an installer when you accept an update. These requests expose network metadata such as your IP address to the download host.',
     's5.li2': 'Microsoft Store builds disable the in-app updater completely; updates are handled exclusively by Microsoft Store.',
     's6.title': 'Source Verification & Contact',
     's6.p1': 'If you have questions about this privacy policy or app permissions, you can inspect the public source code or reach the maintainers via GitHub:',
@@ -87,6 +98,7 @@ const t = key => dict[lang][key] ?? home[lang][key] ?? key;
 const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 
 function render() {
+  navigation(lang);
   root.lang = lang === 'zh' ? 'zh-CN' : 'en';
   root.dataset.lang = lang;
   root.dataset.theme = theme;

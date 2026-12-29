@@ -16,7 +16,10 @@ export default {
       'nav.home': '返回官网首页',
       'toc.title': '目录',
       'hero.title': 'RallyVox 使用教程',
+      /* Step 4B: revise this translation for the updated English copy.
       'hero.sub': '按角色分三篇:玩家上手、公会管理与指挥、服主开服与运维,最后是常见问题。界面按钮名与 v{version} 一致。',
+      */
+      'hero.sub': 'Three parts by role: players, guild admins and FCs, and server hosts, plus troubleshooting. Server v{version} · Desktop v{desktop}.',
       'copy': '复制',
       'copied': '已复制',
       'copyFail': '复制失败,请手动选择',
@@ -40,17 +43,29 @@ export default {
           { h3: '选网页还是 Windows 客户端', id: 'player-client' },
           { table: [
             ['', '网页版', 'Windows 客户端'],
+            /* Step 4B: revise this translation for the updated English copy.
             ['安装', '免安装,打开服务器地址即用', '安装版约 2.2 MB，便携版约 2.8 MB'],
+            */
+            ['Install', 'Nothing to install, just open the server address', 'About {installerSize} for the installer or {portableSize} for the portable build'],
             ['按键说话', '页面在前台时生效', '游戏在前台也生效(全局热键)'],
             ['游戏内展示', '「游戏内置顶浮窗」画中画', '透明置顶悬浮窗,可鼠标穿透'],
             ['提醒', '页面内横幅', '作战通知弹系统通知并闪烁任务栏'],
             ['手机', 'App 化界面:频道 / 聊天 / 成员三个 Tab', '—'],
           ] },
           { downloads: true },
+          /* Step 4B: revise this translation for the updated English copy.
           { tip: '首次运行安装包若弹出「Windows 已保护你的电脑」:点 **更多信息** → **仍要运行**。RallyVox 是开源软件,暂未购买商业代码签名证书,[安装包的构建过程](config:releasesUrl)在 GitHub 上公开可查。' },
+          */
+          { tip: 'Use Microsoft Store for signed Windows distribution. For standalone downloads, verify the [SHA-256 checksum](config:checksumUrl) before continuing past SmartScreen.' },
           '装好后首次打开会让你填服务器地址(如 `https://voice.example.com`),之后可在托盘菜单「更换服务器」修改。',
+          /* Step 4B: revise this translation for the updated English copy.
           '**更新客户端**:安装版直接下载新版安装包覆盖安装,配置自动保留;便携版直接用新版 `.exe` 替换旧文件。',
+          */
+          '**Updates** come through Microsoft Store for Store builds. Standalone builds can check for updates. For a manual update, run the new installer or replace the portable executable.',
+          /* Step 4B: revise this translation for the updated English copy.
           '**macOS 客户端**:打开 `.dmg`,把 RallyVox 拖进「应用程序」。开源版暂未做 Apple 公证,首次打开若提示「无法验证开发者」或「已损坏」,到「系统设置 → 隐私与安全性」点 **仍要打开**,或在终端运行 `xattr -cr /Applications/RallyVox.app`。想在游戏前台按键说话,还需在「隐私与安全性 → 输入监控」里允许 RallyVox。',
+          */
+          '**macOS · Experimental (Apple Silicon & Intel)**: use browser voice for zero setup. For a trusted download, open the `.dmg` and drag RallyVox into Applications. The open-source build is not notarized by Apple yet, so if the first launch says the developer cannot be verified or the app “is damaged”, go to System Settings → Privacy & Security and click **Open Anyway**, or run `xattr -cr /Applications/RallyVox.app` in Terminal. For push-to-talk while a game has focus, also allow RallyVox under Privacy & Security → Input Monitoring and Accessibility.',
           '**iPhone / iPad**:原生 App 上架需要每年 $99 的 Apple 开发者账号并通过审核,目前用 Safari 网页版,3 步装到主屏幕:',
           { ol: [
             '用 Safari 打开社区网址(在微信 / QQ 里先点右上角「…」→「在 Safari 中打开」)。',
@@ -70,17 +85,31 @@ export default {
           { h3: '语音频道与麦克风调优', id: 'player-voice' },
           { ul: [
             '**双击语音频道**进入语音;底部语音条可闭麦、闭听与离开。',
+            /* Step 4B: revise this translation for the updated English copy.
             '**按键说话**默认 `F7`;`F8` 定向喊话、`F9` 全员广播(仅管理员可用)。在 **个人设置 → 快捷键** 可改成任意键,支持鼠标侧键。',
+            */
+            '**Push to talk** defaults to `F7`. With shout permission, hold `F8` for the target saved on this device for your community or `F9` for everyone. Rebind keys under **Personal settings → Shortcuts**.',
             '**自由说话(声音触发)**:在 **个人设置 → 语音与音频** 切换发言方式,拖动「触发灵敏度」滑块,直到正常说话能触发、键盘声不触发。',
             '推荐打开 **强力降噪(RNNoise)**,压制键盘、风扇等噪声;外放时务必打开 **回声消除**。',
             '**试麦(听自己声音)**:在 **个人设置 → 语音与音频** 点 **试麦(听自己声音)**,不按发言键、不进频道也能听到降噪与麦克风音量处理后的真实效果,旁边的音量条随说话跳动;只在你本地播放,不会发给任何人,建议戴耳机试以防回声。',
             '**单独调某位队友的音量**:右键成员,菜单里的滑块可调 0–300%(只影响你自己听到的);手机上在资料卡里调。',
           ] },
 
+          // Step 4B: translate this section.
+          { h3: 'Troubleshooting voice and desktop startup', id: 'player-troubleshooting' },
+          { ul: [
+            '**Silent mic** — Allow microphone access, select the input in Personal settings and test the meter. Check mute and channel speaking rules.',
+            '**F8 misses the squad** — Check your saved target and shout permission. Focus the browser tab or use desktop global hotkeys.',
+            '**Choppy audio** — Click the voice bar status to inspect the route, RTT, jitter and loss. Retry the connection or copy diagnostics for your host.',
+            '**Windows white screen** — Restart the app, repair WebView2 if needed, then select **Compatibility mode (Disable GPU)** in the tray and confirm the restart.',
+          ] },
           { h3: '游戏内置顶浮窗与 OBS 叠加', id: 'player-overlay' },
           { ul: [
             '**Windows 客户端**:托盘菜单「显示/隐藏悬浮窗」打开透明置顶的悬浮窗,游戏里也能看到谁在说话;「悬浮窗:调整位置/锁定」解锁后可拖动、调大小,再点一次锁定并恢复鼠标穿透;「悬浮窗:切换全部/说话者」切换显示全部成员或只显示说话者。',
+            /* Step 4B: revise this translation for the updated English copy.
             '**网页**:顶栏的「游戏内置顶浮窗」按钮会弹出画中画小窗(Chrome / Edge),适合窗口化游戏。',
+            */
+            '**Browser**: the “Pin in-game overlay” button under **Personal settings → In-game overlay** pops out a picture-in-picture window (Chrome / Edge), handy for windowed games.',
             '**直播叠加**:在 **个人设置 → 游戏内叠加** 点「复制 OBS 叠加链接」,在 OBS 里添加为「浏览器源」;重新生成会让旧链接失效。',
           ] },
 
@@ -126,7 +155,10 @@ export default {
           { h3: '多队分级指挥', id: 'guild-command' },
           { ul: [
             '**指挥优先发言**:频道管理员在语音条开启优先发言后讲话,其余人自动压低约 13 dB(音量乘 0.22),指挥停下 300 毫秒后平滑恢复。每个人都能在 **个人设置 → 语音与音频** 关掉「指挥发言时自动压低他人音量」。',
+            /* Step 4B: revise this translation for the updated English copy.
             '**定向喊话与分层喊话**:MA 及以上按住 `F8` 向选定频道喊话、`F9` 全员广播;对顶级子频道还可「喊话到 某频道(含子频道)」,一次穿透整支分队的全部二级频道,管辖该子频道的 CA 也能用。喊话自带优先发言。',
+            */
+            '**Channel and branch broadcasts** — MAs and above, plus members with delegated shout permission, can use `F8` for a channel, group or branch and `F9` for everyone. A channel admin may also address their own top-level branch. Broadcasts carry priority.',
             '**单向监听与个人旁听**(需服务器开启音频转发 SFU):频道可设置「单向监听其他频道(最多 3 个)」,例如让分队频道听得到指挥室、指挥室听不到分队;管理员也可以人在一个频道、另外「旁听此频道」(最多 2 个)。**谁在旁听,所有人都看得见**。',
             '**拖拽调频道**:管理员把成员从频道树拖到另一个频道即可调过去(须身份高于对方,且目标频道对方进得去或归你管)。',
           ] },
@@ -186,7 +218,10 @@ export default {
           { ol: [
             '选接入方式:**1) 自动 HTTPS**(Caddy 占用 80/443 自动申请证书)或 **2) 仅监听本机端口**(交给你的反代)。',
             '填域名(须已解析到本机,如 `voice.example.com`;仅本机端口模式可带端口,如 `voice.example.com:8443`)。',
+            /* Step 4B: revise this translation for the updated English copy.
             '是否开启音频转发 SFU:**超过 10 人推荐开启**;是否同时部署本机 TURN 中继(默认不装)。',
+            */
+            'Enable the audio forwarding SFU (**required above 12 concurrent voice users**) and decide whether to run a local TURN relay too (off by default).',
           ] },
           '脚本会预检端口占用与防火墙,生成 48 位随机的物理恢复码 `OWNER_CODE`(保存在 `/opt/rallyvox/.env`),拉起服务后打印一条**一次性网页初始化链接**。',
 
@@ -214,6 +249,10 @@ export default {
           { img: 'guide-admin-infra', w: 1680, h: 1240, alt: '站长管理「网络与发信」:SMTP 发信快捷填入与表单、语音中继 TURN 配置' },
           { tip: '面板里保存的发信与中继配置优先于 `.env`;点「恢复环境变量」即回落到 `.env` 里的值。' },
 
+          // Step 4B: translate this section.
+          { h3: 'Voice capacity and storage', id: 'host-capacity' },
+          'Enable the Rust SFU above 12 voice users. Below 50 users the target is 40 kbps at 20 ms. At 50–149 it is 32 kbps at 20 ms. At 150+ it is 24 kbps at 40 ms. Commanders retain at least 32 kbps. Set `SFU_EGRESS_MBPS` to budget aggregate outbound traffic.',
+          'Check disk space, image quotas and low-disk warnings before an event. Use `sudo rallyvox restore` for a WAL-safe restore so stale SQLite write-ahead logs cannot replay over the restored snapshot.',
           { h3: '宿主机 sudo rallyvox 管理菜单', id: 'host-cli' },
           '在服务器上输入 `sudo rallyvox` 打开 11 项数字菜单,也可以直接带子命令:',
           { table: [
@@ -292,7 +331,7 @@ export default {
       'nav.home': 'Back to the home page',
       'toc.title': 'Contents',
       'hero.title': 'RallyVox user guide',
-      'hero.sub': 'Three parts by role: players, guild admins and FCs, and server hosts, plus troubleshooting. Button names match v{version}.',
+      'hero.sub': 'Three parts by role: players, guild admins and FCs, and server hosts, plus troubleshooting. Server v{version} · Desktop v{desktop}.',
       'copy': 'Copy',
       'copied': 'Copied',
       'copyFail': 'Copy failed, select it manually',
@@ -316,17 +355,17 @@ export default {
           { h3: 'Browser or Windows app?', id: 'player-client' },
           { table: [
             ['', 'Browser', 'Windows app'],
-            ['Install', 'Nothing to install, just open the server address', 'About 2.2 MB for the installer or 2.8 MB for the portable build'],
+            ['Install', 'Nothing to install, just open the server address', 'About {installerSize} for the installer or {portableSize} for the portable build'],
             ['Push to talk', 'Works while the page has focus', 'Works while the game has focus (global hotkey)'],
             ['In-game display', '“Pin in-game overlay” picture-in-picture', 'Transparent always-on-top overlay with click-through'],
             ['Notifications', 'In-page banner', 'Battle alerts show a system notification and flash the taskbar'],
             ['Phone', 'App-like layout with Channels / Chat / Members tabs', '—'],
           ] },
           { downloads: true },
-          { tip: 'If the first run shows “Windows protected your PC”, click **More info** → **Run anyway**. RallyVox is open source and not signed with a paid code-signing certificate yet; [how the installer is built](config:releasesUrl) is public on GitHub.' },
+          { tip: 'Use Microsoft Store for signed Windows distribution. For standalone downloads, verify the [SHA-256 checksum](config:checksumUrl) before continuing past SmartScreen.' },
           'On first launch the app asks for your server address (for example `https://voice.example.com`). You can change it later with “Change Server” in the tray menu.',
-          '**Updating the app**: for the installer, download the new installer and run it over the old version; your settings are kept. For the portable build, replace the old `.exe` with the new one.',
-          '**macOS app**: open the `.dmg` and drag RallyVox into Applications. The open-source build is not notarized by Apple yet, so if the first launch says the developer cannot be verified or the app “is damaged”, go to System Settings → Privacy & Security and click **Open Anyway**, or run `xattr -cr /Applications/RallyVox.app` in Terminal. For push-to-talk while a game has focus, also allow RallyVox under Privacy & Security → Input Monitoring.',
+          '**Updates** come through Microsoft Store for Store builds. Standalone builds can check for updates. For a manual update, run the new installer or replace the portable executable.',
+          '**macOS · Experimental (Apple Silicon & Intel)**: use browser voice for zero setup. For a trusted download, open the `.dmg` and drag RallyVox into Applications. The open-source build is not notarized by Apple yet, so if the first launch says the developer cannot be verified or the app “is damaged”, go to System Settings → Privacy & Security and click **Open Anyway**, or run `xattr -cr /Applications/RallyVox.app` in Terminal. For push-to-talk while a game has focus, also allow RallyVox under Privacy & Security → Input Monitoring and Accessibility.',
           '**iPhone / iPad**: a native App Store app needs a $99/year Apple Developer account plus review, so for now use the Safari web app and add it to your Home Screen in three steps:',
           { ol: [
             'Open your community address in Safari (in WeChat / QQ, first tap “…” at the top right → “Open in Safari”).',
@@ -346,17 +385,24 @@ export default {
           { h3: 'Voice channels and mic setup', id: 'player-voice' },
           { ul: [
             '**Double-click a voice channel** to join it. The voice bar at the bottom mutes, deafens and leaves.',
-            '**Push to talk** defaults to `F7`; `F8` is a channel broadcast and `F9` reaches everyone (admins only). Rebind them under **Personal settings → Shortcuts**, mouse side buttons included.',
+            '**Push to talk** defaults to `F7`. With shout permission, hold `F8` for the target saved on this device for your community or `F9` for everyone. Rebind keys under **Personal settings → Shortcuts**.',
             '**Voice activity**: switch the voice mode under **Personal settings → Voice & audio** and drag “Voice sensitivity” until your normal speech triggers it and your keyboard does not.',
             'Turn on **RNNoise** to filter out keyboard and fan noise, and always turn on **Echo cancellation** when you use speakers.',
             '**Test microphone**: under **Personal settings → Voice & audio**, click **Test microphone** to hear yourself after noise suppression and mic volume, without pressing a key or joining a channel; the level bar beside it moves as you speak. It plays only on your device and is never sent to anyone. Use headphones to avoid echo.',
             '**Per-person volume**: right-click someone and use the slider in the menu, from 0 to 300% (only affects what you hear). On a phone it is in their profile card.',
           ] },
 
+          { h3: 'Troubleshooting voice and desktop startup', id: 'player-troubleshooting' },
+          { ul: [
+            '**Silent mic** — Allow microphone access, select the input in Personal settings and test the meter. Check mute and channel speaking rules.',
+            '**F8 misses the squad** — Check your saved target and shout permission. Focus the browser tab or use desktop global hotkeys.',
+            '**Choppy audio** — Click the voice bar status to inspect the route, RTT, jitter and loss. Retry the connection or copy diagnostics for your host.',
+            '**Windows white screen** — Restart the app, repair WebView2 if needed, then select **Compatibility mode (Disable GPU)** in the tray and confirm the restart.',
+          ] },
           { h3: 'In-game overlay and OBS', id: 'player-overlay' },
           { ul: [
             '**Windows app**: “Show/Hide Overlay” in the tray menu opens a transparent always-on-top overlay so you can see who is talking in game. “Overlay: Move / Lock” unlocks it for dragging and resizing; click again to lock it and restore click-through. “Overlay: All / Speakers” switches between everyone and speakers only.',
-            '**Browser**: the “Pin in-game overlay” button in the top bar pops out a picture-in-picture window (Chrome / Edge), handy for windowed games.',
+            '**Browser**: the “Pin in-game overlay” button under **Personal settings → In-game overlay** pops out a picture-in-picture window (Chrome / Edge), handy for windowed games.',
             '**Streaming**: under **Personal settings → In-game overlay**, click “Copy OBS overlay link” and add it to OBS as a Browser source. Generating a new link disables the old one.',
           ] },
 
@@ -402,7 +448,7 @@ export default {
           { h3: 'Coordinating multiple squads', id: 'guild-command' },
           { ul: [
             '**Priority speaker**: a channel admin turns on “Priority speaker” in the voice bar, and while they talk everyone else is lowered by about 13 dB (volume × 0.22), easing back 300 ms after they stop. Anyone can turn off “Lower others while a commander speaks” under **Personal settings → Voice & audio**.',
-            '**Channel and branch broadcasts**: MAs and above hold `F8` to broadcast to a chosen channel and `F9` to reach everyone. For a top-level channel there is also a branch broadcast to that channel and all its subchannels at once, which the CA in charge of that branch can use too. Broadcasts always count as priority speech.',
+            '**Channel and branch broadcasts** — MAs and above, plus members with delegated shout permission, can use `F8` for a channel, group or branch and `F9` for everyone. A channel admin may also address their own top-level branch. Broadcasts carry priority.',
             '**One-way listening and monitoring** (needs the audio forwarding SFU on the server): set a channel to “Listen to other channels (up to 3)”, so a squad hears the command room but not the other way around. Admins can also stay in one channel and “Monitor this channel” for up to two others. **Everyone can see who is monitoring.**',
             '**Drag to move**: admins drag a member onto another channel in the tree to move them (you need a higher role, and the target must be a channel they can enter or one you manage).',
           ] },
@@ -462,7 +508,7 @@ export default {
           { ol: [
             'Pick how people reach the server: **1) Automatic HTTPS** (Caddy takes 80/443 and gets a certificate) or **2) Local port only** (behind your own proxy).',
             'Enter the domain, already pointing at this server (for example `voice.example.com`; local-port mode may include a port such as `voice.example.com:8443`).',
-            'Enable the audio forwarding SFU (**recommended above 10 people**) and decide whether to run a local TURN relay too (off by default).',
+            'Enable the audio forwarding SFU (**required above 12 concurrent voice users**) and decide whether to run a local TURN relay too (off by default).',
           ] },
           'The script checks ports and the firewall, generates a 48-character recovery code `OWNER_CODE` (saved in `/opt/rallyvox/.env`), starts the server and prints a **one-time web setup link**.',
 
@@ -490,6 +536,9 @@ export default {
           { img: 'guide-admin-infra', w: 1680, h: 1240, alt: 'Server admin “Network & mail”: SMTP quick fill and form, and the TURN relay settings' },
           { tip: 'Mail and relay settings saved in the panel take priority over `.env`; “Use environment variables” falls back to the values in `.env`.' },
 
+          { h3: 'Voice capacity and storage', id: 'host-capacity' },
+          'Enable the Rust SFU above 12 voice users. Below 50 users the target is 40 kbps at 20 ms. At 50–149 it is 32 kbps at 20 ms. At 150+ it is 24 kbps at 40 ms. Commanders retain at least 32 kbps. Set `SFU_EGRESS_MBPS` to budget aggregate outbound traffic.',
+          'Check disk space, image quotas and low-disk warnings before an event. Use `sudo rallyvox restore` for a WAL-safe restore so stale SQLite write-ahead logs cannot replay over the restored snapshot.',
           { h3: 'The sudo rallyvox host menu', id: 'host-cli' },
           'Run `sudo rallyvox` on the server for an 11-item numbered menu, or pass a subcommand directly:',
           { table: [

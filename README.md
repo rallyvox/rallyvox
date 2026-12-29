@@ -1,59 +1,100 @@
-**[简体中文](README.zh-CN.md)** · Website [rallyvox.app](https://rallyvox.app) · [Plugins](https://rallyvox.app/plugins.html?lang=en) · **Public Beta**
+<img src="site/assets/icon.svg" width="72" alt="">
 
-# RALLYVOX
+# RallyVox
 
-**Rally your voice, fight as one.**
+**Self-hosted voice chat for gaming communities.** Run squad channels, call the fleet together and bring guests into voice with a link.
 
-RallyVox is open-source, self-hosted voice chat for gaming communities. Guests join without signing up. Squads talk in separate channels while leaders can address one group or broadcast to everyone with automatic ducking. The host can remove all temporary guests in one click after the event.
+![Server](https://img.shields.io/badge/server-v0.9.3-0369a1) ![Desktop](https://img.shields.io/badge/desktop-v0.9.0-146534) [![License](https://img.shields.io/badge/license-AGPL--3.0-475569)](LICENSE)
 
-## Joining your team
+[Website](https://rallyvox.app/?lang=en) · [Player guide](https://rallyvox.app/guide.html?lang=en#player) · [Downloads](https://rallyvox.app/?lang=en#start-download) · [Chinese README](README.zh-CN.md) · **Public beta**
 
-There is no central RallyVox server. **Ask your guild host or team leader for the server link.** Open it in your browser, or enter the server address when you first launch the app.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/app-desktop-en-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/app-desktop-en-dark.webp">
+  <img src="site/assets/app-desktop-en-dark.webp" width="100%" alt="A 150-member fleet with priority speech, a highlighted mention and Bravo Squad selected for F8">
+</picture>
 
-- **Temporary guest link** — enter a nickname to join the assigned voice channel in about 3 seconds. No account remains after the host removes you.
-- **Member invite** — register a community account to keep your roles, private channel access and chat history between events.
+## Why RallyVox
 
-<p align="center">
-  <img src="site/assets/app-desktop-en-dark.webp" alt="RallyVox on desktop: channel tree, channel chat and member list" width="74%">
-  <img src="site/assets/app-mobile-en-dark.webp" alt="RallyVox on mobile: channel tree and the always-on voice bar" width="22%">
-</p>
+- **Keep squad chat open.** Command calls lower other voices by 13 dB. The speaking strip keeps active calls visible while chat scrolls.
+- **Bring in guests quickly.** Send a temporary link for a single operation and clear guest access together when it ends.
+- **Own your community.** Host multiple communities on one server with private channels, access groups and independent portals. Zero paid perks.
 
-## Highlights
-
-- **Hierarchical command**: priority speech ducks everyone else by 13 dB; broadcast to sub-channels at once; channels can listen in one way to command and admins can monitor a channel, with a visible marker everyone can see; moderated and queue modes.
-- **Nested channel tree & mobile UI**: members, roles and who is talking (green) or broadcasting (orange) right in the tree; phones get a dedicated app-like layout right in the browser.
-- **Privacy & private channels**: role-based visibility for headcounts and other channels' rosters, server-side hidden private channels, up to 100 orthogonal access groups, and shared-device audit hints.
-- **Multi-community & live admin**: host multiple communities on one server with standalone portals (`/g/<slug>` or wildcard subdomains), a 4-step web setup wizard, zero-restart SMTP / TURN configuration, and one-click online backups.
-- **Rust audio relay (SFU)** tested on a 4 vCPU / 8 GB Linux cloud VM with a separate load generator on the same LAN. Relay latency excludes internet RTT and device codecs.
-  - 500 users in one room, 25 simultaneous speakers plus two commanders — 100% delivery, 6.59 ms relay P95, 229 Mbps outbound, ~350 MB total RAM.
-  - 1,000 users across rooms, 29 simultaneous speakers — 99.9% delivery, 5.56 ms relay P95, ~220 Mbps outbound, ~565 MB total RAM.
-  - 1,000 users with two commanders speaking steadily — 100% delivery, just 115 Mbps outbound.
-- **Lightweight clients and server** — join from a browser or use the Tauri 2 Windows installer (about 2.2 MB). The server uses only Node built-ins, one container and one SQLite file.
-- **Rally notifications**: push to Discord / Telegram / Slack / WeCom / DingTalk / Feishu in one click, members follow the link straight into the channel, and replies are tallied live.
 - **Open plugins & Bot API**: connect any game community or custom auth portal through [Bot API v1](docs/BOT-API.en.md). Official beta plugins are available for [SeAT 5](https://github.com/rallyvox/seat-connector-rallyvox) and [Alliance Auth 4/5](https://github.com/rallyvox/aa-rallyvox) — see the [Plugins & integrations](https://rallyvox.app/plugins.html?lang=en) page.
 
-## Deploy in 5 minutes
+## Fleet Command & In-Game Overlay
 
-Start with a Linux server, a domain pointing to it and network access to pull container images. Install Docker with Compose v2 or allow the script to install Docker. Then run the following command on the server.
+<p><img src="site/assets/scene-overlay-en.webp" width="100%" alt="Transparent overlay showing a priority commander, a cross-channel shout and active pilots over an illustrative fleet scene"></p>
+
+Hold a key to talk. The browser tab needs focus. The [desktop app](desktop/) supports global hotkeys while the game has focus. Rebind keys in **Personal settings → Shortcuts**.
+
+| Default | Destination | Who can use it |
+| --- | --- | --- |
+| F7 | Current channel | Members allowed to speak under channel rules. Guest-role accounts speak in reception; temporary guests speak where their link allows. |
+| F8 | Selected channel, branch or group. Your device saves the target per community. | MA and above or members with delegated shout permission. Channel admins can also address their own top-level branch. |
+| F9 | Entire community | MA and above or members with delegated shout permission. |
+
+## Join from Anywhere
+
+Ask your host for the server address or an invite. Open a guest link and choose a callsign, or use a member invite to create a persistent account.
+
+| Platform | Getting started |
+| --- | --- |
+| Browser | Open the link, allow microphone access and join a channel. |
+| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) recommended for signed distribution and automatic updates. [Installer (~2.3 MB) and portable ZIP (~2.9 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0) also available. |
+| macOS · Experimental | [Apple Silicon (~2.8 MB) and Intel (~3.0 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0). Browser voice is the simplest reliable option. |
+| Android | [Install the APK (~652 KB)](https://github.com/rallyvox/rallyvox/releases/download/v0.9.0/RallyVox-0.9.0-android.apk). |
+| iOS PWA | In Safari choose **Share → Add to Home Screen**. Keep the app in front during voice. |
+| OBS Browser Source | Copy the link from **Personal settings → In-game overlay** and add it as a Browser Source. Keep the link private. |
+
+On macOS, move RallyVox to Applications. If Gatekeeper blocks a verified build you trust, use **Open Anyway** or run `xattr -cr /Applications/RallyVox.app`. Allow **Input Monitoring** and **Accessibility** for background hotkeys.
+
+<p align="center">
+  <img src="site/assets/app-mobile-en-dark.webp" width="32%" alt="Mobile channel tree with a mention badge and voice controls">
+  <img src="site/assets/scene-mobile-console-en.webp" width="32%" alt="Expanded mobile voice console with speakers and a bounded queue">
+</p>
+
+## Deploy in 5 Minutes
+
+Point a domain at a Linux server with Docker Compose v2, or let the installer set up Docker. Run this on the host.
 
 ```sh
 curl -fsSL https://rallyvox.app/install.sh | sudo sh
 ```
 
-The script lets you pick how the server is reached (automatic HTTPS with Caddy, or a local port only behind your own Nginx or other reverse proxy), asks for your domain and whether to enable the audio relay and a local TURN relay, checks for port conflicts and the local firewall, generates the recovery code, `compose.yaml` and `.env`, pulls the image, starts everything and prints a one-time web setup link. Open it in your browser and finish in 4 steps:
+Choose automatic HTTPS or your own reverse proxy. **Above 12 concurrent voice users, enable the Rust WebRTC SFU** and open UDP 3479–3486. Use the one-time setup link to check connectivity, create an admin account, configure a community and optionally add email. Save the recovery code privately.
 
-1. **Health check**: HTTPS, audio relay, SQLite and automatic backups, plus a one-click test of whether your cloud security group lets the voice UDP ports through (no microphone access needed).
-2. **Admin account**: username, display name and password, email optional.
-3. **Site & community**: an optional site name; create your first community now, or skip it and run the server as admin only.
-4. **Email & finish**: optionally set up SMTP for email verification and password recovery, or skip it.
+![Server overview with voice connectivity tests and online backups](site/assets/guide/guide-admin-overview-en.webp)
 
-You are signed in afterwards; generate invite links for your members and you are done. For day-to-day operations run `sudo rallyvox` on the server: a numbered menu covers status and a voice health check, live logs, one-step upgrades (with an automatic backup first), online backup and restore, changing the domain or access mode, the TURN relay, showing or resetting the recovery code, restart, cleaning up old images and uninstalling, so you never have to edit config files by hand.
+For manual deployment, start with [compose.yaml](compose.yaml) and [.env.example](.env.example). The stable image supports amd64 and arm64. See the [deployment guide](docs/DEPLOY.en.md) for TURN, DNS and upgrades.
 
-Prefer to write the config yourself: download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) (copy it to `.env` and fill in `PUBLIC_ORIGIN` and `OWNER_CODE`), run `docker compose up -d`, then paste `OWNER_CODE` into step 1 of the setup wizard.
+## Performance & Adaptive Bandwidth
 
-- Image `ghcr.io/rallyvox/rallyvox:stable` tracks official releases only, for amd64 and arm64.
-- Beyond 12 people in voice, enable the audio relay and open UDP 3479–3486.
-- Ports, TURN relay (including the standalone relay script `install-turn.sh`), custom subdomains, backups, auto-update and switching between communities on one domain (`HUB_DOMAIN`) are covered in the [deployment guide](docs/DEPLOY.en.md).
+| Users in a room | Target uplink | Packet duration at negotiation |
+| --- | --- | --- |
+| Under 50 | 40 kbps | 20 ms |
+| 50–149 | 32 kbps | 20 ms |
+| 150+ | 24 kbps | 40 ms |
+
+Bitrate adjusts live. Commanders, room managers and members with priority permission keep a **32 kbps floor**. Set `SFU_EGRESS_MBPS` to a soft outbound budget across workers. Zero disables the budget. Under pressure the SFU reduces ordinary speaker slots while keeping pinned speakers eligible.
+
+Project load tests used a 4 vCPU / 8 GB Linux cloud VM and a separate generator on the same LAN. Relay P95 excludes internet latency and device codecs. Results depend on speaker count, room layout and host networking. See [server sizing and tuning](docs/DEPLOY.en.md).
+
+| Test | Delivery | Relay P95 | Outbound | Total RAM |
+| --- | --- | --- | --- | --- |
+| 500 in one room, 25 speakers + 2 commanders | 100% | 6.59 ms | 229 Mbps | ~350 MB |
+| 1,000 across rooms, 29 speakers | 99.9% | 5.56 ms | ~220 Mbps | ~565 MB |
+| 1,000 users, 2 steady commanders | 100% | — | 115 Mbps | — |
+
+## Self-Hosted Reliability & Built-in Diagnostics
+
+Open the voice bar status to check the SFU connection, direct or relayed route, RTT, jitter, packet loss, bitrate and microphone level. Retry, open audio settings or copy diagnostics for your host.
+
+![Voice and network diagnostics with audio devices and live microphone meter](site/assets/scene-voice-diagnostics-en.webp)
+
+- **Storage** — Online backups and WAL-safe restore protect SQLite data. Image quotas and low-disk alerts help hosts manage space.
+- **Voice** — A per-worker SFU watchdog monitors relay health.
+- **Windows** — WebView2 recovery helps with blank windows. For persistent rendering problems, choose **Compatibility mode (Disable GPU)** from the tray and restart.
 
 ## Run locally
 
@@ -64,24 +105,6 @@ npm start
 ```
 
 Open `http://localhost:7419`; the terminal prints the owner recovery code.
-
-## Quick reference
-
-| Action | Default key | Who |
-| --- | --- | --- |
-| Talk in the current channel | F7 | Everyone, subject to the channel mode; guests only in the reception channel |
-| Shout to a channel / sub-channels | F8 | Server admins (MA) and up; channel admins can broadcast to their own sub-channels |
-| Broadcast to everyone | F9 | Server admins (MA) and up |
-
-Roles are structured into 8 tiers: Channel Owner (OW), Head Admin (VP), Server Admin (MA), Channel Admin (CA), Subchannel Admin (CA2), Member / VIP, and Guest, alongside orthogonal access groups for private channels. Channels can be free, moderated or queue-based. In the browser, hotkeys only work while the page is in the foreground; use the desktop app for global push-to-talk.
-
-## Windows desktop app
-
-[`desktop/`](desktop/) is a light Tauri 2 shell (it reuses the system WebView2 instead of bundling a browser engine) that loads the web interface from your server and adds global push-to-talk, a click-through in-game overlay and a tray icon.
-
-- **Microsoft Store (recommended, officially signed)**: install directly from [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) with no SmartScreen prompt and automatic store updates.
-- **Windows downloads** — the v0.9.0 installer (`.exe`) is about 2.3 MB and the portable build (`.zip`) about 2.9 MB. See [GitHub Releases](https://github.com/rallyvox/rallyvox/releases/latest) for exact sizes.
-- **Build from source** (needs Rust MSVC toolchain and Tauri CLI): `cargo install tauri-cli --version "^2" --locked && cd desktop && cargo tauri build`.
 
 ## Documentation
 

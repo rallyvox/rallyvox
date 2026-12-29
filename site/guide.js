@@ -1,3 +1,4 @@
+import { navigation, clipboard, lightbox, sizes } from './shared.js';
 // 教程页脚本:中英 / 明暗切换(与首页共用 rv-site-lang / rv-site-theme)、按 guide-i18n.js 渲染正文与目录、
 // 命令一键复制、配图点击放大(原生 <dialog>)、滚动时高亮当前章节。零依赖、零外部请求。
 import config from './config.js';
@@ -11,7 +12,7 @@ const store = (key, value) => { try { localStorage.setItem(key, value); } catch 
 let lang = root.dataset.lang === 'en' ? 'en' : 'zh';
 let theme = root.dataset.theme === 'light' ? 'light' : 'dark';
 const t = key => dict[lang].ui[key] ?? home[lang][key] ?? key;
-const fill = text => text.replaceAll('{version}', config.version).replace('{license}', config.licenseName);
+const fill = text => sizes(text).replaceAll('{version}', config.serverVersion).replaceAll('{desktop}', config.desktopVersion).replace('{license}', config.licenseName);
 const icon = id => `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
 const escape = text => String(text).replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
@@ -23,6 +24,7 @@ function inline(text) {
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
       const url = href.startsWith('config:') ? config[href.slice(7)] : href;
+      if (/^assets\/.*\.webp$/.test(url)) return `<a class="text-link" data-zoom href="${escape(url)}">${label}</a>`;
       return `<a class="text-link" href="${escape(url)}"${/^https?:/.test(url) ? ' target="_blank" rel="noopener"' : ''}>${label}</a>`;
     });
 }
@@ -53,14 +55,14 @@ function block(item) {
   if (item.tip) return `<p class="g-tip">${icon('i-info')}<span>${inline(item.tip)}</span></p>`;
   // 下载按钮:只列 config.js 里填了直链的平台(没上传的版本不出现,不留坏链)
   if (item.downloads) {
-    const buttons = [['winInstallerUrl', 'dl.setupButton'], ['winPortableUrl', 'dl.portableButton'], ['macArmUrl', 'dl.macArmButton'], ['macX64Url', 'dl.macX64Button'], ['androidApkUrl', 'dl.androidButton']]
+    const buttons = [['msStoreUrl', 'dl.storeButton'], ['winInstallerUrl', 'dl.setupButton'], ['winPortableUrl', 'dl.portableButton'], ['macArmUrl', 'dl.macArmButton'], ['macX64Url', 'dl.macX64Button'], ['androidApkUrl', 'dl.androidButton']]
       .filter(([key]) => config[key]);
     return `<div class="g-downloads">${buttons.map(([key, label], index) => `<a class="button ${index ? 'ghost' : 'primary'}" href="${escape(config[key])}">${icon('i-download')}<span>${escape(home[lang][label])}</span></a>`).join('')}</div>`;
   }
   throw new Error('未知的教程块:' + JSON.stringify(item));
 }
 
-function render() {
+function render(themeOnly = false) {
   const { sections } = dict[lang];
   root.lang = lang === 'zh' ? 'zh-CN' : 'en';
   root.dataset.lang = lang;
@@ -80,11 +82,13 @@ function render() {
   toggle.title = toggle.ariaLabel = t(theme === 'dark' ? 'nav.themeLight' : 'nav.themeDark');
   $('#lang-toggle').title = $('#lang-toggle').ariaLabel = t('nav.langTitle');
   // 顶栏角色锚点(桌面)、手机分段跳转条、左侧目录
+  if (themeOnly) return;
   const roles = sections.map(section => `<a href="#${section.id}">${escape(section.short)}</a>`).join('');
   // 桌面顶栏在角色锚点后面多两个跨页入口「插件」「GitHub」(与首页、插件页统一);手机跳转条只放本页锚点
   $('#role-links').innerHTML = roles + `<a href="plugins.html?lang=${lang}">${escape(t('nav.plugins'))}</a>`
     + (config.repo ? `<a href="${escape(config.repo)}" target="_blank" rel="noopener">${escape(t('nav.github'))}</a>` : '');
   $('#role-jump').innerHTML = roles;
+  navigation(lang);
   for (const el of $$('[data-plugins]')) el.href = `plugins.html?lang=${lang}`;
   for (const el of $$('[data-privacy]')) el.href = `privacy.html?lang=${lang}`;
   $('#toc').innerHTML = sections.map(section => `<li><a href="#${section.id}" data-toc="${section.id}">${escape(section.short)}</a><ol>`
@@ -96,13 +100,17 @@ function render() {
 }
 
 // 滚动高亮:已经滚过顶栏下方 140px 的最后一个标题算当前位置(滚动时每帧最多算一次)
+function currentLocation(link, active) {
+  if (active) link.setAttribute('aria-current', 'location');
+  else link.removeAttribute('aria-current');
+}
 function mark() {
   const heads = $$('#guide .g-section, #guide h3');
   let current = heads[0];
   for (const el of heads) if (el.getBoundingClientRect().top <= 140) current = el;
   const section = current.closest('.g-section').id;
-  for (const link of $$('[data-toc]')) link.toggleAttribute('aria-current', link.dataset.toc === current.id || link.dataset.toc === section);
-  for (const link of $$('#role-links a, #role-jump a')) link.toggleAttribute('aria-current', link.getAttribute('href') === '#' + section);
+  for (const link of $$('[data-toc]')) currentLocation(link, link.dataset.toc === current.id || link.dataset.toc === section);
+  for (const link of $$('#role-links a, #role-jump a, [data-local]')) currentLocation(link, link.getAttribute('href') === '#' + section);
 }
 let frame = 0;
 addEventListener('scroll', () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(mark); }, { passive: true });
@@ -118,42 +126,12 @@ $('#lang-toggle').addEventListener('click', () => {
 $('#theme-toggle').addEventListener('click', () => {
   theme = theme === 'dark' ? 'light' : 'dark';
   store('rv-site-theme', theme);
-  render();
+  render(true);
 });
 
 // 一键复制(与首页同一套:优先剪贴板接口,不可用时退回选中文字 + execCommand)
-$('#guide').addEventListener('click', async event => {
-  const button = event.target.closest('[data-copy]');
-  if (!button) return;
-  const code = document.getElementById(button.dataset.copy);
-  let ok = false;
-  try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch {
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-    try { ok = document.execCommand('copy'); } catch { ok = false; }
-  }
-  button.classList.toggle('done', ok);
-  button.innerHTML = icon(ok ? 'i-check' : 'i-copy') + `<span>${escape(t(ok ? 'copied' : 'copyFail'))}</span>`;
-  clearTimeout(button.timer);
-  button.timer = setTimeout(() => {
-    button.classList.remove('done');
-    button.innerHTML = icon('i-copy') + `<span>${escape(t('copy'))}</span>`;
-  }, 1800);
-});
-
-// 配图放大:点图打开,点遮罩、关闭按钮或按 Esc 关闭
-const lightbox = $('#lightbox');
-$('#guide').addEventListener('click', event => {
-  const zoom = event.target.closest('[data-zoom]');
-  if (!zoom) return;
-  $('#lightbox-img').src = zoom.dataset.zoom;
-  $('#lightbox-img').alt = zoom.querySelector('img').alt;
-  $('#lightbox-close').title = $('#lightbox-close').ariaLabel = t('close');
-  lightbox.showModal();
-});
-lightbox.addEventListener('click', event => { if (event.target !== $('#lightbox-img')) lightbox.close(); });
+clipboard(t);
+lightbox(() => t('close'));
 
 render();
 // 正文是脚本渲染的,带 #锚点 打开时浏览器找不到目标,渲染完再跳一次

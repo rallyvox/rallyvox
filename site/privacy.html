@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="canonical" href="https://rallyvox.app/privacy.html">
+  <link rel="alternate" hreflang="en" href="https://rallyvox.app/privacy.html?lang=en">
+  <link rel="alternate" hreflang="zh-CN" href="https://rallyvox.app/privacy.html?lang=zh">
+  <link rel="alternate" hreflang="x-default" href="https://rallyvox.app/privacy.html">
   <title>RallyVox 隐私政策 · Privacy Policy</title>
   <meta name="description" content="RallyVox 是开源自托管语音客户端：零遥测、零广告追踪，账号与语音数据仅保存在用户自行连接的服务器。">
   <meta name="theme-color" content="#0b0d11">
@@ -20,7 +24,7 @@
       try { saved.theme = localStorage.getItem('rv-site-theme'); saved.lang = localStorage.getItem('rv-site-lang'); } catch (e) {}
       var query = /[?&]lang=(zh|en)\b/.exec(location.search);
       var lang = query ? query[1] : saved.lang === 'zh' || saved.lang === 'en' ? saved.lang : /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';
-      root.dataset.theme = saved.theme === 'light' ? 'light' : 'dark';
+      root.dataset.theme = saved.theme === 'light' || (!saved.theme && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
       root.dataset.lang = lang;
       root.lang = lang === 'zh' ? 'zh-CN' : 'en';
     })();
@@ -48,6 +52,21 @@
         <a data-href="repo" target="_blank" rel="noopener" data-i18n="nav.github">GitHub</a>
       </nav>
       <div class="tools">
+        <details class="mobile-nav">
+          <summary data-nav-label="nav.menu" aria-label="Menu">&#9776;</summary>
+          <nav aria-label="Site">
+            <a data-nav="brand.name" href="index.html">RallyVox</a>
+            <a data-nav="nav.command" href="index.html#command">Command</a>
+            <a data-nav="show.title" href="index.html#showcase">Overlay &amp; diagnostics</a>
+            <a data-nav="nav.compare" href="index.html#compare">Compare</a>
+            <a data-nav="nav.start" href="index.html#start">Self-host</a>
+            <a data-nav="nav.guide" href="guide.html">Guide</a>
+            <a data-nav="nav.plugins" href="plugins.html">Plugins</a>
+            <a data-nav="footer.privacy" href="privacy.html">Privacy</a>
+            <a data-nav="nav.github" href="https://github.com/rallyvox/rallyvox">GitHub</a>
+            <a data-nav="nav.download" href="index.html#start-download">Download</a>
+          </nav>
+        </details>
         <button type="button" class="tool lang" id="lang-toggle" data-i18n="nav.lang">EN</button>
         <button type="button" class="tool icon" id="theme-toggle"><svg aria-hidden="true"><use href="#i-sun"/></svg></button>
         <a class="button primary small nav-dl" id="nav-download" href="index.html#start-download" data-i18n="nav.download">下载客户端</a>
@@ -126,6 +145,8 @@
     <div class="wrap foot">
       <p><b data-i18n="brand.name">RallyVox</b> · <span id="footer-tagline"></span></p>
       <p class="foot-links">
+        <a data-nav="nav.download" href="index.html#start-download">Download</a>
+        <a data-nav="nav.start" href="index.html#start">Self-host</a>
         <a id="footer-home" href="index.html" data-i18n="footer.home">首页</a>
         <a href="guide.html" data-guide data-i18n="footer.guide">使用教程</a>
         <a href="plugins.html" data-plugins data-i18n="footer.plugins">插件与集成</a>

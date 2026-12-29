@@ -1,3 +1,4 @@
+import { navigation, clipboard } from './shared.js';
 // 插件与集成页脚本:中英 / 明暗切换(与首页共用 rv-site-lang / rv-site-theme)、按 plugins-i18n.js 渲染卡片、
 // 分类筛选、安装命令一键复制。零依赖、零外部请求;config.js 里留空的地址不显示对应按钮。
 import config from './config.js';
@@ -47,6 +48,7 @@ function api(section) {
 }
 
 function render() {
+  navigation(lang);
   const { sections } = dict[lang];
   root.lang = lang === 'zh' ? 'zh-CN' : 'en';
   root.dataset.lang = lang;
@@ -102,26 +104,8 @@ $('#filter').addEventListener('click', event => {
 });
 
 // 一键复制(与首页、教程页同一套:优先剪贴板接口,不可用时退回选中文字 + execCommand)
-$('#plugins').addEventListener('click', async event => {
-  const button = event.target.closest('[data-copy]');
-  if (!button) return;
-  const code = document.getElementById(button.dataset.copy);
-  let ok = false;
-  try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch {
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-    try { ok = document.execCommand('copy'); } catch { ok = false; }
-  }
-  button.classList.toggle('done', ok);
-  button.innerHTML = icon(ok ? 'i-check' : 'i-copy') + `<span>${escape(t(ok ? 'copied' : 'copyFail'))}</span>`;
-  clearTimeout(button.timer);
-  button.timer = setTimeout(() => {
-    button.classList.remove('done');
-    button.innerHTML = icon('i-copy') + `<span>${escape(t('copy'))}</span>`;
-  }, 1800);
-});
+clipboard(t);
+
 
 render();
 // 正文是脚本渲染的,带 #锚点 打开时浏览器找不到目标,渲染完再跳一次
