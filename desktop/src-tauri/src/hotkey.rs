@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use std::sync::atomic::{AtomicBool, Ordering};
+pub static MAIN_FOCUSED: AtomicBool = AtomicBool::new(false);
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(target_os = "windows")]
@@ -350,10 +353,9 @@ pub fn spawn(app: AppHandle, keys: Keys) {
                     continue;
                 }
                 // 主窗口在前台时由网页自己处理按下(见 defer_to_web);鼠标键按下且主窗口在前台时才查光标与窗口位置
-                let window = app.get_webview_window("main");
-                let focused = window.as_ref().and_then(|window| window.is_focused().ok()).unwrap_or(false);
+                let focused = MAIN_FOCUSED.load(Ordering::Relaxed);
                 let mouse = is_mouse_key(key);
-                let (cursor, rect) = match window.filter(|_| now && !press.deferred && focused && mouse) {
+                let (cursor, rect) = match (now && !press.deferred && focused && mouse).then(|| app.get_webview_window("main")).flatten() {
                     Some(window) => (
                         window.cursor_position().ok().map(|position| (position.x, position.y)),
                         window

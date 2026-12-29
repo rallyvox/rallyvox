@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hotkey;
+mod recovery;
+use recovery::OverlayEvent;
 mod updater;
 
 use std::{
@@ -47,6 +49,8 @@ struct OverlayServer(Url);
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 struct OverlayLayout {
+    #[serde(default)]
+    version: u8,
     x: f64,
     y: f64,
     width: f64,
@@ -56,12 +60,22 @@ struct OverlayLayout {
 
 impl Default for OverlayLayout {
     fn default() -> Self {
-        Self { x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: true }
+        Self { version: 1, x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: false }
     }
 }
 
 fn overlay_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     app.path().app_config_dir().map(|dir| dir.join("overlay.json"))
+}
+
+fn read_layout(file: &Path) -> std::io::Result<OverlayLayout> {
+    let mut layout = parse_layout(&fs::read_to_string(file)?);
+    if layout.version == 0 {
+        layout.version = 1;
+        layout.visible = false;
+        fs::write(file, serde_json::to_vec(&layout)?)?;
+    }
+    Ok(layout)
 }
 
 fn parse_layout(text: &str) -> OverlayLayout {
@@ -75,12 +89,12 @@ fn clamp_layout(layout: OverlayLayout, screens: &[(f64, f64, f64, f64)]) -> Over
     let size = |value: f64, min: f64, max: f64, fallback: f64| if value.is_finite() { value.clamp(min, max) } else { fallback };
     let inside = screens.iter().any(|&(x, y, width, height)| layout.x >= x && layout.y >= y && layout.x < x + width && layout.y < y + height);
     let (x, y) = if inside { (layout.x, layout.y) } else { (defaults.x, defaults.y) };
-    OverlayLayout { x, y, width: size(layout.width, 160.0, 800.0, defaults.width), height: size(layout.height, 100.0, 1000.0, defaults.height), visible: layout.visible }
+    OverlayLayout { version: 1, x, y, width: size(layout.width, 160.0, 800.0, defaults.width), height: size(layout.height, 100.0, 1000.0, defaults.height), visible: layout.visible }
 }
 
 /// 读保存的悬浮窗布局,并按当前接着的显示器校验
 fn saved_layout(app: &AppHandle) -> OverlayLayout {
-    let layout = overlay_file(app).ok().and_then(|file| fs::read_to_string(file).ok()).map(|text| parse_layout(&text)).unwrap_or_default();
+    let layout = overlay_file(app).ok().and_then(|file| read_layout(&file).ok()).unwrap_or_default();
     let screens: Vec<_> = app.available_monitors().unwrap_or_default().iter().map(|monitor| {
         let (area, scale) = (monitor.work_area(), monitor.scale_factor());
         (area.position.x as f64 / scale, area.position.y as f64 / scale, area.size.width as f64 / scale, area.size.height as f64 / scale)
@@ -95,10 +109,11 @@ fn save_layout(app: &AppHandle, visible: bool) {
         if let (Ok(position), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) {
             if size.width > 0 && size.height > 0 {
                 let (position, size) = (position.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
-                layout = OverlayLayout { x: position.x, y: position.y, width: size.width, height: size.height, visible };
+                layout = OverlayLayout { version: 1, x: position.x, y: position.y, width: size.width, height: size.height, visible };
             }
         }
     }
+    layout.version = 1;
     layout.visible = visible;
     if let Err(error) = write_config(overlay_file(app), &serde_json::to_string(&layout).expect("布局")) {
         eprintln!("无法保存悬浮窗位置:{error}");
@@ -566,7 +581,7 @@ mod win_probe {
         // 系统策略可能覆盖用户数据目录,绝不在共享配置下创建控制器。
         let mut folder = PWSTR::null();
         env.cast::<ICoreWebView2Environment7>()?.UserDataFolder(&mut folder)?;
-        if Path::new(&take_pwstr(folder)) != dir {
+        if !super::recovery::same_folder(Path::new(&take_pwstr(folder)), dir) {
             return Err(E_ACCESSDENIED.into());
         }
 
@@ -779,9 +794,15 @@ fn granted(kind: COREWEBVIEW2_PERMISSION_KIND, uri: &str, server: Option<&Url>) 
 #[cfg(target_os = "windows")]
 fn allow_permissions(window: &tauri::WebviewWindow, server: Option<&Url>) -> tauri::Result<()> {
     let server = server.cloned();
+    let app = window.app_handle().clone();
     window.with_webview(move |webview| unsafe {
         let Ok(core) = webview.controller().CoreWebView2() else { return };
+        let mut runtime = PWSTR::null();
+        if webview.environment().BrowserVersionString(&mut runtime).is_ok() {
+            append_diag(&app, "WebView2", &take_pwstr(runtime));
+        }
         if let Some(server) = &server {
+            watch_process(app, &core);
             let profile = core.cast::<ICoreWebView2_13>().and_then(|core| core.Profile()).and_then(|profile| profile.cast::<ICoreWebView2Profile4>());
             if let Ok(profile) = profile {
                 let origin = HSTRING::from(server.origin().ascii_serialization());
@@ -889,6 +910,7 @@ fn reveal(app: &AppHandle, ready_attempt: Option<u64>) {
         show
     };
     if show {
+        log_diag(app, "Main shown");
         if !app.state::<Picker>().active.load(Ordering::SeqCst) {
             focus(app, "main");
         }
@@ -992,11 +1014,12 @@ fn build_main(app: &AppHandle, server: &Url) -> tauri::Result<()> {
             if app.state::<Startup>().boot.lock().unwrap().shown {
                 return;
             }
+            if load.event() != PageLoadEvent::Finished { return; }
             if load.url().origin() != origin {
-                if matches!(load.url().scheme(), "https" | "http") {
-                    reveal(app, None);
-                }
-            } else if load.event() == PageLoadEvent::Finished {
+                log_diag(app, "Unexpected origin");
+                app.state::<Startup>().boot.lock().unwrap().recovery = true;
+                splash_state(app);
+            } else {
                 start_timer(app, true);
             }
         })
@@ -1138,14 +1161,14 @@ fn splash_action(app: AppHandle, action: String) -> Result<(), String> {
 
 /// 透明、置顶、鼠标穿透的游戏内悬浮窗,复用服务器上的 /overlay 页面;位置、大小与显隐按 overlay.json 恢复
 /// (show 为 true 时不管上次是否隐藏都显示:悬浮窗意外不存在、用户要打开时重建)
-fn build_overlay(app: &AppHandle, server: &Url, lang: &str, show: bool) -> tauri::Result<()> {
+fn build_overlay(app: &AppHandle, server: &Url, lang: &str) -> tauri::Result<()> {
     let layout = saved_layout(app);
     let url = server.join("/overlay?desktop=1").expect("固定路径");
-    let window = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::External(url))
+    WebviewWindowBuilder::new(app, "overlay", WebviewUrl::External(url))
         .title(tray_labels(lang).overlay)
         .inner_size(layout.width, layout.height)
         .position(layout.x, layout.y)
-        .visible(show || layout.visible)
+        .visible(false)
         .transparent(true)
         .decorations(false)
         .shadow(false)
@@ -1154,14 +1177,12 @@ fn build_overlay(app: &AppHandle, server: &Url, lang: &str, show: bool) -> tauri
         .resizable(false)
         .focused(false)
         .build()?;
-    window.set_ignore_cursor_events(true)?;
-    OVERLAY_UNLOCKED.store(false, Ordering::Relaxed);
     Ok(())
 }
 
 /// 悬浮窗显隐与解锁状态:告诉主窗口(顶栏按钮按下态、设置里的按钮文案)与悬浮窗(虚线框与拖动抓手)
 fn emit_overlay_state(app: &AppHandle) {
-    let visible = app.get_webview_window("overlay").is_some_and(|window| window.is_visible().unwrap_or(false));
+    let visible = app.state::<Mutex<recovery::Overlay>>().lock().unwrap().visible();
     let unlocked = OVERLAY_UNLOCKED.load(Ordering::Relaxed);
     let _ = app.emit_to("main", "desktop-overlay-state", serde_json::json!({ "visible": visible, "unlocked": unlocked }));
     let _ = app.emit_to("overlay", "desktop-overlay-unlock", serde_json::json!({ "unlocked": unlocked }));
@@ -1174,35 +1195,61 @@ fn set_unlocked(window: &tauri::WebviewWindow, unlocked: bool) {
     let _ = window.set_ignore_cursor_events(!unlocked);
 }
 
+/// Previous behavior:
 /// 收起悬浮窗(关闭按钮、托盘、顶栏按钮):先锁定恢复穿透,再隐藏并记下位置与「隐藏」;窗口保留,随时再打开
+/// Hiding now saves the layout and destroys the overlay. Showing it creates a fresh WebView.
 fn hide_overlay(app: &AppHandle, window: &tauri::WebviewWindow) {
     set_unlocked(window, false);
-    let _ = window.hide();
     save_layout(app, false);
+    let _ = window.hide();
+    let _ = window.as_ref().hide();
+    if window.destroy().is_err() { log_diag(app, "Overlay destroy failed"); }
 }
 
 /// 显示 / 隐藏悬浮窗;窗口意外不存在时按保存的服务器重建(Windows 上在事件回调里同步建窗会死锁,放到独立线程)
-fn toggle_overlay(app: &AppHandle) {
-    match app.get_webview_window("overlay") {
-        Some(window) if window.is_visible().unwrap_or(false) => hide_overlay(app, &window),
-        Some(window) => {
-            let _ = window.show();
-            save_layout(app, true);
-        }
-        None => {
-            let Some(server) = app.try_state::<OverlayServer>().map(|server| server.0.clone()) else { return };
-            let app = app.clone();
-            std::thread::spawn(move || match build_overlay(&app, &server, saved_lang(&app), true) {
-                Ok(()) => {
-                    save_layout(&app, true);
-                    emit_overlay_state(&app);
-                }
-                Err(error) => eprintln!("无法重建悬浮窗:{error}"),
+fn overlay_event(app: &AppHandle, event: OverlayEvent) {
+    use recovery::OverlayAction;
+    let Some(server) = app.try_state::<OverlayServer>() else { return };
+    // Serialize transitions and persistence on the UI thread. Only construction runs off-thread.
+    let action = app.state::<Mutex<recovery::Overlay>>().lock().unwrap().update(event);
+    match action {
+        OverlayAction::Build => {
+            let server = server.0.clone();
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                let event = if build_overlay(&handle, &server, saved_lang(&handle)).is_ok() {
+                    OverlayEvent::Built
+                } else {
+                    log_diag(&handle, "Overlay creation failed");
+                    OverlayEvent::Failed
+                };
+                queue_overlay(&handle, event);
             });
-            return;
         }
+        OverlayAction::Present(unlocked) => {
+            if let Some(window) = app.get_webview_window("overlay") {
+                set_unlocked(&window, unlocked);
+                if window.as_ref().show().and_then(|_| window.show()).is_err() {
+                    log_diag(app, "Overlay show failed");
+                    overlay_event(app, OverlayEvent::Hide);
+                    return;
+                }
+                save_layout(app, true);
+            }
+        }
+        OverlayAction::Destroy => {
+            if let Some(window) = app.get_webview_window("overlay") {
+                hide_overlay(app, &window);
+            }
+        }
+        OverlayAction::Wait => {}
     }
     emit_overlay_state(app);
+}
+
+fn queue_overlay(app: &AppHandle, event: OverlayEvent) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || overlay_event(&handle, event));
 }
 
 /// 两个窗口共用服务器事件权限;悬浮窗只多一个解锁时拖动抓手用的拖动权限,其余窗口控制只给主窗口。
@@ -1340,6 +1387,7 @@ fn direct_target(pending: Option<Pending>, link: Option<&Url>, saved: Option<&Ur
 }
 
 fn start(app: &AppHandle, link: Option<Url>) -> Result<(), Box<dyn std::error::Error>> {
+    log_diag(app, "Startup");
     let saved = saved_server(app);
     let pending = take_pending(&app.path().app_config_dir()?)?;
     let Some(target) = direct_target(pending, link.as_ref(), saved.as_ref()) else {
@@ -1353,7 +1401,10 @@ fn start(app: &AppHandle, link: Option<Url>) -> Result<(), Box<dyn std::error::E
     build_local(app, "splash", None, None)?;
     allow_server(app, &server)?;
     build_main(app, &server)?;
-    build_overlay(app, &server, saved_lang(app), false)?;
+    log_diag(app, "Main created");
+    if saved_layout(app).visible {
+        queue_overlay(app, OverlayEvent::Show);
+    }
     Ok(())
 }
 
@@ -1367,14 +1418,18 @@ fn open_mic_settings() -> Result<(), String> {
     std::process::Command::new(program).arg(page).spawn().map(drop).map_err(|e| e.to_string())
 }
 
-fn show_main(app: &AppHandle) {
-    let label = if app.state::<Picker>().active.load(Ordering::SeqCst) {
+fn active_label(app: &AppHandle) -> &'static str {
+    if app.state::<Picker>().active.load(Ordering::SeqCst) {
         "picker"
     } else if app.try_state::<Startup>().is_some_and(|startup| !startup.boot.lock().unwrap().shown) {
         "splash"
     } else {
         "main"
-    };
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    let label = active_label(app);
     focus(app, label);
 }
 
@@ -1390,23 +1445,27 @@ fn on_menu(app: &AppHandle, id: &str) {
     let overlay = app.get_webview_window("overlay");
     match id {
         "show" => show_main(app),
-        "overlay" => toggle_overlay(app),
+        "reload" => {
+            let label = active_label(app);
+            if label == "splash" && splash_action(app.clone(), "retry".into()).is_err() {
+                log_diag(app, "Startup retry failed");
+            }
+            if let Some(window) = app.get_webview_window(label) {
+                if window.reload().is_err() { log_diag(app, "Window reload failed"); }
+                focus(app, label);
+            }
+        }
+        #[cfg(windows)]
+        "compat_disable_gpu" => prompt_gpu(app, !saved_gpu_mode(app)),
+        "overlay" => queue_overlay(app, OverlayEvent::Toggle),
         // 交给网页切换并保存「全部成员 / 只显示说话者」
         "overlay-mode" => {
             let _ = app.emit_to("main", "desktop-overlay-mode", ());
         }
         // 解锁后由网页显示虚线框与拖动抓手,可拖动和调整大小(不出系统标题栏);再点一次锁定并恢复穿透
         "overlay-move" => {
-            if let Some(window) = overlay {
-                let _ = window.show();
-                let unlocked = !OVERLAY_UNLOCKED.load(Ordering::Relaxed);
-                set_unlocked(&window, unlocked);
                 // 锁定时记下拖好的位置与大小(不在拖动中逐像素写盘)
-                if !unlocked {
-                    save_layout(app, true);
-                }
-                emit_overlay_state(app);
-            }
+            queue_overlay(app, OverlayEvent::Move);
         }
         "server" => open_picker(app),
         // 检查 / 安装更新:原生确认框与签名校验都在 updater.rs
@@ -1465,7 +1524,11 @@ fn apply_icon(app: &AppHandle, payload: &str) {
 }
 
 fn tray_menu_entries(lang: &str, include_update: bool) -> Vec<(&'static str, &'static str)> {
-    tray_labels(lang).items.into_iter().filter(|(id, _)| include_update || *id != "update").collect()
+    let mut items: Vec<_> = tray_labels(lang).items.into_iter().filter(|(id, _)| include_update || *id != "update").collect();
+    items.insert(1, ("reload", "Reload Window"));
+    #[cfg(windows)]
+    items.insert(2, ("compat_disable_gpu", "Compatibility mode (Disable GPU)"));
+    items
 }
 
 fn tray_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
@@ -1535,6 +1598,133 @@ fn build_tray(app: &AppHandle, lang: &str) -> tauri::Result<()> {
     Ok(())
 }
 
+fn log_diag(app: &AppHandle, stage: &'static str) {
+    append_diag(app, stage, "");
+}
+
+fn append_diag(app: &AppHandle, stage: &'static str, runtime: &str) {
+    use std::io::Write;
+    static LOCK: Mutex<()> = Mutex::new(());
+    let Ok(_guard) = LOCK.lock() else { return };
+    let Ok(dir) = app.path().app_data_dir() else { return };
+    if fs::create_dir_all(&dir).is_err() { return; }
+    let file = dir.join("desktop.log");
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let version: String = runtime.chars().take(48).take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let line = format!("{time} {} {stage} {version}\n", env!("CARGO_PKG_VERSION"));
+    if file.metadata().is_ok_and(|m| m.len() + line.len() as u64 > 256 * 1024) {
+        let _ = fs::write(file, line);
+    } else if let Ok(mut out) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = out.write_all(line.as_bytes());
+    }
+}
+
+#[cfg(windows)]
+const GPU_ARGS: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+
+#[cfg(windows)]
+fn gpu_file(app: &AppHandle) -> tauri::Result<PathBuf> {
+    app.path().app_config_dir().map(|dir| dir.join("compat_disable_gpu"))
+}
+
+#[cfg(windows)]
+fn saved_gpu_mode(app: &AppHandle) -> bool {
+    gpu_file(app).ok().and_then(|path| fs::read_to_string(path).ok()).as_deref() == Some("true")
+}
+
+#[cfg(windows)]
+struct GpuDisabled(bool);
+
+#[cfg(windows)]
+fn configure_gpu(app: &AppHandle) {
+    use std::env;
+    let current = env::var(GPU_ARGS).unwrap_or_default();
+    let added = env::var_os("RALLYVOX_GPU_SUFFIX").is_some();
+    let requested = saved_gpu_mode(app) || env::args_os().any(|arg| arg == "--disable-gpu");
+    // WebView2 appends this to wry's environment options (features and autoplay).
+    let (args, injected) = recovery::browser_args(&current, added, requested);
+    if args != current { env::set_var(GPU_ARGS, &args); }
+    if injected {
+        env::set_var("RALLYVOX_GPU_SUFFIX", "1");
+    } else if added {
+        env::remove_var("RALLYVOX_GPU_SUFFIX");
+    }
+    let disabled = args.split_ascii_whitespace().any(|arg| arg == "--disable-gpu");
+    app.manage(GpuDisabled(disabled));
+    log_diag(app, if disabled { "GPU disabled" } else { "GPU default" });
+}
+
+#[cfg(windows)]
+fn prompt_gpu(app: &AppHandle, enable: bool) {
+    let handle = app.clone();
+    let message = if enable { "Disable GPU acceleration and restart RallyVox?" }
+        else { "Restore default GPU settings and restart RallyVox? The --disable-gpu launch flag takes precedence." };
+    app.dialog().message(message).buttons(MessageDialogButtons::OkCancel).show(move |ok| {
+        if !ok { return; }
+        if write_config(gpu_file(&handle), if enable { "true" } else { "false" }).is_ok() {
+            handle.request_restart();
+        } else {
+            log_diag(&handle, "GPU preference write failed");
+            handle.dialog().message("Could not save graphics settings.").show(|_| {});
+        }
+    });
+}
+
+#[cfg(windows)]
+fn watch_process(app: AppHandle, core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2) {
+    use recovery::{Action, Failure};
+    use webview2_com::{ProcessFailedEventHandler, Microsoft::Web::WebView2::Win32::*};
+    let start = Instant::now();
+    let policy = Mutex::new(recovery::Recovery::default());
+    let handle = app.clone();
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        unsafe { args.ProcessFailedKind(&mut kind)?; }
+        let failure = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Failure::Renderer,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => Failure::Frame,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => Failure::Hung,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED => Failure::Gpu,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => Failure::Browser,
+            _ => Failure::Other,
+        };
+        let action = policy.lock().unwrap().record(failure, start.elapsed());
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            log_diag(&app, match failure {
+                Failure::Renderer => "ProcessFailed renderer",
+                Failure::Frame => "ProcessFailed frame",
+                Failure::Hung => "ProcessFailed unresponsive",
+                Failure::Gpu => "ProcessFailed GPU",
+                Failure::Browser => "ProcessFailed browser",
+                Failure::Other => "ProcessFailed other",
+            });
+            match action {
+                Action::Reload => {
+                    if let Some(main) = app.get_webview_window("main") {
+                        if main.reload().is_err() { log_diag(&app, "Renderer reload failed"); }
+                    }
+                }
+                Action::SuggestGpu if !app.state::<GpuDisabled>().0 => prompt_gpu(&app, true),
+                Action::SuggestRestart => {
+                    let handle = app.clone();
+                    app.dialog().message("WebView2 stopped. Restart RallyVox?")
+                        .buttons(MessageDialogButtons::OkCancel).show(move |ok| {
+                            if ok { handle.request_restart(); }
+                        });
+                }
+                _ => {}
+            }
+        });
+        Ok(())
+    }));
+    let mut token = 0;
+    if unsafe { core.add_ProcessFailed(&handler, &mut token) }.is_err() {
+        log_diag(&app, "ProcessFailed registration failed");
+    }
+}
+
 fn main() {
     let keys = hotkey::default_keys();
     let listener_keys = keys.clone();
@@ -1542,6 +1732,7 @@ fn main() {
     let mut launch = Some(launch_link());
     tauri::Builder::default()
         .manage(Picker::default())
+        .manage(Mutex::new(recovery::Overlay::default()))
         // 只留一个实例:再次启动(包括点了 rallyvox:// 链接)时把参数交给正在运行的实例。须最先注册
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main(app);
@@ -1558,6 +1749,7 @@ fn main() {
             let handle = app.handle().clone();
             #[cfg(target_os = "windows")]
             {
+                configure_gpu(&handle);
                 win_probe::sweep_on_start();
                 handle.manage(win_probe::Probes::default());
             }
@@ -1578,6 +1770,9 @@ fn main() {
             // 键位没变的(网页每次保存设置都会重发)不算一次改绑,免得调个音量就挡住紧接着的改键
             let keys_handle = handle.clone();
             app.listen_any("desktop-keys", move |event| {
+                #[cfg(windows)]
+                let focused = hotkey::MAIN_FOCUSED.load(Ordering::Relaxed);
+                #[cfg(not(windows))]
                 let focused = keys_handle.get_webview_window("main").and_then(|window| window.is_focused().ok()).unwrap_or(false);
                 let ack = listener_keys.lock().unwrap().rebind(event.payload(), focused, Instant::now());
                 let _ = keys_handle.emit_to("main", "desktop-keys-ack", ack);
@@ -1596,7 +1791,7 @@ fn main() {
             app.listen_any("desktop-overlay-move", move |_| on_menu(&overlay_handle, "overlay-move"));
             // 顶栏悬浮窗按钮:与托盘「显示/隐藏悬浮窗」同一操作
             let toggle_handle = handle.clone();
-            app.listen_any("desktop-overlay-toggle", move |_| toggle_overlay(&toggle_handle));
+            app.listen_any("desktop-overlay-toggle", move |_| queue_overlay(&toggle_handle, OverlayEvent::Toggle));
             // 主窗口或悬浮窗网页(重新)加载后回报当前显隐与解锁状态
             let ready_handle = handle.clone();
             app.listen_any("desktop-overlay-ready", move |_| emit_overlay_state(&ready_handle));
@@ -1614,8 +1809,13 @@ fn main() {
             hotkey::spawn(handle, keys.clone());
             Ok(())
         })
+        // Previous behavior:
         // 关闭主窗口只是隐藏到托盘,语音不断开;关闭悬浮窗(如 Alt+F4)也只是锁定并收起,不销毁,随时能再打开
+        // Main closes to the tray with audio active. Overlay close destroys its window.
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(focused) = event {
+                if window.label() == "main" { hotkey::MAIN_FOCUSED.store(*focused, Ordering::Relaxed); }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "picker" {
                     api.prevent_close();
@@ -1627,21 +1827,25 @@ fn main() {
                 }
                 if window.label() == "main" {
                     api.prevent_close();
+                    hotkey::MAIN_FOCUSED.store(false, Ordering::Relaxed);
                     let _ = window.hide();
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        if main.as_ref().hide().is_err() { log_diag(window.app_handle(), "WebView hide failed"); }
+                    }
                 }
                 if window.label() == "overlay" {
                     api.prevent_close();
-                    let app = window.app_handle();
-                    if let Some(overlay) = app.get_webview_window("overlay") {
-                        hide_overlay(app, &overlay);
-                    }
-                    emit_overlay_state(app);
+                    queue_overlay(window.app_handle(), OverlayEvent::Hide);
                 }
             }
         })
         .build(tauri::generate_context!())
         .expect("启动 RallyVox 桌面客户端失败")
         .run(move |_app, _event| {
+            // Tauri releases the old label before delivering this run event.
+            if let tauri::RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } = &_event {
+                if label == "overlay" { overlay_event(_app, OverlayEvent::Destroyed); }
+            }
             #[cfg(target_os = "windows")]
             if let tauri::RunEvent::Exit = _event {
                 _app.state::<win_probe::Probes>().shutdown();
@@ -1687,12 +1891,22 @@ mod tests {
 
     #[test]
     fn overlay_layout_round_trips_and_falls_back() {
-        let layout = OverlayLayout { x: -1500.0, y: 40.5, width: 300.0, height: 500.0, visible: false };
-        assert_eq!(parse_layout(&serde_json::to_string(&layout).unwrap()), layout);
+        let layout = OverlayLayout { version: 1, x: -1500.0, y: 40.5, width: 300.0, height: 500.0, visible: true };
+        let file = std::env::temp_dir().join(format!("rallyvox-layout-{}.json", std::process::id()));
+        for legacy in [r#"{"x":-1500,"y":40.5,"width":300,"height":500,"visible":true}"#,
+                       r#"{"version":0,"x":-1500,"y":40.5,"width":300,"height":500,"visible":true}"#] {
+            fs::write(&file, legacy).unwrap();
+            let migrated = OverlayLayout { visible: false, ..layout };
+            assert_eq!(super::read_layout(&file).unwrap(), migrated);
+            assert_eq!(parse_layout(&fs::read_to_string(&file).unwrap()), migrated);
+        }
+        fs::write(&file, serde_json::to_vec(&layout).unwrap()).unwrap();
+        assert_eq!(super::read_layout(&file).unwrap(), layout);
+        fs::remove_file(file).unwrap();
         let defaults = OverlayLayout::default();
-        assert_eq!(defaults, OverlayLayout { x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: true });
+        assert_eq!(defaults, OverlayLayout { version: 1, x: 16.0, y: 16.0, width: 260.0, height: 420.0, visible: false });
         // 缺字段只补那一项;类型不对、不是 JSON、空文件整份回落默认
-        assert_eq!(parse_layout(r#"{"x":100,"visible":false}"#), OverlayLayout { x: 100.0, visible: false, ..defaults });
+        assert_eq!(parse_layout(r#"{"version":1,"x":100,"visible":false}"#), OverlayLayout { x: 100.0, visible: false, ..defaults });
         for text in [r#"{"x":"100"}"#, r#"{"visible":1}"#, "null", "不是 JSON", ""] {
             assert_eq!(parse_layout(text), defaults, "{text}");
         }
@@ -1702,7 +1916,7 @@ mod tests {
     fn overlay_layout_is_clamped_to_connected_screens() {
         // 主屏 1920×1040 工作区 + 左侧副屏(负坐标)
         let both = [(0.0, 0.0, 1920.0, 1040.0), (-1280.0, 0.0, 1280.0, 1000.0)];
-        let on_second = OverlayLayout { x: -1200.0, y: 300.0, width: 300.0, height: 500.0, visible: true };
+        let on_second = OverlayLayout { version: 1, x: -1200.0, y: 300.0, width: 300.0, height: 500.0, visible: true };
         assert_eq!(clamp_layout(on_second, &both), on_second, "在副屏上保持原位");
         // 拔掉副屏:回到主屏 (16, 16),大小与显隐保留
         let primary = [(0.0, 0.0, 1920.0, 1040.0)];
@@ -1767,8 +1981,13 @@ mod tests {
         for lang in ["zh-CN", "en"] {
             let full: Vec<_> = tray_menu_entries(lang, true).into_iter().map(|(id, _)| id).collect();
             let store: Vec<_> = tray_menu_entries(lang, false).into_iter().map(|(id, _)| id).collect();
-            assert_eq!(full, ["show", "overlay", "overlay-mode", "overlay-move", "server", "update", "quit"]);
-            assert_eq!(store, ["show", "overlay", "overlay-mode", "overlay-move", "server", "quit"]);
+            for entries in [&full, &store] {
+                assert!(entries.contains(&"reload"));
+                assert_eq!(entries.contains(&"compat_disable_gpu"), cfg!(windows));
+            }
+            let original = |items: Vec<&'static str>| items.into_iter().filter(|id| !matches!(*id, "reload" | "compat_disable_gpu")).collect::<Vec<_>>();
+            assert_eq!(original(full), ["show", "overlay", "overlay-mode", "overlay-move", "server", "update", "quit"]);
+            assert_eq!(original(store), ["show", "overlay", "overlay-mode", "overlay-move", "server", "quit"]);
         }
     }
 

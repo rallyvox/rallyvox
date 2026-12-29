@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'">
   <title data-i18n="title"></title>
-  <script>document.documentElement.dataset.theme = window.desktop.theme;</script>
+  <script>document.documentElement.dataset.theme = window.desktop?.theme || "dark";</script>
   <style>
     :root {
       --fs-xs: 12px; --fs-sm: 13px; --fs-md: 15px; --fs-lg: 17px;
@@ -80,6 +80,7 @@
     </div>
   </header>
   <main>
+    <p id="launch-status" role="status">Starting RallyVox...</p>
     <section class="auth-card" id="picker" hidden>
       <form id="form" class="auth-form">
         <svg class="logo" aria-label="RallyVox"><use href="#i-logo"/></svg>
@@ -110,6 +111,24 @@
     <span></span><progress max="100"></progress><span id="size"></span>
   </footer>
   <script>
+    const statusNode = document.getElementById('launch-status');
+    function launchError() {
+      statusNode.textContent = 'RallyVox could not start. Reload Window from the tray or Exit and reopen the app.';
+      statusNode.hidden = false;
+      document.getElementById('picker').hidden = true;
+      document.getElementById('splash').hidden = true;
+    }
+    const previousError = window.onerror;
+    window.onerror = launchError;
+    window.addEventListener('unhandledrejection', launchError);
+    try {
+      initialize();
+      window.onerror = previousError;
+      window.removeEventListener('unhandledrejection', launchError);
+    } catch {
+      launchError();
+    }
+    function initialize() {
     const { desktop, desktopTranslations, __TAURI__: { event, core, window: windows } } = window;
     const $ = selector => document.querySelector(selector);
     const lang = desktop.lang || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
@@ -156,7 +175,14 @@
     function splash() {
       document.title = words.product;
       $('#host').textContent = $('#host').title = desktop.host;
-      const send = action => core.invoke('splash_action', { action });
+      async function send(action) {
+        try {
+          await core.invoke('splash_action', { action });
+        } catch {
+          $('#status').textContent = words.recovery;
+          $('#actions').hidden = $('[data-i18n=retry]').hidden = false;
+        }
+      }
       for (const button of document.querySelectorAll('#actions button')) button.onclick = () => send(button.dataset.i18n);
       event.listen('desktop-connection', ({ payload: { slow, recovery, legacy } }) => {
         $('#status').textContent = recovery ? words.recovery : slow ? words.slow : words.connecting;
@@ -230,6 +256,9 @@
         recent.append(row);
       }
 
+      function parseUrl(text) {
+        try { return new URL(text); } catch { return null; }
+      }
       const hasParam = (url, key) => [url.search, url.hash.slice(1)].some(part => new URLSearchParams(part).getAll(key).some(Boolean));
       // 整个链接只留在闭包中,不写入提示、title 或 data 属性。
       async function checkClipboard() {
@@ -238,12 +267,12 @@
         let text;
         try {
           text = (await navigator.clipboard.readText()).trim();
-        } catch (error) {
-          if (error.name === 'NotAllowedError') return;
-          throw error;
+        } catch {
+          return;
         }
-        if (input.value.trim() || !/^https:\/\/\S+$/i.test(text) || !URL.canParse(text)) return;
-        const url = new URL(text);
+        if (input.value.trim() || !/^https:\/\/\S+$/i.test(text)) return;
+        const url = parseUrl(text);
+        if (!url) return;
         const type = hasParam(url, 'temp') ? words.guest : hasParam(url, 'invite') ? words.invite : words.server;
         clip.querySelector('b').textContent = url.host;
         clip.querySelector('span').textContent = '· ' + type;
@@ -273,6 +302,8 @@
     $('#' + desktop.view).hidden = false;
     if (desktop.view === 'splash') splash();
     else picker();
+    statusNode.hidden = true;
+    }
   </script>
 </body>
 </html>
