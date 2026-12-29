@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 // 只调用统计方法,不启动浏览器音频设备和轮询定时器。
 Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null } });
-const { Voice } = await import('../public/voice.js');
+const { Voice, probeVoice } = await import('../public/voice.js');
 const peer = quality => ({ pc: { connectionState: 'connected' }, quality });
 
 test('SFU 多槽位按采样间隔计算音频收发码率,首帧不估算', t => {
@@ -55,4 +55,32 @@ test('mesh retry restarts stalled offers and skips connected, unready and remote
   voice.retryConnection();
   assert.deepEqual(restarts, ['stalled', 'failed']);
   assert.deepEqual(offers, restarts);
+});
+
+test('the UDP probe excludes TCP candidates even when TCP is the only path', async t => {
+  const previous = globalThis.RTCPeerConnection;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = previous;
+  });
+  t.mock.method(globalThis, 'setTimeout', () => {});
+  const udp = 'a=candidate:1 1 udp 2130706175 192.0.2.1 3479 typ host';
+  const tcp = 'a=candidate:2 1 TCP 1526725887 192.0.2.1 3479 typ host tcptype passive';
+  const applied = [];
+  globalThis.RTCPeerConnection = class {
+    addTransceiver() {}
+    createOffer() { return { sdp: 'v=0' }; }
+    setLocalDescription(offer) { this.localDescription = offer; }
+    setRemoteDescription({ sdp }) {
+      applied.push(sdp);
+      this.iceConnectionState = sdp.includes('a=candidate:') ? 'connected' : 'failed';
+      this.oniceconnectionstatechange();
+    }
+    getStats() { return new Map(); }
+    close() {}
+  };
+  const probe = answer => probeVoice(async () => ({ mode: 'sfu', answer }));
+  assert.equal((await probe(`v=0\r\n${tcp}\r\n${udp}\r\n`)).ok, true);
+  assert.equal((await probe(`v=0\n${tcp.toLowerCase()}`)).ok, false);
+  assert.deepEqual(applied, [`v=0\r\n${udp}\r\n`, 'v=0\n']);
 });

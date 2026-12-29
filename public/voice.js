@@ -54,7 +54,9 @@ export async function probeVoice(post, config = {}) {
       };
       setTimeout(() => resolve(false), 6000);
     });
-    await pc.setRemoteDescription({ type: 'answer', sdp: result.answer });
+    // This diagnostic must not report a TCP fallback as UDP connectivity.
+    const sdp = result.answer.replace(/^a=candidate:\S+[ \t]+\d+[ \t]+tcp[ \t]+[^\r\n]*(?:\r?\n|$)/gim, '');
+    await pc.setRemoteDescription({ type: 'answer', sdp });
     const ok = await connected;
     const ms = Math.round(performance.now() - started);
     let relay = false;

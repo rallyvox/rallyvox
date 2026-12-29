@@ -73,6 +73,7 @@ write_compose() {
     echo '    ports:'
     echo "      - \"127.0.0.1:$PORT:7419\""
     if [ "$SFU" = 1 ]; then echo "      - \"$SFU_PORTS:$SFU_PORTS/udp\""; fi
+    if [ "$SFU" = 1 ]; then echo "      - \"$SFU_PORTS:$SFU_PORTS/tcp\""; fi
     echo '    volumes:'
     echo '      - guild-data:/app/data'
     if [ "$PROXY" = caddy ]; then
@@ -415,7 +416,7 @@ restore_backup() {
 needed_rules() {
   rules=''
   if [ "$PROXY" = caddy ]; then rules='80/tcp 443/tcp'; fi
-  if [ "$SFU" = 1 ]; then rules="$rules 3479:3486/udp"; fi
+  if [ "$SFU" = 1 ]; then rules="$rules 3479:3486/udp 3479:3486/tcp"; fi
   if [ "$TURN" = 1 ]; then rules="$rules 3478/udp 3478/tcp 49160:50160/udp"; fi
   printf '%s' "$rules"
 }
@@ -465,6 +466,10 @@ show_status() {
   if [ "$SFU" = 1 ]; then
     say "音频转发:开启,公网 IP $(env_get SFU_PUBLIC_IP),UDP $SFU_PORTS" "Audio relay: on, public IP $(env_get SFU_PUBLIC_IP), UDP $SFU_PORTS"
     if [ -z "$(port_user u 3479)" ]; then say '  ✘ 本机没有在监听 UDP 3479' '  ✘ Nothing is listening on UDP 3479'; fi
+    if [ "$(env_get SFU_TCP)" != 0 ]; then
+      printf 'Passive ICE-TCP: TCP %s\n' "$SFU_PORTS"
+      if [ -z "$(port_user t 3479)" ]; then printf '%s\n' '  Nothing is listening on TCP 3479'; fi
+    fi
   else
     say '音频转发:关闭(点对点直连)' 'Audio relay: off (peer-to-peer)'
   fi

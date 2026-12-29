@@ -59,7 +59,7 @@ export function applyAnswerPtime(sdp, ptime) {
 
 export function entryAnswer(req, sdp) {
   const ip = entryIps.get((req.headers.host || '').toLowerCase().replace(/:\d+$/, ''));
-  return ip ? sdp.replace(/^(a=candidate:\S+ \d+ udp \d+ )\S+( \d+ typ host)/gim, `$1${ip}$2`) : sdp;
+  return ip ? sdp.replace(/^(a=candidate:\S+ \d+ (?:udp|tcp) \d+ )\S+( \d+ typ host)/gim, `$1${ip}$2`) : sdp;
 }
 // 运行态摘要(给诊断接口):各工作线程最近一帧统计在读取时求和
 const status = { workers: 0, port: 0, restarts: 0, lastExitCode: null, lastExitAt: null, fleetProtect: false };

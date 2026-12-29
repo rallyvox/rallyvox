@@ -24,6 +24,8 @@ use str0m::net::{Protocol, Receive};
 use str0m::rtp::{Extension, RtpWrite, SeqNo};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
+mod tcp;
+
 type PeerId = usize;
 type Name = Arc<str>;
 
@@ -789,6 +791,7 @@ struct Sfu {
     main: Sender<MainEvent>,
     socket: UdpSocket,
     host: SocketAddr,
+    tcp: tcp::Transport,
     debug: bool,
     peers: Vec<Option<Peer>>,
     ids: HashMap<Name, PeerId>,
@@ -821,6 +824,7 @@ impl Sfu {
         tx.fleet = fleet.enabled;
         Self {
             index, others, main, socket, host, debug,
+            tcp: tcp::Transport::default(),
             peers: Vec::new(),
             ids: HashMap::new(),
             free_peers: Vec::new(),
@@ -867,6 +871,7 @@ impl Sfu {
             Err(e) => return reply_error(format!("host candidate: {e:?}")),
         };
         rtc.add_local_candidate(candidate);
+        self.tcp.advertise(&mut rtc, self.host);
         let answer = match rtc.sdp_api().accept_offer(offer) {
             Ok(answer) => answer,
             Err(e) => return reply_error(format!("accept: {e:?}")),
@@ -911,6 +916,7 @@ impl Sfu {
         peer.rtc.disconnect();
         self.ids.remove(peer.name.as_ref());
         self.addrs.retain(|_, owner| *owner != id);
+        self.tcp.remove(id);
         unlisten(&mut self.listeners, id, &peer.slots);
         self.free_peers.push(id);
         if report {
@@ -1153,7 +1159,11 @@ impl Sfu {
             });
             match output {
                 Ok(Output::Transmit(t)) => {
-                    self.tx.enqueue(t.destination, t.contents.into(), id, &mut self.peers, received_at, round_at, &mut self.stats);
+                    match t.proto {
+                        Protocol::Udp => self.tx.enqueue(t.destination, t.contents.into(), id, &mut self.peers, received_at, round_at, &mut self.stats),
+                        Protocol::Tcp => self.tcp.send(id, t.destination, &t.contents),
+                        _ => continue,
+                    }
                     if let Some(at) = enqueue_at {
                         self.stats.poll_enqueue += at.elapsed();
                     }
@@ -1262,6 +1272,20 @@ impl Sfu {
         }
     }
 
+    fn stun_owner(peers: &[Option<Peer>], input: &mut Input) -> Option<PeerId> {
+        // str0m 0.26 accepts a nominated address without checking its protocol.
+        // Probe with an impossible source port so even a matching UDP/TCP tuple
+        // must pass ICE username and integrity checks before we cache an owner.
+        let Input::Receive(_, packet) = input else { return None };
+        let source = packet.source;
+        packet.source.set_port(0);
+        let owner = peers.iter().position(|p| p.as_ref().is_some_and(|p| p.rtc.accepts(input)));
+        if let Input::Receive(_, packet) = input {
+            packet.source = source;
+        }
+        owner
+    }
+
     fn receive(&mut self, data: &[u8], source: SocketAddr, now: Instant, received_at: Instant) {
         let known = self.addrs.get(&source).copied();
         // 陌生来源只可能是 ICE 连通性检查,其余不解析也不逐连接询问。
@@ -1269,8 +1293,8 @@ impl Sfu {
             return;
         }
         let Ok(contents) = data.try_into() else { return };
-        let input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: self.host, contents });
-        let id = known.or_else(|| self.peers.iter().enumerate().find_map(|(id, p)| p.as_ref().filter(|p| p.rtc.accepts(&input)).map(|_| id)));
+        let mut input = Input::Receive(now, Receive { proto: Protocol::Udp, source, destination: self.host, contents });
+        let id = known.or_else(|| Self::stun_owner(&self.peers, &mut input));
         if self.debug {
             eprintln!("线程 {} 收到 {} 字节 来自 {source},归属 {id:?}", self.index, data.len());
         }
@@ -1867,6 +1891,7 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
         // B. 忙时一直非阻塞;只有空闲轮结束后才恢复阻塞等待。
         let rx_at = Instant::now();
         let rx_work = rx.read(&mut sfu, idle && !ctl_work);
+        let tcp_work = sfu.poll_tcp();
 
         // C. 同一个本地说话者每轮只发一个跨线程批次,统一写所有听众。
         let round_at = Instant::now();
@@ -1905,7 +1930,7 @@ fn run_worker(mut sfu: Sfu, ctl: Receiver<Ctl>, media: Receiver<Media>, pending:
             }
         }
         sfu.tx.flush(&sfu.socket, &sfu.peers, budgets.tx, &mut sfu.stats);
-        idle = !(ctl_work || rx_work || media_work || had_output || sfu.tx.waiting());
+        idle = !(ctl_work || rx_work || tcp_work || media_work || had_output || sfu.tx.waiting());
         let end = Instant::now();
         sfu.stats.stage_ctl += rx_at - started;
         sfu.stats.stage_rx += round_at - rx_at;
@@ -2034,8 +2059,17 @@ fn main() {
         let others = mailboxes.iter().filter(|m| m.index != index).cloned().collect();
         let main = main_tx.clone();
         let egress = egress.clone();
+        let mut tcp = tcp::Transport::default();
+        if std::env::var("SFU_TCP").as_deref() != Ok("0") {
+            let addr = socket.local_addr().unwrap();
+            match tcp::Transport::bind(addr) {
+                Ok(listener) => tcp = listener,
+                Err(e) => eprintln!("Warning: worker {index} cannot bind ICE-TCP on {addr}: {e}; using UDP only"),
+            }
+        }
         std::thread::spawn(move || {
             let mut sfu = Sfu::new(index, others, main, socket, host, loudest, fleet, egress, debug, TxQueues::new(tx_cap, tx_prio_cap));
+            sfu.tcp = tcp;
             sfu.adaptive = adaptive;
             sfu.duck_loudest = duck_loudest;
             run_worker(sfu, ctl, media, pending, budgets, batch);
@@ -2171,7 +2205,7 @@ mod tests {
         Slot::new(Mid::from("1"), seq, Instant::now())
     }
 
-    fn sfu(loudest: usize) -> Sfu {
+    pub(super) fn sfu(loudest: usize) -> Sfu {
         configured(loudest, None, None)
     }
 
@@ -2182,7 +2216,7 @@ mod tests {
         Sfu::new(0, vec![], tx, socket, host, loudest, FleetConfig::parse(enabled, min, loudest), Egress::new(None, 1), false, TxQueues::new(2048, 2048))
     }
 
-    fn init_crypto() {
+    pub(super) fn init_crypto() {
         static CRYPTO: std::sync::Once = std::sync::Once::new();
         CRYPTO.call_once(|| str0m::crypto::from_feature_flags().install_process_default());
     }
@@ -3230,6 +3264,36 @@ mod tests {
         }
         assert_eq!(received.len(), 2);
         assert_eq!(received[1], (received[0].0, received[0].1.wrapping_add(1)));
+    }
+
+    #[test]
+    fn answer_prefers_udp_and_only_advertises_passive_tcp_when_bound() {
+        init_crypto();
+        let now = Instant::now();
+        let tcp = tcp::Transport::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let host = "127.0.0.1:3479".parse().unwrap();
+        let answer = |transport: &tcp::Transport| {
+            let mut client = Rtc::builder().build(now);
+            let mut change = client.sdp_api();
+            change.add_media(MediaKind::Audio, Direction::SendOnly, None, None, None);
+            let (offer, _) = change.apply().unwrap();
+            let mut server = sfu_config().build(now);
+            server.add_local_candidate(Candidate::host(host, "udp").unwrap());
+            transport.advertise(&mut server, host);
+            server.sdp_api().accept_offer(offer).unwrap().to_sdp_string()
+        };
+        let sdp = answer(&tcp);
+        let candidates: Vec<_> = sdp.lines().filter(|l| l.starts_with("a=candidate:")).collect();
+        assert_eq!(candidates.len(), 2);
+        let udp = candidates.iter().find(|l| l.contains(" udp ")).unwrap();
+        let tcp = candidates.iter().find(|l| l.contains(" tcp ")).unwrap();
+        assert!(udp.contains(" 127.0.0.1 3479 typ host"));
+        assert!(tcp.contains(" 127.0.0.1 3479 typ host tcptype passive"));
+        let priority = |line: &str| line.split_whitespace().nth(3).unwrap().parse::<u32>().unwrap();
+        assert!(priority(udp) > priority(tcp));
+        let disabled = answer(&tcp::Transport::default());
+        assert_eq!(disabled.matches("a=candidate:").count(), 1);
+        assert!(disabled.contains(" udp ") && !disabled.contains(" tcp "));
     }
 
     #[test]

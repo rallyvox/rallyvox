@@ -12,6 +12,7 @@ import { ownerCode, password, tempDir, until } from './helpers.mjs';
 
 const dir = tempDir();
 delete process.env.DATA_FILE;
+process.env.SFU_PUBLIC_IPS = 'edge.example=192.0.2.7';
 Object.assign(process.env, { DATA_DIR: dir, BACKUP_INTERVAL_HOURS: '0', OWNER_CODE: ownerCode, SFU_BIN: process.execPath, SFU_SLOTS: '3' });
 const core = await import('../server/core.mjs');
 const { routes: chat } = await import('../server/chat.mjs');
@@ -763,4 +764,15 @@ test('SFU watchdog allows buffered stats then restarts on one silent worker', as
   supervisor.stopSfu();
   t.mock.timers.tick(5000);
   assert.equal(children.length, 2);
+});
+
+test('entry answers rewrite UDP and passive TCP host addresses only', () => {
+  const sdp = [
+    'a=candidate:1 1 udp 2130706175 192.0.2.1 3479 typ host',
+    'a=candidate:2 1 TCP 1526726655 192.0.2.1 3479 typ host tcptype passive',
+    'a=candidate:3 1 udp 12 192.0.2.1 49160 typ relay',
+  ].join('\r\n');
+  const answer = host => sfu.entryAnswer({ headers: { host } }, sdp);
+  assert.equal(answer('edge.example:443'), sdp.replaceAll('192.0.2.1 3479', '192.0.2.7 3479'));
+  assert.equal(answer('other.example'), sdp);
 });

@@ -26,6 +26,8 @@ services:
       # 音频转发:每个工作线程一个 UDP 端口(SFU_PORT 起连续,默认 3479–3486),须对公网开放。
       # 转发服务把容器内的端口号告诉客户端,所以两边端口号必须相同;改 SFU_PORT 时两边一起改
       - "3479-3486:3479-3486/udp"
+      # Passive ICE-TCP is enabled by default. Set SFU_TCP=0 in .env to disable the listener.
+      - "3479-3486:3479-3486/tcp"
     volumes:
       - guild-data:/app/data
 

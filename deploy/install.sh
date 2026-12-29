@@ -91,6 +91,7 @@ write_compose() {
     echo '    ports:'
     echo "      - \"127.0.0.1:$PORT:7419\""
     if [ "$SFU" = 1 ]; then echo "      - \"$SFU_PORTS:$SFU_PORTS/udp\""; fi
+    if [ "$SFU" = 1 ]; then echo "      - \"$SFU_PORTS:$SFU_PORTS/tcp\""; fi
     echo '    volumes:'
     echo '      - guild-data:/app/data'
     if [ "$PROXY" = caddy ]; then
@@ -335,7 +336,7 @@ fi
 # ---------- 本机防火墙:ufw / firewalld 正在运行且没放行所需端口时,询问是否一键放行(无人值守只提醒) ----------
 set --
 if [ "$PROXY" = caddy ]; then set -- "$@" 80/tcp 443/tcp; fi
-if [ "$SFU" = 1 ]; then set -- "$@" 3479:3486/udp; fi
+if [ "$SFU" = 1 ]; then set -- "$@" 3479:3486/udp 3479:3486/tcp; fi
 if [ "$TURN" = 1 ]; then set -- "$@" 3478/udp 3478/tcp 49160:50160/udp; fi
 FIREWALL=$(firewall_kind)
 MISSING=''
@@ -448,7 +449,7 @@ if [ "$PROXY" = none ]; then
 fi
 ports=''
 if [ "$PROXY" = caddy ]; then ports='TCP 80/443'; fi
-if [ "$SFU" = 1 ]; then ports="${ports:+$ports, }UDP $SFU_PORTS"; fi
+if [ "$SFU" = 1 ]; then ports="${ports:+$ports, }UDP/TCP $SFU_PORTS"; fi
 if [ "$TURN" = 1 ]; then ports="${ports:+$ports, }UDP/TCP 3478, UDP 49160-50160"; fi
 if [ -n "$ports" ]; then
   say "云服务器安全组还要放行:$ports(装好后可在网页向导第 1 步点「测试语音 UDP 连通性」实测)" \
