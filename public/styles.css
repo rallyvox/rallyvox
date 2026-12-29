@@ -88,14 +88,19 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 [hidden] { display: none !important; }
 #boot-screen { font-size: var(--fs-md); }
 #boot-status, #boot-script-error, #boot-compat-error { color: var(--muted); }
+/* Guard units inside var() since invalid computed values bypass earlier declarations. */
+:root { --viewport-height: 100vh; }
+@supports (height: 100dvh) {
+  :root { --viewport-height: 100dvh; }
+}
 #desktop-update { position: fixed; inset: auto 0 0; height: var(--update-height); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 12px; padding: 4px 12px; background: var(--panel); border-top: 1px solid var(--line); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; text-align: center; }
 #update-progress { width: 120px; height: 8px; accent-color: var(--green); }
 #update-size:empty { display: none; }
-.desktop-app:has(#desktop-update:not([hidden])) { --update-height: 36px; }
+.desktop-app #desktop-update, .desktop-app #desktop-update:not([hidden]) ~ :is(.app, .auth) { --update-height: 36px; }
 @media (max-width: 680px) {
-  .desktop-app:has(#desktop-update:not([hidden])) { --update-height: 64px; }
+  .desktop-app #desktop-update, .desktop-app #desktop-update:not([hidden]) ~ :is(.app, .auth) { --update-height: 64px; }
 }
-.desktop-app:has(#desktop-update:not([hidden])) .app { height: calc(var(--app-height, 100dvh) - var(--update-height)); }
+.desktop-app #desktop-update:not([hidden]) ~ .app { height: calc(var(--app-height, var(--viewport-height)) - var(--update-height)); }
 /* 手机专属节点(底部 Tab、语音控制台等):桌面端一律不显示。要带 !important——这些节点有的同时带 .tb-button、.ghost-icon 这类自己写了 display 的类;
    条件正好是 mobile.css 生效条件的反面,所以 ≤680px 时这条不存在,显示与否全由 mobile.css 决定 */
 @media not all and (max-width: 680px) { .m-only { display: none !important; } }
@@ -111,6 +116,7 @@ small { color: var(--muted); font-size: var(--fs-sm); }
   --rail-w: 0px;
   --side-w: 248px;
   --roster-w: 232px;
+  height: 100vh;
   height: 100dvh;
   display: grid;
   grid-template: 48px minmax(0, 1fr) / var(--rail-w) var(--side-w) minmax(0, 1fr) var(--roster-w);
@@ -387,7 +393,7 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 .system-event p b { min-width: 0; color: var(--text); font-weight: 600; }
 .system-event p span, .system-event time { flex: none; }
 .system-event time { font-size: var(--fs-xs); }
-.room-notice [aria-expanded='true'] .truncate { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30dvh; overflow-y: auto; }
+.room-notice [aria-expanded='true'] .truncate { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; max-height: 30dvh; overflow-y: auto; }
 
 /* 频道内成员舞台:语音状态一眼可见 */
 .stage { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
@@ -496,10 +502,10 @@ button.member-row:hover { background: var(--hover); }
 #reconnecting { flex: none; padding: 4px 12px; background: var(--side); color: var(--danger); text-align: center; }
 .statusbar.offline button { opacity: .6; }
 dialog { width: min(400px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); box-shadow: 0 20px 60px #0000004d; }
-dialog:modal { max-height: calc(100dvh - 64px); margin: auto; overflow: auto; overscroll-behavior: contain; }
+dialog:modal { max-height: calc(100vh - 64px); max-height: calc(100dvh - 64px); margin: auto; overflow: auto; overscroll-behavior: contain; }
 #room-dialog { width: min(720px, calc(100% - 32px)); }
 /* ===== 两座分栏设置中心(社区设置 / 个人设置):吸顶标题栏下,左侧分区导航 + 右侧独立纵向滚动的内容区 ===== */
-#settings-dialog, #guild-dialog, #admin-dialog { width: min(840px, calc(100% - 32px)); height: min(620px, calc(100dvh - 64px)); }
+#settings-dialog, #guild-dialog, #admin-dialog { width: min(840px, calc(100% - 32px)); height: min(620px, calc(100vh - 64px)); height: min(620px, calc(100dvh - 64px)); }
 /* 普通成员只有只读概览:窄一些,高度随内容 */
 #guild-dialog:has(.guild-edit.readonly) { width: min(480px, calc(100% - 32px)); height: fit-content; }
 dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: auto minmax(0, 1fr); gap: 0; padding-bottom: 0; }
@@ -575,7 +581,7 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .guild-discover h3 { font-size: var(--fs-md); }
 .discover-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 240px; overflow-y: auto; }
 dialog::backdrop { background: #0b1a1180; }
-.dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 52px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 52px)); padding: 8px; }
+.dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 52px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(var(--viewport-height) - var(--statusbar-height, 52px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }
 .dm-window .modal-title { gap: 8px; cursor: move; user-select: none; touch-action: none; }
 .dm-window .modal-title button { cursor: pointer; }
@@ -625,7 +631,7 @@ audio { display: none; }
 .context-menu { position: fixed; z-index: 10; min-width: 168px; max-width: min(360px, calc(100vw - 16px)); padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 30px #0003; }
 .context-menu header { padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .context-menu header strong { color: var(--text); }
-.context-menu { max-height: calc(100dvh - 16px); overflow-y: auto; }
+.context-menu { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; }
 .context-menu button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: var(--fs-sm); }
 .context-menu button:hover, .context-menu button:focus-visible { background: var(--green-soft); color: var(--green-strong); outline: none; }
 .context-menu button.danger { color: var(--danger); }
@@ -963,7 +969,7 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 [data-action="voice-net"]:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
 #voice-net-pop {
   position: fixed; z-index: 40; display: grid; gap: 10px; width: min(356px, calc(100vw - 16px));
-  max-height: calc(100dvh - 16px); overflow: auto; overscroll-behavior: contain; padding: 16px;
+  max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow: auto; overscroll-behavior: contain; padding: 16px;
   border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow), 0 16px 48px #0002;
   background: var(--panel); color: var(--text); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
 }
@@ -1262,9 +1268,9 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .react-picker button { width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; font-size: var(--fs-lg); }
 .react-picker button:hover { background: var(--hover); }
 /* 看图弹窗:选择器带上 dialog,才压得过通用的 dialog(宽 400px)与 dialog:modal(overflow: auto、max-height) */
-dialog.image-dialog { width: fit-content; max-width: 92vw; max-height: calc(100dvh - 80px); padding: 0; border: 0; background: transparent; box-shadow: none; overflow: visible; }
+dialog.image-dialog { width: fit-content; max-width: 92vw; max-height: calc(100vh - 80px); max-height: calc(100dvh - 80px); padding: 0; border: 0; background: transparent; box-shadow: none; overflow: visible; }
 .image-dialog::backdrop { background: rgb(0 0 0 / 75%); }
-dialog.image-dialog img { display: block; width: auto; height: auto; max-width: 92vw; max-height: calc(100dvh - 80px); border-radius: 8px; cursor: zoom-out; }
+dialog.image-dialog img { display: block; width: auto; height: auto; max-width: 92vw; max-height: calc(100vh - 80px); max-height: calc(100dvh - 80px); border-radius: 8px; cursor: zoom-out; }
 dialog.image-dialog .close { position: absolute; top: -36px; right: 0; background: rgb(0 0 0 / 45%); color: #fff; }
 .draft-bar[hidden], .mention-picker[hidden], .react-picker[hidden] { display: none; }
 .composer textarea[name=text] { flex: 1; min-width: 0; min-height: max(36px, calc(1.47em + 14px)); max-height: 120px; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: inherit; font: inherit; font-size: var(--fs-md); line-height: 1.47; resize: none; }
@@ -1361,7 +1367,7 @@ dialog.image-dialog .close { position: absolute; top: -36px; right: 0; backgroun
   .sb-shout .target { min-width: 84px; }
   .sb-shout .talk-button { flex: 0 1 auto; }
   .sb-shout .compact-label { overflow: hidden; text-overflow: ellipsis; }
-  .stage .queue-list { max-height: 20dvh; overflow-y: auto; }
+  .stage .queue-list { max-height: 20vh; max-height: 20dvh; overflow-y: auto; }
 }
 @media (min-width: 681px) and (max-width: 1120px) {
   .sb-main { gap: 2px; }
@@ -1377,4 +1383,44 @@ dialog.image-dialog .close { position: absolute; top: -36px; right: 0; backgroun
   .statusbar .sb-link { margin-left: auto; }
   .statusbar .sb-shout :is(.target, .talk-button), .statusbar .talk-mode { padding: 0 5px; margin: 0; }
   .room-head .desc, .room-head .crumb { display: none; }
+}
+
+/* Reserve the composer and a readable message area before sizing optional panels. */
+@media (min-width: 681px) {
+  .main > .chat { flex: 1 0 auto; }
+  .chat > .messages { contain: size; min-height: 88px; }
+  .main > :is(.stage, .room-notice, .alert-banner) { flex-shrink: 1; overflow-y: auto; }
+  .room-notice [aria-expanded='true'], .room-notice [aria-expanded='true'] .truncate { align-self: stretch; }
+  .stage { align-content: flex-start; }
+  .stage .queue-panel { display: flex; flex-direction: column; max-height: 100%; }
+  .stage .queue-list { min-height: 26px; }
+  .alert-banner.big .ab-main { flex-shrink: 1; overflow-y: auto; }
+  .alert-banner.big { justify-content: safe center; }
+}
+@media (min-width: 681px) and (max-height: 899px) {
+  .room-notice { max-height: 68px; }
+  .stage { padding: 4px; }
+  .queue-panel { padding: 4px; }
+  .queue-head { gap: 4px; }
+  .queue-head small { font-size: 12px; }
+  .stage .queue-list { margin-top: 4px; max-height: 60px; }
+  .queue-admin { margin-top: 4px; padding-top: 4px; gap: 4px; }
+  .queue-panel .chip { padding-inline: 3px; white-space: nowrap; font-size: 12px; font-weight: 500; }
+  .alert-banner.big { padding: 8px; gap: 6px; min-height: 0; max-height: 140px; }
+  .alert-banner.big > svg { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; }
+  .alert-banner.big .ab-main { width: calc(100% - 52px); gap: 0; }
+  .alert-banner.big .ab-main strong { font-size: 18px; }
+  .alert-banner.big .ab-main small { font-size: var(--fs-sm); }
+  .alert-banner.big .ab-actions { gap: 4px; }
+  .alert-banner.big .ab-actions .button { height: 28px; min-height: 28px; padding: 0 4px; font-size: 12px; }
+  .alert-banner.big .ab-close { top: 4px; right: 4px; }
+  .composer { padding-block: 6px; }
+  .composer textarea[name=text] { max-height: 80px; }
+}
+@media (min-width: 681px) and (max-height: 640px) {
+  .room-head { height: 40px; }
+  .room-notice { max-height: 46px; }
+  .stage .queue-list { max-height: 28px; }
+  .alert-banner.big { padding-block: 5px; gap: 4px; max-height: 108px; }
+  .composer textarea[name=text] { max-height: 56px; }
 }

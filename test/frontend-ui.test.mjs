@@ -424,3 +424,63 @@ test('custom accent ink meets AA on chat, stats and nested self mentions in both
     }
   }
 });
+
+test('legacy shells keep a viewport height with and without the desktop update bar', () => {
+  const launcher = read('../desktop/ui/index.html');
+  for (const shell of [section('.app {', 'height: 100dvh;', css), section('body {', 'height: 100dvh;', launcher)]) {
+    assert.match(shell, /height: 100vh;\s*$/);
+  }
+  assert.match(css, /--viewport-height: 100vh;[^@]*@supports \(height: 100dvh\)\s*\{\s*:root \{ --viewport-height: 100dvh;/);
+  assert.match(css, /#desktop-update:not\(\[hidden\]\) ~ \.app \{ height: calc\(var\(--app-height, var\(--viewport-height\)\) - var\(--update-height\)\);/);
+  assert.match(read('mobile.css'), /height: var\(--app-height, var\(--viewport-height\)\);/);
+  const html = read('index.html');
+  assert.match(html, /id="desktop-update"[^]*class="app"/);
+});
+
+test('desktop chat reserves message space and bounds crowded panels at short heights', () => {
+  const desktop = css.slice(css.lastIndexOf('@media', css.indexOf('.main > .chat {')));
+  assert.match(desktop, /@media \(min-width: 681px\)\s*\{\s*\.main > \.chat \{ flex: 1 0 auto;/);
+  assert.match(desktop, /\.chat > \.messages \{ contain: size; min-height: 88px;/);
+  assert.match(desktop, /:is\(\.stage, \.room-notice, \.alert-banner\) \{ flex-shrink: 1; overflow-y: auto;/);
+  const [, compact, short] = desktop.split(/@media \(min-width: 681px\) and \(max-height: (?:899|640)px\)/);
+  for (const selector of ['.room-notice', '.stage .queue-list', '.alert-banner.big', '.composer textarea[name=text]']) {
+    const limit = rules => Number(section(selector + ' {', '}', rules).match(/max-height: (\d+)px/)[1]);
+    assert.ok(limit(short) > 0 && limit(short) < limit(compact), selector);
+  }
+});
+
+test('drawer changes preserve both visible and hidden docked roster preferences', () => {
+  const rosterDocked = { matches: true };
+  const rosterWide = { matches: true };
+  const classes = new Set();
+  const storage = new Map();
+  let pressed;
+  const { setRoster, restoreRoster } = runInNewContext(
+    section('let dockedRosterShown', 'rosterWide.addEventListener') + '({ setRoster, restoreRoster })', {
+      rosterDocked, rosterWide, rosterOpen: {}, fitPaneWidths() {}, renderRoster() {},
+      paneApp: { classList: { toggle: (key, on) => on ? classes.add(key) : classes.delete(key) } },
+      localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+      document: { querySelectorAll: () => [{ setAttribute: (_, value) => { pressed = value; } }] },
+    });
+  function resize(width, shown) {
+    rosterDocked.matches = width >= 816;
+    rosterWide.matches = width >= 1081;
+    restoreRoster();
+    assert.equal(pressed, String(shown));
+    assert.equal(classes.has('no-roster'), rosterDocked.matches && !shown);
+    assert.equal(classes.has('show-roster'), false);
+  }
+  resize(1200, true);
+  resize(760, false);
+  resize(960, true);
+  setRoster(false, true);
+  resize(760, false);
+  setRoster(true, true);
+  assert.ok(classes.has('show-roster'));
+  resize(960, false);
+  resize(1200, true);
+  setRoster(false, true);
+  resize(760, false);
+  resize(960, false);
+  assert.equal(storage.get('echo-roster'), 'hidden');
+});

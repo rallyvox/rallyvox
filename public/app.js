@@ -4587,7 +4587,10 @@ for (const handle of paneApp.querySelectorAll('.pane-resizer')) {
   };
 }
 
+// Closing the narrow drawer must not change the docked preference.
+let dockedRosterShown = false;
 function setRoster(shown, remember = false) {
+  if (remember && rosterDocked.matches) dockedRosterShown = shown;
   const wide = rosterWide.matches;
   paneApp.classList.toggle('no-roster', rosterDocked.matches && !shown);
   paneApp.classList.toggle('show-roster', !rosterDocked.matches && shown);
@@ -4597,7 +4600,10 @@ function setRoster(shown, remember = false) {
   if (shown) renderRoster();
   if (wide && remember) localStorage.setItem('echo-roster', shown ? 'shown' : 'hidden');
 }
-const restoreRoster = () => setRoster(rosterWide.matches ? localStorage.getItem('echo-roster') !== 'hidden' : rosterDocked.matches && rosterToggle.getAttribute('aria-pressed') === 'true');
+const restoreRoster = () => {
+  if (rosterWide.matches) dockedRosterShown = localStorage.getItem('echo-roster') !== 'hidden';
+  setRoster(rosterDocked.matches && dockedRosterShown);
+};
 restoreRoster();
 rosterWide.addEventListener('change', restoreRoster);
 rosterDocked.addEventListener('change', restoreRoster);

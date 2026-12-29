@@ -14,7 +14,7 @@ html, body { overflow: hidden; overscroll-behavior: none; }
 .app.has-card .app-brand { display: none; }
 .gc-logo, .gc-text strong { display: none; }
 .app, .app.no-roster {
-  height: var(--app-height, 100dvh);
+  height: var(--app-height, var(--viewport-height));
   grid-template: calc(48px + var(--safe-t)) auto auto auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
   grid-template-areas: 'bar' 'tip' 'connection' 'alert' 'view' 'voice' 'tabs';
 }
@@ -378,7 +378,7 @@ dialog:modal:has(.modal-title) > .hub-modal { padding-bottom: 0; }
 #admin-guild-list .ban-row > div { flex-basis: calc(100% - 42px); }
 #register-email .button { min-height: var(--touch); }
 dialog.image-dialog { margin: auto; border-radius: 0; }
-.dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, 100dvh); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }
+.dm-window { inset: 0; z-index: 8; width: 100%; max-width: 100%; height: var(--app-height, var(--viewport-height)); max-height: none; padding: var(--safe-t) 0 0; border: 0; border-radius: 0; }
 .dm-window .modal-title { margin: 0; padding: 8px 10px; cursor: auto; touch-action: auto; }
 .dm-window .composer { padding-bottom: calc(8px + var(--safe-b)); }
 
