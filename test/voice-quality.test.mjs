@@ -25,7 +25,7 @@ test('SFU 多槽位按采样间隔计算音频收发码率,首帧不估算', t =
   assert.equal(voice.connectionSummary().outKbps, null);
   now += 1500;
   voice.readStats(sfu, stats(2));
-  assert.deepEqual(voice.connectionSummary(), { mode: 'sfu', connected: 1, total: 1, rtt: 24, jitter: 12, loss: 0.01, relay: true, inKbps: 16, outKbps: 6.6 });
+  assert.deepEqual(voice.connectionSummary(), { mode: 'sfu', connected: 1, total: 1, rtt: 24, jitter: 12, loss: 0.01, relay: true, protocol: 'relay', stalled: false, receiveOnlyStall: false, inKbps: 16, outKbps: 6.6 });
 });
 
 test('直连只汇总已连接对端,分别取最差质量、合计码率和任一中继', () => {
@@ -35,7 +35,7 @@ test('直连只汇总已连接对端,分别取最差质量、合计码率和任�
   peers.set('a', peer({ rtt: 48, jitter: 2, loss: 0.02, relay: true, inKbps: 4, outKbps: 2.5 }));
   peers.set('b', peer({ rtt: 36, jitter: 6, loss: 0.05, relay: false, inKbps: 8, outKbps: 3.5 }));
   peers.set('c', { pc: { connectionState: 'disconnected' }, quality: { rtt: 200, inKbps: 30 } });
-  assert.deepEqual(voice.connectionSummary(), { mode: 'mesh', connected: 2, total: 3, rtt: 48, jitter: 6, loss: 0.05, relay: true, inKbps: 12, outKbps: 6 });
+  assert.deepEqual(voice.connectionSummary(), { mode: 'mesh', connected: 2, total: 3, rtt: 48, jitter: 6, loss: 0.05, relay: true, protocol: 'relay', stalled: false, receiveOnlyStall: false, inKbps: 12, outKbps: 6 });
 });
 
 test('mesh retry restarts stalled offers and skips connected, unready and remote-offer peers', () => {
@@ -83,4 +83,89 @@ test('the UDP probe excludes TCP candidates even when TCP is the only path', asy
   assert.equal((await probe(`v=0\r\n${tcp}\r\n${udp}\r\n`)).ok, true);
   assert.equal((await probe(`v=0\n${tcp.toLowerCase()}`)).ok, false);
   assert.deepEqual(applied, [`v=0\r\n${udp}\r\n`, 'v=0\n']);
+});
+
+test('only active audio directions can stall, including during connection setup', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const self = { id: 'me', room: 'fleet', role: 'member' };
+  const other = { id: 'other', room: 'fleet' };
+  const sfu = { pc: { connectionState: 'connecting' }, sender: { replaceTrack: async () => {} } };
+  const voice = Object.assign(Object.create(Voice.prototype), {
+    sfu, state: { sfu: 1, member: self, members: [self, other], rooms: [{ id: 'fleet' }] },
+    slots: [other.id], slotAudios: [{}], mic: { readyState: 'live', enabled: false },
+    applyVolume() {}, tuneSender() {},
+  });
+  const sample = (ms, sent = 0, received = 0) => {
+    now += ms;
+    voice.readStats(sfu, new Map([
+      ['send', { kind: 'audio', type: 'outbound-rtp', bytesSent: sent }],
+      ['receive', { kind: 'audio', type: 'inbound-rtp', bytesReceived: received }],
+    ]));
+    return voice.connectionSummary().stalled;
+  };
+  voice.routeSfu(self);
+  assert.equal(sample(60000), false, 'quiet room with a retained slot');
+  voice.mic.enabled = true;
+  voice.routeSfu(self);
+  assert.equal(sample(5999), false);
+  assert.equal(sample(1, 0, 100), true, 'inbound progress cannot hide failed sending');
+  assert.equal(voice.connectionSummary().receiveOnlyStall, false);
+  assert.equal(sample(1, 200, 100), false);
+  sfu.pc.connectionState = 'connected';
+  other.talking = 'current';
+  voice.routeSfu(self);
+  assert.equal(sample(6000, 400, 100), true, 'outbound progress cannot hide failed reception');
+  assert.equal(voice.connectionSummary().receiveOnlyStall, true);
+  assert.equal(sample(6000, 400, 100), true);
+  assert.equal(voice.connectionSummary().receiveOnlyStall, false, 'both directions stalled');
+  other.talking = null;
+  voice.mic.enabled = false;
+  voice.routeSfu(self);
+  assert.equal(sample(60000, 400, 100), false);
+  other.talking = 'current';
+  voice.deafened = true;
+  voice.routeSfu(self);
+  assert.equal(sample(60000, 400, 100), false);
+});
+
+test('only recognized transport names reach the connection summary', () => {
+  const sfu = peer(null);
+  const voice = Object.assign(Object.create(Voice.prototype), { state: { sfu: 1 }, sfu });
+  for (const [protocol, candidateType, expected] of [
+    ['udp', 'host', 'udp'], ['tcp', 'host', 'tcp'], ['udp', 'relay', 'relay'], ['private.example', 'host', null],
+  ]) {
+    voice.readStats(sfu, new Map([
+      ['transport', { type: 'transport', selectedCandidatePairId: 'pair' }],
+      ['pair', { localCandidateId: 'local', remoteCandidateId: 'remote' }],
+      ['local', { candidateType }], ['remote', { protocol }],
+    ]));
+    assert.equal(voice.connectionSummary().protocol, expected);
+  }
+});
+
+test('changing compatibility mode restarts a connected mesh peer with the new TURN policy', () => {
+  const policies = [], offers = [];
+  let restarts = 0;
+  const pc = {
+    connectionState: 'connected', signalingState: 'stable',
+    getConfiguration: () => ({ bundlePolicy: 'max-bundle' }),
+    setConfiguration: config => policies.push(config),
+    restartIce: () => restarts++,
+  };
+  const tcp = 'turn:relay.example:3478?transport=tcp';
+  const iceServers = [{ urls: ['turn:relay.example:3478?transport=udp', tcp] }];
+  const voice = Object.assign(Object.create(Voice.prototype), {
+    state: { member: { room: 'fleet' }, iceServers },
+    peers: new Map([['other', { sender: {}, pc }]]),
+    async offer(id) { offers.push(id); }, update() {},
+  });
+  voice.setNetworkCompatibility(true);
+  voice.setNetworkCompatibility(false);
+  assert.equal(restarts, 2);
+  assert.deepEqual(offers, ['other', 'other']);
+  assert.deepEqual(policies, [
+    { bundlePolicy: 'max-bundle', iceTransportPolicy: 'relay', iceServers: [{ urls: [tcp] }] },
+    { bundlePolicy: 'max-bundle', iceTransportPolicy: 'all', iceServers },
+  ]);
 });

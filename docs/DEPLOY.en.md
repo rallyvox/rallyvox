@@ -27,7 +27,7 @@ The script (`deploy/install.sh`, byte-identical to `site/install.sh`) will:
 - If `.env` already exists in the install directory (or in a legacy default directory), the script refuses to overwrite it; use `sudo rallyvox` to manage the existing install.
 - Unattended / CI environment variables: `RV_PROXY` (`caddy` / `none`), `RV_PORT`, `RV_DOMAIN`, `RV_NAME` (optional), `RV_SFU` (`y` / `n`), `RV_PUBLIC_IP`, `RV_TURN` (`y` / `n`), `RV_FIREWALL` (`y` / `n`), `RV_YES=1`; `RV_DIR` overrides the install directory; `RV_IMAGE` overrides the image (official release tags only: `:stable` or semantic versions like `:0.1.0`); `RV_CLI_URL` overrides where the host command is downloaded from.
 - In local-port mode the script ends with the key reverse-proxy settings: proxy to `http://127.0.0.1:<port>`, forward `X-Real-IP`, and disable buffering with `proxy_buffering off` (required for live updates); see `deploy/nginx.conf` for a full template.
-- Open the same ports in your cloud security group: TCP 80 / 443 (Caddy mode), UDP 3479–3486 (audio relay), UDP/TCP 3478 and UDP 49160–50160 (local TURN).
+- In your cloud security group, allow TCP 80 and 443 for Caddy, UDP and TCP 3479–3486 for the SFU, and UDP/TCP 3478 plus UDP 49160–50160 for local TURN.
 
 ### First-Time Web Setup Wizard
 
@@ -130,7 +130,11 @@ When the main server runs elsewhere and a separate machine (e.g. in Hong Kong, J
 curl -fsSL https://rallyvox.app/install-turn.sh | sudo sh
 ```
 
-The script (`deploy/install-turn.sh`, byte-identical to `site/install-turn.sh`) detects the public and private IPv4 (writing `external-ip=<public>/<private>` and `allowed-peer-ip` behind cloud NAT), generates a 48-character random shared secret and writes a config with the same security baseline as `deploy/turnserver.conf` (`use-auth-secret`, port 3478, relay ports 49160–50160, private ranges denied to prevent pivoting, per-user 12 / total 600 quotas). It prefers Docker (`coturn/coturn:4.6` in `/opt/rallyvox-turn`) and falls back to the system package (`apt` / `dnf` install of `coturn` plus systemd) when Docker is missing or Docker Hub is unreachable, then offers to open `ufw` / `firewalld`. It ends with two lines — the TURN URL `turn:<public-ip>:3478` and the shared secret — to paste into **Server admin → Network & email → TURN relay** on the main server; no restart needed. Your cloud security group must allow UDP/TCP 3478 and UDP 49160–50160. Unattended variables: `RV_TURN_IP`, `RV_TURN_LOCAL_IP`, `RV_TURN_REALM`, `RV_TURN_SECRET`, `RV_TURN_METHOD=docker|native`, `RV_YES=1`.
+The script (`deploy/install-turn.sh`, byte-identical to `site/install-turn.sh`) detects the public and private IPv4 (writing `external-ip=<public>/<private>` and `allowed-peer-ip` behind cloud NAT), generates a 48-character random shared secret and writes a config with the same security baseline as `deploy/turnserver.conf` (`use-auth-secret`, port 3478, relay ports 49160–50160, private ranges denied to prevent pivoting, per-user 12 / total 600 quotas). It prefers Docker (`coturn/coturn:4.6` in `/opt/rallyvox-turn`) and falls back to the system package (`apt` / `dnf` install of `coturn` plus systemd) when Docker is missing or Docker Hub is unreachable, then offers to open `ufw` / `firewalld`.
+
+Copy both URLs as a single comma-separated value into **Server admin → Network & email → TURN relay** on the main server. The installer substitutes your public IP in `turn:<public-ip>:3478?transport=udp,turn:<public-ip>:3478?transport=tcp`. Paste the shared secret into its own field and save. Changes apply immediately. Allow UDP/TCP 3478 and UDP 49160–50160 in your cloud security group.
+
+For unattended installs, use `RV_TURN_IP`, `RV_TURN_LOCAL_IP`, `RV_TURN_REALM`, `RV_TURN_SECRET`, `RV_TURN_METHOD=docker|native` and `RV_YES=1`.
 
 ### Image Tags
 
@@ -239,9 +243,9 @@ SFU_BIN=/usr/local/bin/rallyvox-sfu
 SFU_PUBLIC_IP=<your-server-public-ip>
 ```
 
-- `compose.yaml` maps UDP `3479–3486`. Open this UDP range in your cloud security group and host firewall.
-- The SFU advertises its container port to clients, so host and container UDP ports must match (`3479–3486:3479–3486/udp`). If you change `SFU_PORT` in `.env`, update both sides of the port mapping in `compose.yaml`.
-- Worker count defaults to CPU cores (capped at 8), one UDP port per worker. Unused mapped ports on smaller CPUs are harmless.
+- Open `3479–3486/udp` and `3479–3486/tcp` in the cloud security group and host firewall. Each worker uses the same port number for both protocols. Keep host and container port numbers identical in `compose.yaml` when changing `SFU_PORT` or `SFU_WORKERS`. The default worker count is the CPU count capped at eight.
+- UDP has higher priority. Passive ICE-TCP is enabled by default (`SFU_TCP=1`). Set `SFU_TCP=0` for UDP only. A worker that cannot bind its TCP port continues with UDP.
+- Under **Voice & Network Diagnostics**, **Network compatibility mode (TCP / Relay)** reconnects this device through TCP/TLS TURN when available. Otherwise it uses the SFU's passive TCP candidate if direct connections are allowed. After two consecutive SFU connection failures, the client tries compatibility mode once per voice session. If the attempt fails, normal retries resume. A manually enabled preference stays on until you switch it off. The UDP connectivity probe still tests UDP.
 - **Linux batch I/O**: on Linux, batched UDP I/O (`recvmmsg`/`sendmmsg`, `SFU_BATCH_IO=1`) and a higher per-loop transmit budget are enabled automatically with no extra configuration. To troubleshoot older kernels or restricted containers, set `SFU_BATCH_IO=0` in `.env` to fall back to single-packet syscalls.
 - **Adaptive voice** is on by default. Set `SFU_ADAPTIVE=0` to disable room tiers and priority ducking. The room limits below count ordinary speakers per listener and are capped by `SFU_LOUDEST`. Pinned speakers use separate slots.
 
@@ -279,12 +283,12 @@ To let members connect through nearby entry nodes (for example one in Asia and o
 ```ini
 # Extra allowed entry origins (comma-separated full origins); they pass the same-origin check for write requests just like PUBLIC_ORIGIN, others are still rejected
 EXTRA_ORIGINS=https://cn.voice.example.com,https://us.voice.example.com
-# Whichever entry a member opened the page through, the SFU's UDP address in the voice answer becomes that entry node's IP
+# Advertise the matching entry IP for both UDP and TCP host candidates.
 SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 ```
 
-- Each entry node reverse-proxies HTTPS to the origin and keeps the original `Host` header (Nginx: `proxy_set_header Host $host;`; Caddy keeps it by default), and forwards UDP `3479–3486` (the same ports as the origin's SFU) unchanged to the origin.
-- `SFU_PUBLIC_IPS` matches the request `Host` (port removed, case-insensitive). On a match, the UDP host candidates in the voice answer are rewritten to that entry's IP; other host names (including `PUBLIC_ORIGIN` itself) keep using `SFU_PUBLIC_IP`. The server refuses to start if either setting is malformed.
+- Forward UDP and TCP `3479–3486` unchanged from each entry node to the origin. Reverse-proxy HTTPS to the origin with the original `Host` header. Nginx needs `proxy_set_header Host $host;` and Caddy preserves the header by default.
+- `SFU_PUBLIC_IPS` matches the request `Host` (port removed, case-insensitive). On a match, the UDP and TCP host candidates in the voice answer are rewritten to that entry's IP. Other host names (including `PUBLIC_ORIGIN` itself) keep using `SFU_PUBLIC_IP`. The server refuses to start if either setting is malformed.
 - Sign-ins are not shared between entries on different domains, so switching entries means signing in again. EVE SSO callbacks and the activation and temporary guest links returned by the API still use `PUBLIC_ORIGIN`.
 
 ### Soft Limits (`MEMBER_MAX`, `ROOM_MAX`, `LISTEN_MAX`, `MAX_ONLINE`, Optional)
@@ -298,7 +302,7 @@ Unset values keep the defaults; out-of-range values are clamped. Restart to appl
 | `LISTEN_MAX` | Channels each person can monitor at once (only with the SFU enabled) | 2 | 1–8 |
 | `MAX_ONLINE` | Accounts online at the same time across the whole server: all communities combined, temporary guests included; new real-time connections beyond it are rejected | 500 with the SFU, 12 in mesh mode | Not clamped; size it to your server |
 
-If you raise the limits, also review the server size and the SFU slot count (`SFU_SLOTS`). The SFU worker count (`SFU_WORKERS`) equals the number of consecutive UDP ports: if you set it to 16, change both the `compose.yaml` mapping and your firewall rules to `3479-3494/udp`.
+If you raise the limits, also review the server size and the SFU slot count (`SFU_SLOTS`). For 16 workers (`SFU_WORKERS=16`), extend the Compose mappings and firewall rules to `3479-3494/udp` and `3479-3494/tcp`.
 
 ### Hardening the External API (`BOT_API_LOCAL_ONLY`, `BOT_DELETE_ORPHAN`, Optional)
 
@@ -412,7 +416,7 @@ Set `SFU_BIN=/usr/local/bin/rallyvox-sfu` and `SFU_PUBLIC_IP=<public-ip>` in `/e
 | Purpose | Ports | Notes |
 | --- | --- | --- |
 | Web & API | TCP 443 (or custom HTTPS port) | Proxied via nginx / Caddy to `127.0.0.1:7419`; do not expose 7419 publicly |
-| Audio Relay (SFU) | UDP 3479–3486 | One port per worker starting at `SFU_PORT` |
+| Audio Relay (SFU) | UDP + TCP 3479–3486 | One port per worker starting at `SFU_PORT` |
 | TURN Relay | UDP + TCP 3478, TCP 5349 (TLS) | Fallback when direct SFU UDP is blocked |
 | TURN Media Range | UDP 49160–50160 | Matches `min-port` / `max-port` in `deploy/turnserver.conf` |
 

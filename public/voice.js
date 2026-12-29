@@ -75,6 +75,29 @@ export async function probeVoice(post, config = {}) {
 
 export const voicePosition = view => view?.voice?.roomId ? `${view.voice.guildId}:${view.voice.roomId}` : view?.member?.room ? `${view.guild?.id || ''}:${view.member.room}` : '';
 
+const compatibilityKey = 'rv_voice_tcp_compat';
+
+function networkPlan(state, compatible) {
+  const iceServers = state.iceServers || [];
+  if (compatible) {
+    const relays = iceServers.flatMap(server => {
+      const urls = [server.urls].flat().filter(url => /^turns:/i.test(url)
+        || (/^turn:/i.test(url) && /[?&]transport=tcp(?:&|$)/i.test(url)));
+      return urls.length ? [{ ...server, urls }] : [];
+    });
+    if (relays.length) return { config: { iceServers: relays, iceTransportPolicy: 'relay' } };
+    // A server-mandated relay policy must never be relaxed to a direct connection.
+    if (state.sfu && !state.iceRelayOnly) return { config: { iceServers: [], iceTransportPolicy: 'all' }, nativeTcp: true };
+  }
+  return { config: { iceServers, iceTransportPolicy: state.iceRelayOnly ? 'relay' : 'all' }, unavailable: compatible };
+}
+
+// Track each direction separately. A retained slot or a muted track is not speech.
+function expectMedia(peer, sending, hearing) {
+  peer.sendSince = sending ? peer.sendSince ?? performance.now() : null;
+  peer.receiveSince = hearing ? peer.receiveSince ?? performance.now() : null;
+}
+
 export class Voice {
   constructor(send, update, onVoiceMissing) {
     this.send = send;
@@ -84,6 +107,8 @@ export class Voice {
     // 转发模式:一个连接到转发服务的 PeerConnection,接收槽位 i 播放 slots[i] 这位成员
     this.sfu = null;
     this.sfuFailures = 0;
+    this.compatibility = localStorage.getItem(compatibilityKey) === '1';
+    this.resetNetworkSession();
     this.lastSfuRetry = -Infinity;
     this.slots = [];
     this.slotAudios = [];
@@ -165,7 +190,7 @@ export class Voice {
   async collectStats() {
     const list = this.sfu ? [this.sfu] : this.peers.values();
     for (const peer of list) {
-      if (peer.pc.connectionState !== 'connected') {
+      if (!['connecting', 'connected'].includes(peer.pc.connectionState)) {
         peer.quality = null;
         continue;
       }
@@ -201,13 +226,21 @@ export class Voice {
     peer.lastReceived = inbound?.packetsReceived ?? 0;
     const elapsed = now - peer.lastStatsAt;
     const kbps = delta => elapsed > 0 && delta >= 0 ? Math.round(delta * 80 / elapsed) / 10 : null;
+    const relay = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
+    const protocol = remote?.protocol || local?.protocol;
+    if (peer.sendSince != null && bytesSent > (peer.lastBytesSent ?? 0)) peer.sendSince = now;
+    if (peer.receiveSince != null && bytesReceived > (peer.lastBytesReceived ?? 0)) peer.receiveSince = now;
+    if (peer === this.sfu && (bytesSent || bytesReceived)) {
+      peer.mediaEstablished = true;
+      this.iceFailures = 0;
+    }
     peer.quality = {
       inKbps: kbps(bytesReceived - peer.lastBytesReceived),
       outKbps: kbps(bytesSent - peer.lastBytesSent),
       rtt: pair?.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : null,
       loss: lost + received > 0 ? Math.max(0, lost) / (lost + received) : 0,
       jitter: inbound?.jitter != null ? Math.round(inbound.jitter * 1000) : null,
-      relay: local?.candidateType === 'relay' || remote?.candidateType === 'relay',
+      relay, protocol: relay ? 'relay' : ['udp', 'tcp'].includes(protocol) ? protocol : null,
     };
     peer.lastStatsAt = now;
     peer.lastBytesReceived = bytesReceived;
@@ -425,13 +458,53 @@ export class Voice {
     const peers = this.sfu ? [this.sfu] : [...this.peers.values()];
     const connected = peers.filter(peer => peer.pc.connectionState === 'connected');
     const samples = connected.map(peer => peer.quality).filter(Boolean);
+    const relay = samples.some(sample => sample.relay);
+    const direct = samples.find(sample => sample.protocol === 'tcp') || samples.find(sample => sample.protocol === 'udp');
+    const stalledSince = key => peers.some(peer => ['connecting', 'connected'].includes(peer.pc.connectionState)
+      && peer[key] != null && peer.lastStatsAt - peer[key] >= 6000);
+    const sendStalled = stalledSince('sendSince');
+    const receiveStalled = stalledSince('receiveSince');
     const worst = key => samples.reduce((max, sample) => sample[key] == null ? max : Math.max(max ?? 0, sample[key]), null);
     const rate = key => samples.reduce((sum, sample) => sample[key] == null ? sum : (sum ?? 0) + sample[key], null);
     return {
       mode: this.state?.sfu ? 'sfu' : 'mesh', connected: connected.length, total: peers.length,
-      rtt: worst('rtt'), jitter: worst('jitter'), loss: worst('loss'), relay: samples.some(sample => sample.relay),
+      rtt: worst('rtt'), jitter: worst('jitter'), loss: worst('loss'), relay,
       inKbps: rate('inKbps'), outKbps: rate('outKbps'),
+      stalled: sendStalled || receiveStalled, receiveOnlyStall: receiveStalled && !sendStalled,
+      protocol: relay ? 'relay' : direct?.protocol ?? null,
     };
+  }
+
+  resetNetworkSession() {
+    this.autoCompat = false;
+    this.autoCompatTried = false;
+    this.nativeMissing = false;
+    this.iceFailures = 0;
+  }
+
+  get networkCompatibility() {
+    return this.compatibility || this.autoCompat;
+  }
+
+  get compatUnavailable() {
+    return this.nativeMissing || Boolean(this.networkCompatibility && this.state && networkPlan(this.state, true).unavailable);
+  }
+
+  setNetworkCompatibility(enabled) {
+    this.compatibility = enabled;
+    localStorage.setItem(compatibilityKey, enabled ? '1' : '0');
+    this.resetNetworkSession();
+    this.sfuFailures = 0;
+    if (!this.state || !voicePosition(this.state)) return this.update();
+    if (this.state.sfu) return this.retryConnection();
+    const { config } = networkPlan(this.state, enabled);
+    for (const [id, peer] of this.peers) {
+      const { pc } = peer;
+      pc.setConfiguration({ ...pc.getConfiguration(), ...config });
+      pc.restartIce();
+      if (peer.sender && pc.signalingState === 'stable') this.offer(id, peer).catch(error => this.report(peer, error));
+    }
+    this.update();
   }
 
   retryConnection() {
@@ -497,7 +570,8 @@ export class Voice {
     this.wakeLock = null;
   }
 
-  sync(state) {
+  sync(state, { preserveSession = false } = {}) {
+    if (!preserveSession && !voicePosition(state)) this.resetNetworkSession();
     this.state = state;
     this.syncWakeLock();
     // 换了频道、离开语音、掉线(语音位置不再是开录时那个),或服务端公开过本段录音后又熄灭了(失去权限、同频道重进等):先停录并保存已录片段,
@@ -542,7 +616,8 @@ export class Voice {
   createPeer(id) {
     if (!globalThis.RTCPeerConnection) return;
     // 服务端可配置为强制走中继(跨国或严格防火墙时更稳)
-    const pc = new RTCPeerConnection({ iceServers: this.state.iceServers, iceTransportPolicy: this.state.iceRelayOnly ? 'relay' : 'all' });
+    const plan = networkPlan(this.state, this.networkCompatibility);
+    const pc = new RTCPeerConnection(plan.config);
     const initiator = this.state.member.id < id;
     const peer = { pc, sender: null, audio: null, pendingIce: [], incoming: Promise.resolve(), outgoing: Promise.resolve() };
     this.peers.set(id, peer);
@@ -788,6 +863,7 @@ export class Voice {
       const other = this.state.members.find(item => item.id === id);
       const near = Boolean(room && other?.room === room.id);
       const track = (this.mic?.enabled && canHear(self, other, this.state.rooms)) || (holding && near) ? this.mic : null;
+      expectMedia(peer, track?.enabled, !this.deafened && canHear(other, self, this.state.rooms));
       if (peer.sender && track !== peer.requestedTrack) {
         peer.requestedTrack = track;
         peer.sender.replaceTrack(track).catch(error => this.report(peer, error));
@@ -817,6 +893,7 @@ export class Voice {
     for (const [id, peer] of this.peers) {
       const other = home?.members.find(item => item.id === id);
       const track = this.mic?.enabled && me && canHear(me, other, home.rooms) ? this.mic : null;
+      expectMedia(peer, track?.enabled, false);
       if (peer.sender && track !== peer.requestedTrack) {
         peer.requestedTrack = track;
         peer.sender.replaceTrack(track).catch(error => this.report(peer, error));
@@ -1173,6 +1250,7 @@ export class Voice {
       const sfu = this.sfu;
       joining.catch(error => {
         if (this.sfu !== sfu) return;
+        if (!sfu?.mediaEstablished) this.autoCompat = false;
         console.warn('语音服务器连接失败', error);
         this.leaveSfu();
         if (error?.status === 409 && error?.code === 'err.joinVoice') this.onVoiceMissing?.(origin);
@@ -1202,8 +1280,28 @@ export class Voice {
     }, ms);
   }
 
+  failSfu(sfu) {
+    if (sfu !== this.sfu) return;
+    // Spend the automatic attempt once. A failed trial must restore normal ICE.
+    if (!sfu.mediaEstablished) {
+      this.iceFailures++;
+      this.autoCompat = false;
+    }
+    const fallback = !this.compatibility && !this.autoCompatTried && this.iceFailures >= 2;
+    if (fallback) {
+      this.autoCompatTried = true;
+      this.autoCompat = true;
+    }
+    this.leaveSfu();
+    if (fallback) this.scheduleSfuRetry(500 + Math.random() * 250);
+    else this.retrySfu(true);
+    this.checkBlocked(true);
+    this.update();
+  }
+
   async joinSfu() {
-    const pc = new RTCPeerConnection({ iceServers: this.state.iceServers, iceTransportPolicy: this.state.iceRelayOnly ? 'relay' : 'all' });
+    const plan = networkPlan(this.state, this.networkCompatibility);
+    const pc = new RTCPeerConnection(plan.config);
     const sfu = { pc, quality: null };
     this.sfu = sfu;
     sfu.sender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
@@ -1217,18 +1315,23 @@ export class Voice {
       document.body.append(audio);
       this.slotAudios.push(audio);
     }
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') this.failSfu(sfu);
+    };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected' && this.sfu === sfu) {
+      if (this.sfu !== sfu) return;
+      if (pc.connectionState === 'connected') {
+        if (sfu.connectTimer) clearTimeout(sfu.connectTimer);
+        sfu.mediaEstablished = true;
+        this.iceFailures = 0;
+        this.nativeMissing = false;
         this.sfuFailures = 0;
         sfu.failedBitrate = undefined;
         this.tuneSender(sfu, this.state?.voice?.bitrate || 40000);
       }
       // 连接失败(服务器重启、网络中断):断开后重连
-      if (pc.connectionState === 'failed' && this.sfu === sfu) {
-        this.leaveSfu();
-        this.retrySfu(true);
-      }
-      this.checkBlocked(pc.connectionState === 'failed');
+      if (pc.connectionState === 'failed') return this.failSfu(sfu);
+      this.checkBlocked();
       this.update();
     };
     await pc.setLocalDescription(await pc.createOffer());
@@ -1237,8 +1340,16 @@ export class Voice {
     if (this.sfu !== sfu) return;
     // 服务端答复里加上 FEC、DTX、码率上限,浏览器发送时据此编码
     sfu.session = session;
-    await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(sdp) });
+    if (plan.nativeTcp && !/^a=candidate:\S+[ \t]+\d+[ \t]+tcp[ \t]+[^\r\n]*[ \t]tcptype[ \t]+passive\b/im.test(sdp)) {
+      this.nativeMissing = true;
+      return this.failSfu(sfu);
+    }
+    const answer = plan.nativeTcp ? sdp.replace(/^a=candidate:\S+[ \t]+\d+[ \t]+udp[ \t]+[^\r\n]*(?:\r?\n|$)/gim, '') : sdp;
+    await pc.setRemoteDescription({ type: 'answer', sdp: tuneOpus(answer) });
     if (this.sfu !== sfu) return;
+    if (pc.connectionState !== 'connected' && voicePosition(this.state)) {
+      sfu.connectTimer = setTimeout(() => this.failSfu(sfu), 10000);
+    }
     if (!sfu.slotsReceived) this.slots = slots;
     this.route();
     this.update();
@@ -1247,8 +1358,10 @@ export class Voice {
   leaveSfu() {
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    this.sfu?.pc.close();
+    const old = this.sfu;
     this.sfu = null;
+    if (old?.connectTimer) clearTimeout(old.connectTimer);
+    old?.pc.close();
     for (const audio of this.slotAudios) {
       this.dropBoost(audio);
       audio.remove();
@@ -1267,6 +1380,9 @@ export class Voice {
       return;
     }
     if (this.retryTimer || payload.session !== this.sfu?.session) return;
+    if (this.sfu.pc.connectionState === 'connecting' || (this.autoCompat && !this.sfu.mediaEstablished)) {
+      return this.failSfu(this.sfu);
+    }
     this.leaveSfu();
     this.retrySfu(true);
   }
@@ -1287,6 +1403,7 @@ export class Voice {
       this.sfu.requestedTrack = track;
       this.sfu.sender.replaceTrack(track).catch(error => console.warn('语音发送异常', error));
     }
+    let hearing = false;
     this.slotAudios.forEach((audio, index) => {
       const id = this.slots[index];
       // 跨社区浏览:B 的成员表里找不到 A 的人;槽位由服务端按 A 社区严格分好,非空即该听
@@ -1299,9 +1416,12 @@ export class Voice {
       // 粘滞槽位:对方刚因安静停麦(说话态已清空),服务端还给他留着槽位。同频道且仍有发言权就不静音,对方再开口时首包直接出声;
       // 离开频道、被禁言、频道模式收回发言权或槽位被清空,立即静音
       const sticky = Boolean(other && !other.talking && room && other.room === room.id && canSpeakIn(other, room, this.state.rooms));
-      const muted = this.deafened || !other || !(canHear(other, self, this.state.rooms) || sticky);
+      const live = other && canHear(other, self, this.state.rooms);
+      hearing ||= Boolean(live);
+      const muted = this.deafened || !other || !(live || sticky);
       this.applyVolume(audio, id, muted);
       if (voiceDebug) this.debugListen(audio, 'slot', index, id, sticky, muted);
     });
+    if (this.sfu) expectMedia(this.sfu, track?.enabled, hearing && !this.deafened);
   }
 }

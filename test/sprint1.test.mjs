@@ -16,10 +16,12 @@ function section(start, end, source = app) {
 const noop = () => {};
 
 test('published scripts match deploy byte for byte and changes run CI', () => {
-  for (const file of ['install.sh', 'rallyvox.sh']) {
+  for (const file of ['install.sh', 'rallyvox.sh', 'install-turn.sh']) {
     const bytes = folder => readFileSync(new URL('../' + folder + '/' + file, import.meta.url));
     assert.deepEqual(bytes('site'), bytes('deploy'), file);
   }
+  assert.ok(read('deploy/install-turn.sh').includes('turn:$PUBLIC_IP:3478?transport=udp,turn:$PUBLIC_IP:3478?transport=tcp'));
+  assert.ok(read('Dockerfile').includes('3479-3486/tcp'));
   assert.doesNotMatch(read('.github/workflows/ci.yml'), /(?:deploy|site)\/\*\*/);
 });
 

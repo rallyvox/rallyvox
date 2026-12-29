@@ -309,7 +309,10 @@ fi
 say '' ''
 say '✔ TURN 中继已启动。把下面两行填进主服网页「站长管理 → 网络与发信 → TURN 中继」并保存,无需重启:' \
     '✔ The TURN relay is running. Paste these two lines into the main server (Server admin → Network & email → TURN relay) and save; no restart needed:'
+# Keep the localized label and print both transports as one configuration value.
+{
 say "  TURN 地址:turn:$PUBLIC_IP:3478" "  TURN URL:   turn:$PUBLIC_IP:3478"
+} | sed "s|turn:[^ ]*:3478$|turn:$PUBLIC_IP:3478?transport=udp,turn:$PUBLIC_IP:3478?transport=tcp|"
 say "  共享密钥:$SECRET" "  Secret:     $SECRET"
 say '云服务器安全组须放行:UDP/TCP 3478 与 UDP 49160-50160。' 'Your cloud security group must allow UDP/TCP 3478 and UDP 49160-50160.'
 if [ -n "$MISSING" ]; then warn "本机防火墙还没放行:$MISSING" "the local firewall still blocks: $MISSING"; fi

@@ -890,6 +890,7 @@ function syncVoiceState() {
 }
 // 网络详情与信号格共用语音引擎已有的采样。
 const netPop = $('#voice-net-pop');
+$('#net-compat').onchange = event => voice.setNetworkCompatibility(event.target.checked);
 function closeNet() {
   netPop.hidden = true;
   $('[data-action="voice-net"]')?.setAttribute('aria-expanded', 'false');
@@ -897,9 +898,20 @@ function closeNet() {
 function connectionStatus(info) {
   if (!connected) return 'app.status.reconnecting';
   if (voice.voiceBlocked) return 'app.voice.stateBlocked';
+  if (info?.stalled) return 'app.net.degraded';
   if (!info?.connected && (state.sfu || info?.total)) return 'app.net.connecting';
   if (info && (info.connected < info.total || info.loss > 0.03 || info.jitter > 40 || info.rtt > 200)) return 'app.net.degraded';
   return 'app.net.connected';
+}
+
+function networkHint(info, status) {
+  if (!connected || voice.compatUnavailable) return '';
+  if (info?.receiveOnlyStall) return 'app.net.receiveHint';
+  const failed = !info?.connected && voice.iceFailures >= 2;
+  if (voice.networkCompatibility && (info?.stalled || failed || voice.voiceBlocked)) return 'app.net.compatHint';
+  if (info?.stalled || failed) return 'app.net.udpHint';
+  if (voice.voiceBlocked) return 'app.voice.blockedTip';
+  return status === 'app.net.degraded' ? 'app.net.degradedHint' : '';
 }
 
 // Only fixed labels, state flags and numeric measurements may reach the clipboard.
@@ -911,9 +923,11 @@ function diagnosticRows() {
   const room = roomOf(self);
   const allowed = away() ? state.voice.canTalk : room && guestCanTalk(self, room) && canSpeakIn(self, room, rooms()) && !isMutedIn(self, room, rooms());
   const mic = !voice.micActive ? 'app.voice.stateMuted' : voice.mic?.enabled ? 'app.voice.stateLive' : 'app.voice.stateReady';
+  const direct = info?.protocol === 'tcp' ? 'TCP' : info?.protocol === 'udp' ? 'UDP' : '';
+  const path = info?.relay ? tr('app.probe.relay') : direct ? tr('app.voice.direct') + ' (' + direct + ')' : '–';
   const connection = [
     [state.sfu ? 'app.net.sfu' : 'app.net.mesh', `${info?.connected ?? 0}/${info?.total ?? 0}`],
-    ['app.net.path', info?.loss == null ? '–' : tr(info.relay ? 'app.probe.relay' : 'app.voice.direct')],
+    ['app.net.path', path],
     ['app.net.rtt', value(info?.rtt, 'ms')],
     ['app.net.jitter', value(info?.jitter, 'ms')],
     ['app.net.loss', info?.loss == null ? '–' : `${(info.loss * 100).toFixed(1)}%`],
@@ -924,7 +938,7 @@ function diagnosticRows() {
     ['app.net.state', (voice.deafened ? tr('app.voice.stateDeafened') + ' · ' : '') + tr(mic)],
     ['app.net.permission', tr(allowed ? 'app.net.allowed' : 'app.voice.stateBlocked')],
   ];
-  return { status, connection, audio };
+  return { status, connection, audio, hint: networkHint(info, status) };
 }
 
 let netDevices = [];
@@ -953,7 +967,7 @@ function renderNet() {
   if (netPop.hidden) return;
   const button = $('[data-action="voice-net"]');
   if (!button) return closeNet();
-  const { status, connection, audio } = diagnosticRows();
+  const { status, connection, audio, hint } = diagnosticRows();
   const label = (kind, id) => netDevices.find(device => device.kind === kind && device.deviceId === (id || 'default'))?.label || tr('app.voice.defaultDevice');
   const devices = [
     ['ui.audioIn', voice.raw?.label || label('audioinput', settings.audioIn)],
@@ -964,7 +978,10 @@ function renderNet() {
   $('#net-status').dataset.status = status;
   setHtml($('#net-stats'), rows(connection));
   setHtml($('#net-audio'), rows([...devices, ...audio]));
-  const hint = voice.voiceBlocked ? 'app.voice.blockedTip' : status === 'app.net.degraded' ? 'app.net.degradedHint' : '';
+  $('#net-compat').checked = voice.networkCompatibility;
+  const note = voice.compatUnavailable ? 'app.net.compatUnavailable' : voice.autoCompat ? 'app.net.autoCompat' : '';
+  $('#net-compat-note').hidden = !note;
+  setText($('#net-compat-note'), note ? tr(note) : '');
   $('#net-hint').hidden = !hint;
   setText($('#net-hint'), hint ? tr(hint) : '');
   $('#net-level').value = Math.min(1, (voice.micLevel || 0) * 20);
@@ -2441,7 +2458,7 @@ function recoverEvents() {
     if (state.voice?.roomId) resumeVoice = { guildId: state.voice.guildId, roomId: state.voice.roomId };
     else if (state.member?.room && state.guild?.id) resumeVoice = { guildId: state.guild.id, roomId: state.member.room };
   }
-  voice.sync(withoutVoice(state));
+  voice.sync(withoutVoice(state), { preserveSession: true });
   render();
   retryEvents(true);
 }

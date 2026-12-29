@@ -56,7 +56,7 @@ ENV RALLYVOX_BUILD_SHA=$BUILD_SHA \
 
 # 以非 root 用户运行
 USER node
-EXPOSE 7419/tcp 3479-3486/udp
+EXPOSE 7419/tcp 3479-3486/udp 3479-3486/tcp
 VOLUME ["/app/data"]
 
 # 健康检查:接口可访问即视为正常

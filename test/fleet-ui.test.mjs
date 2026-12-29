@@ -102,6 +102,13 @@ test('blocked and degraded connections keep one trigger and copy only sanitized 
   assert.equal(status(info), 'app.net.degraded');
   info.loss = 0;
   assert.equal(status(info), 'app.net.connected');
+  info.stalled = true;
+  assert.equal(status(info), 'app.net.degraded');
+  info.stalled = false;
+  info.protocol = 'tcp';
+  ctx.netPop.onclick({ target: { closest: () => ({ dataset: { net: 'copy' } }) } });
+  assert.match(copied, /app.voice.direct \(TCP\)/);
+  info.protocol = secret;
   info.connected = 0;
   assert.equal(status(info), 'app.net.connecting');
   ctx.voice.voiceBlocked = true;
@@ -230,4 +237,20 @@ test('queue replacements retain the scroll offset within each room in both mobil
     assert.equal(draw('home', 'updated').scrollTop, 320);
     assert.equal(draw('other', 'different').scrollTop, 0);
   }
+});
+
+test('network hints distinguish incoming silence and respect active compatibility mode', () => {
+  const voice = { iceFailures: 0 };
+  const hint = runInNewContext(section('function networkHint(', 'function diagnosticRows(') + 'networkHint', { connected: true, voice });
+  const incoming = { connected: 1, stalled: true, receiveOnlyStall: true };
+  const outgoing = { connected: 1, stalled: true, receiveOnlyStall: false };
+  assert.equal(hint(incoming), 'app.net.receiveHint');
+  assert.equal(hint(outgoing), 'app.net.udpHint');
+  voice.networkCompatibility = true;
+  assert.equal(hint(incoming), 'app.net.receiveHint');
+  assert.equal(hint(outgoing), 'app.net.compatHint');
+  voice.iceFailures = 2;
+  assert.equal(hint(null), 'app.net.compatHint');
+  voice.compatUnavailable = true;
+  assert.equal(hint(null), '');
 });

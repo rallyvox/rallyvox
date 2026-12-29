@@ -71,7 +71,7 @@ function browser() {
   }
   class RTCPeerConnection {
     connectionState = 'new';
-    constructor() { peers.push(this); }
+    constructor(config) { this.config = config; peers.push(this); }
     addTransceiver() { return { sender: { replaceTrack: async () => {} }, receiver: { track: {} } }; }
     async createOffer() { return { type: 'offer', sdp: 'v=0' }; }
     async setLocalDescription(description) { this.localDescription = description; }
@@ -1191,4 +1191,223 @@ test('startup repairs only unsupported slots without clobbering valid custom key
   context.acknowledgeKeys({ payload: { ok: true, bindings: repaired } });
   assert.deepEqual(saved, [repaired]);
   assert.deepEqual(notices, ['app.key.unsupported']);
+});
+
+const udpHost = 'a=candidate:1 1 UDP 2130706175 192.0.2.1 3479 typ host';
+const tcpHost = 'a=candidate:2 1 tcp 1526725887 192.0.2.1 3479 typ host tcptype passive';
+const dualAnswer = { sdp: ['v=0', udpHost, tcpHost, 'a=end-of-candidates', ''].join('\r\n'), slots: [] };
+
+function compatibilityClient() {
+  const page = browser();
+  const saved = new Map();
+  page.context.localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const makeVoice = () => new (page.run('Voice'))(async () => dualAnswer, noop);
+  const voice = makeVoice();
+  voice.resumeAudio = noop;
+  return { ...page, voice, makeVoice, saved };
+}
+
+test('device preference reconnects immediately and filters only the native SFU answer', async () => {
+  const { voice, makeVoice, peers, saved } = compatibilityClient();
+  voice.sync(snapshot());
+  await setImmediate();
+  assert.equal(peers[0].remoteDescription.sdp, dualAnswer.sdp);
+  voice.setNetworkCompatibility(true);
+  await setImmediate();
+  assert.equal(saved.get('rv_voice_tcp_compat'), '1');
+  assert.equal(makeVoice().networkCompatibility, true);
+  assert.equal(peers[0].connectionState, 'closed');
+  assert.equal(peers[1].config.iceTransportPolicy, 'all');
+  assert.equal(peers[1].remoteDescription.sdp, dualAnswer.sdp.replace(udpHost + '\r\n', ''));
+  voice.setNetworkCompatibility(false);
+  await setImmediate();
+  assert.equal(makeVoice().networkCompatibility, false);
+  assert.equal(peers[2].remoteDescription.sdp, dualAnswer.sdp);
+});
+
+test('TCP and TLS TURN preserve credentials and UDP destination candidates for relay', async () => {
+  const { voice, peers } = compatibilityClient();
+  const tcp = 'turn:relay.example:3478?transport=tcp';
+  const tls = 'turns:secure.example:5349';
+  const iceServers = [
+    { urls: 'stun:relay.example:3478' },
+    { urls: ['turn:relay.example:3478?transport=udp', tcp], username: 'test', credential: 'temporary' },
+    { urls: tls, username: 'secure', credential: 'secret' },
+  ];
+  voice.setNetworkCompatibility(true);
+  voice.sync({ ...snapshot(), iceServers });
+  await setImmediate();
+  const { config, remoteDescription } = peers[0];
+  assert.equal(config.iceTransportPolicy, 'relay');
+  assert.deepEqual(JSON.parse(JSON.stringify(config.iceServers)), [
+    { ...iceServers[1], urls: [tcp] }, { ...iceServers[2], urls: [tls] },
+  ]);
+  assert.equal(iceServers[1].urls.length, 2);
+  assert.equal(remoteDescription.sdp, dualAnswer.sdp);
+});
+
+test('UDP-only TURN cannot bypass a server relay requirement in compatibility mode', async () => {
+  const { voice, peers } = compatibilityClient();
+  voice.setNetworkCompatibility(true);
+  voice.sync({ ...snapshot(), iceRelayOnly: true, iceServers: [{ urls: 'turn:relay.example:3478' }] });
+  await setImmediate();
+  assert.equal(voice.compatUnavailable, true);
+  assert.equal(peers[0].config.iceTransportPolicy, 'relay');
+  assert.equal(peers[0].remoteDescription.sdp, dualAnswer.sdp);
+});
+
+test('an ICE failure and a connection timeout switch only the current session to TCP', async () => {
+  const { voice, time, peers, saved, makeVoice } = compatibilityClient();
+  voice.sync(snapshot());
+  await setImmediate();
+  const first = peers[0];
+  first.iceConnectionState = 'failed';
+  first.oniceconnectionstatechange();
+  first.onconnectionstatechange();
+  assert.equal(voice.iceFailures, 1);
+  assert.equal(voice.networkCompatibility, false);
+  await time.tick(625);
+  assert.equal(peers[1].remoteDescription.sdp, dualAnswer.sdp);
+  await time.tick(10000);
+  assert.equal(voice.autoCompat, true);
+  await time.tick(625);
+  assert.ok(!peers[2].remoteDescription.sdp.includes(udpHost));
+  assert.equal(saved.size, 0);
+  assert.equal(makeVoice().networkCompatibility, false);
+  voice.sync(snapshot(null), { preserveSession: true });
+  voice.sync(snapshot());
+  assert.equal(voice.autoCompat, true);
+  voice.sync(snapshot(null));
+  assert.equal(voice.autoCompat, false);
+  voice.sync(snapshot());
+  await setImmediate();
+  assert.equal(peers.at(-1).remoteDescription.sdp, dualAnswer.sdp);
+});
+
+test('successful media clears the failure streak and explicit off cancels automatic mode', async () => {
+  const { voice, time, peers } = compatibilityClient();
+  voice.sync(snapshot());
+  await setImmediate();
+  voice.iceFailures = 1;
+  voice.readStats(voice.sfu, new Map([['audio', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 200 }]]));
+  peers[0].connectionState = 'failed';
+  peers[0].onconnectionstatechange();
+  assert.equal(voice.iceFailures, 0);
+  await time.tick(625);
+  voice.autoCompat = true;
+  voice.setNetworkCompatibility(false);
+  assert.equal(voice.networkCompatibility, false);
+  await setImmediate();
+  assert.equal(peers.at(-1).remoteDescription.sdp, dualAnswer.sdp);
+});
+
+function changeConnection(pc, state) {
+  pc.connectionState = state;
+  pc.onconnectionstatechange();
+}
+
+for (const failure of ['blocked TCP', 'TCP timeout', 'missing TCP', 'failed relay', 'rejected answer']) {
+  test(`automatic fallback recovers from ${failure} once per voice session`, async () => {
+    const { voice, time, peers, saved } = compatibilityClient();
+    const state = snapshot();
+    if (failure === 'missing TCP') voice.send = async () => ({ ...answer, sdp: udpHost });
+    if (failure === 'failed relay') state.iceServers = [{ urls: 'turn:relay.example:3478?transport=tcp' }];
+    if (failure === 'rejected answer') {
+      voice.send = async () => {
+        if (voice.autoCompat) throw new Error('answer unavailable');
+        return dualAnswer;
+      };
+    }
+    voice.tuneSender = noop;
+    voice.sync(state);
+    await setImmediate();
+    changeConnection(peers[0], 'failed');
+    await time.tick(625);
+    changeConnection(peers[1], 'failed');
+    assert.equal(voice.autoCompat, true);
+    assert.equal(voice.autoCompatTried, true);
+    await time.tick(625);
+    const trial = peers[2];
+    if (failure === 'missing TCP') {
+      assert.equal(trial.remoteDescription, undefined);
+      assert.equal(voice.nativeMissing, true);
+      assert.equal(voice.compatUnavailable, true);
+    } else if (failure === 'failed relay') {
+      assert.equal(trial.config.iceTransportPolicy, 'relay');
+      changeConnection(trial, 'failed');
+    } else if (failure !== 'rejected answer') {
+      assert.ok(!trial.remoteDescription.sdp.includes(udpHost));
+      if (failure === 'TCP timeout') await time.tick(10000);
+      else changeConnection(trial, 'failed');
+    }
+    assert.equal(voice.autoCompat, false);
+    assert.equal(trial.connectionState, 'closed');
+    assert.equal(voice.sfu, null);
+    await time.tick(9999);
+    assert.equal(peers.length, 3, 'keep retry backoff');
+    await time.tick(1);
+    const recovered = peers[3];
+    assert.equal(recovered.config.iceTransportPolicy, 'all');
+    assert.ok(recovered.remoteDescription.sdp.includes(udpHost));
+    assert.equal(voice.compatUnavailable, failure === 'missing TCP');
+    changeConnection(recovered, 'connected');
+    assert.equal(voice.nativeMissing, false);
+    assert.equal(voice.iceFailures, 0);
+    assert.equal(voice.autoCompatTried, true);
+    changeConnection(recovered, 'failed');
+    for (let i = 0; i < 2; i++) {
+      await time.tick(30000);
+      assert.ok(peers.at(-1).remoteDescription.sdp.includes(udpHost));
+      changeConnection(peers.at(-1), 'failed');
+    }
+    assert.equal(voice.iceFailures, 2);
+    assert.equal(voice.autoCompat, false);
+    assert.equal(saved.size, 0);
+    voice.sync(snapshot(null), { preserveSession: true });
+    assert.equal(voice.autoCompatTried, true);
+    voice.sync(snapshot(null));
+    assert.equal(voice.autoCompatTried, false);
+  });
+}
+
+test('manual TCP stays strict and retains the unavailable notice across retries', async () => {
+  const { voice, peers, time, saved } = compatibilityClient();
+  voice.send = async () => ({ ...answer, sdp: udpHost });
+  voice.setNetworkCompatibility(true);
+  voice.sync(snapshot());
+  await setImmediate();
+  await time.tick(625);
+  assert.equal(voice.compatUnavailable, true);
+  assert.equal(voice.networkCompatibility, true);
+  assert.equal(voice.autoCompatTried, false);
+  assert.equal(saved.get('rv_voice_tcp_compat'), '1');
+  assert.ok(peers.every(pc => pc.connectionState === 'closed' && !pc.remoteDescription));
+  voice.setNetworkCompatibility(false);
+  await setImmediate();
+  assert.equal(voice.nativeMissing, false);
+  assert.equal(peers.at(-1).remoteDescription.sdp, udpHost);
+});
+
+test('quiet connected sessions break the failure streak without an RTP sample', async () => {
+  const { voice, time, peers } = compatibilityClient();
+  voice.tuneSender = noop;
+  voice.sync(snapshot());
+  await setImmediate();
+  changeConnection(peers[0], 'failed');
+  assert.equal(voice.iceFailures, 1);
+  await time.tick(625);
+  const listener = peers[1];
+  listener.getStats = async () => new Map();
+  changeConnection(listener, 'connected');
+  assert.equal(voice.sfu.mediaEstablished, true);
+  assert.equal(voice.iceFailures, 0);
+  await time.tick(3600000);
+  assert.equal(voice.sfu.pc, listener);
+  changeConnection(listener, 'failed');
+  assert.equal(voice.iceFailures, 0, 'a dropped established session is not a failed connection attempt');
+  await time.tick(625);
+  changeConnection(peers[2], 'failed');
+  assert.equal(voice.iceFailures, 1);
+  assert.equal(voice.autoCompat, false);
+  assert.equal(voice.autoCompatTried, false);
 });

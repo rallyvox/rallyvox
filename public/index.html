@@ -241,7 +241,12 @@
     <section id="voice-net-pop" data-i18n-aria-label="app.net.details" hidden>
       <header><strong data-i18n="app.net.connection"></strong><span id="net-status" class="mode-tag"></span></header>
       <dl id="net-stats"></dl>
-      <p id="net-hint" hidden></p>
+      <label class="net-compat">
+        <input id="net-compat" type="checkbox" role="switch" aria-describedby="net-compat-note">
+        <span data-i18n="app.net.compat"></span>
+      </label>
+      <p id="net-compat-note" role="status" hidden></p>
+      <p id="net-hint" role="status" hidden></p>
       <strong data-i18n="app.net.audio"></strong>
       <dl id="net-audio"></dl>
       <meter id="net-level" min="0" max="1" value="0" data-i18n-aria-label="ui.audioIn"></meter>
