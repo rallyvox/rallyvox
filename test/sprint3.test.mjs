@@ -55,13 +55,13 @@ test('inline CSP matches and emergency handlers precede denied storage reads', (
   runInNewContext(html.split('<script>')[1].split('</script>')[0], context);
   assert.ok(reads > 0);
   assert.equal(context.document.documentElement.dataset.theme, 'light');
-  assert.match(nodes['boot-script-error'].textContent, /WebView2/);
+  assert.equal(nodes['boot-compat-error'].hidden, false);
   assert.equal(nodes['boot-retry'].hidden, false);
 });
 
 test('local launcher stays readable when bridge injection fails', () => {
   const html = read('desktop/ui/index.html');
-  assert.match(html, /id="launch-status" role="status">Starting RallyVox/);
+  assert.match(html, /id="launch-status" role="status">.*Starting RallyVox/);
   const nodes = { picker: {}, splash: {}, 'launch-status': {} };
   const window = { addEventListener() {} };
   for (const [, script] of html.matchAll(/<script>([^]*?)<\/script>/g)) {

@@ -87,7 +87,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 [hidden] { display: none !important; }
 #boot-screen { font-size: var(--fs-md); }
-#boot-status, #boot-script-error { color: var(--muted); }
+#boot-status, #boot-script-error, #boot-compat-error { color: var(--muted); }
 #desktop-update { position: fixed; inset: auto 0 0; height: var(--update-height); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 12px; padding: 4px 12px; background: var(--panel); border-top: 1px solid var(--line); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; text-align: center; }
 #update-progress { width: 120px; height: 8px; accent-color: var(--green); }
 #update-size:empty { display: none; }

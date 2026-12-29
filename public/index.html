@@ -30,6 +30,7 @@
     <strong id="boot-host"></strong>
     <span id="boot-status"><span data-zh>{{zh-CN:ui.connecting}}</span><span data-en>{{en:ui.connecting}}</span></span>
     <span id="boot-script-error" hidden><span data-zh>{{zh-CN:ui.scriptError}}</span><span data-en>{{en:ui.scriptError}}</span></span>
+    <span id="boot-compat-error" hidden><span data-zh>{{zh-CN:ui.compatError}}</span><span data-en>{{en:ui.compatError}}</span></span>
     <button class="button primary" id="boot-retry" type="button" hidden><span data-zh>{{zh-CN:ui.bootRetry}}</span><span data-en>{{en:ui.bootRetry}}</span></button>
   </section>
   <script>
@@ -44,26 +45,23 @@
       window.RallyVoxMobile?.onAppReady?.();
     }
     // 模块或依赖加载失败时没有注册重试处理器,只能重新加载当前地址。
-    function bootFailure() {
+    function bootFailure(compat) {
       const retry = document.getElementById('boot-retry');
       if (retry.onclick) return;
       retry.onclick = () => location.reload();
       document.getElementById('boot-status').hidden = true;
-      document.getElementById('boot-script-error').hidden = retry.hidden = false;
+      document.getElementById(compat === 'compat' ? 'boot-compat-error' : 'boot-script-error').hidden = retry.hidden = false;
       finishBoot('error');
     }
-    addEventListener('error', bootFailure);
-    addEventListener('unhandledrejection', bootFailure);
-    addEventListener('DOMContentLoaded', bootFailure);
+    addEventListener('error', () => bootFailure());
+    addEventListener('unhandledrejection', () => bootFailure());
+    addEventListener('DOMContentLoaded', () => bootFailure());
     function preference(key) {
       try { return localStorage.getItem(key); } catch { return null; }
     }
     if (!Object.hasOwn) Object.hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
-    if (!Array.prototype.at || !window.AbortSignal || !AbortSignal.timeout) {
-      document.getElementById('boot-script-error').textContent = 'Please update your browser or WebView2 and reload RallyVox.';
-      bootFailure();
-    }
     root.lang = preference('echo-lang') || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
+    if (!Array.prototype.at || !window.AbortSignal || !AbortSignal.timeout) bootFailure('compat');
     document.getElementById('boot-host').textContent = location.host;
     document.documentElement.dataset.theme = preference('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const accent = preference('echo-accent') || preference('rallyvox-accent');

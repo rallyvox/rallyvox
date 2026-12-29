@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { en, zh, escapeHtml } from '../public/i18n.js';
 
-const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8');
+const read = name => readFileSync(new URL('../public/' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const app = read('app.js');
 const dialogs = read('app/dialogs.js');
 const css = read('styles.css');

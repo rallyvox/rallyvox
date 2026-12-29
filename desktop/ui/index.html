@@ -80,7 +80,7 @@
     </div>
   </header>
   <main>
-    <p id="launch-status" role="status">Starting RallyVox...</p>
+    <p id="launch-status" role="status">正在启动 RallyVox… / Starting RallyVox...</p>
     <section class="auth-card" id="picker" hidden>
       <form id="form" class="auth-form">
         <svg class="logo" aria-label="RallyVox"><use href="#i-logo"/></svg>
@@ -113,7 +113,10 @@
   <script>
     const statusNode = document.getElementById('launch-status');
     function launchError() {
-      statusNode.textContent = 'RallyVox could not start. Reload Window from the tray or Exit and reopen the app.';
+      const isZh = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '');
+      statusNode.textContent = isZh
+        ? 'RallyVox 无法启动，请在托盘点击「重新加载窗口」，或「退出」后重新打开。'
+        : 'RallyVox could not start. Reload Window from the tray or Exit and reopen the app.';
       statusNode.hidden = false;
       document.getElementById('picker').hidden = true;
       document.getElementById('splash').hidden = true;

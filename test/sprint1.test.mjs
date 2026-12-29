@@ -32,10 +32,11 @@ test('nginx logs only path and safe metadata, retaining original proxy requests'
   assert.equal(config.match(/proxy_pass http:\/\/127\.0\.0\.1:7419;/g).length, 2);
 });
 
-test('voice labels register English and matching localization placeholders', () => {
+test('voice labels register English and Simplified Chinese localization', () => {
   for (const key of ['stateLive', 'stateReady', 'stateMuted', 'stateDeafened', 'stateBlocked', 'selectTarget', 'targetRequired', 'deafenKeepsMic', 'fullDeafen']) {
     assert.ok(en['app.voice.' + key]?.trim());
-    assert.equal(zh['app.voice.' + key], en['app.voice.' + key]);
+    assert.ok(zh['app.voice.' + key]?.trim());
+    assert.match(zh['app.voice.' + key], /[\u4e00-\u9fff]/);
   }
 });
 

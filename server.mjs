@@ -35,7 +35,7 @@ const tempEarly = new Set(['GET /api/history', 'GET /api/dms', 'GET /api/roster-
 const maxOnline = Number(process.env.MAX_ONLINE) || (process.env.SFU_BIN ? 500 : 12);
 // script-src / style-src 的哈希对应 index.html 中的首屏脚本与样式。
 const htmlCsp = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; "
-  + "script-src 'self' 'sha256-yAU4BkylgXVLKE8+GpLFoeYSLegJZcQR3AeajON9MF4=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
+  + "script-src 'self' 'sha256-8BW8zF4nDsmEiaMqdykE24moe8hvnrv9G+F1CJtoKYA=' 'wasm-unsafe-eval'; script-src-attr 'none'; "
   + "style-src 'self' 'sha256-UqhLyC35Mto99SQWNcFJGZ0Bqj0399wEH1gdapWP+6Y='; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; worker-src 'self'; media-src 'self' blob:; manifest-src 'self'";
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],

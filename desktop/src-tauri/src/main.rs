@@ -1524,10 +1524,11 @@ fn apply_icon(app: &AppHandle, payload: &str) {
 }
 
 fn tray_menu_entries(lang: &str, include_update: bool) -> Vec<(&'static str, &'static str)> {
+    let en = lang == "en";
     let mut items: Vec<_> = tray_labels(lang).items.into_iter().filter(|(id, _)| include_update || *id != "update").collect();
-    items.insert(1, ("reload", "Reload Window"));
+    items.insert(1, ("reload", if en { "Reload Window" } else { "重新加载窗口" }));
     #[cfg(windows)]
-    items.insert(2, ("compat_disable_gpu", "Compatibility mode (Disable GPU)"));
+    items.insert(2, ("compat_disable_gpu", if en { "Compatibility mode (Disable GPU)" } else { "兼容模式（禁用 GPU 加速）" }));
     items
 }
 
@@ -1657,15 +1658,21 @@ fn configure_gpu(app: &AppHandle) {
 #[cfg(windows)]
 fn prompt_gpu(app: &AppHandle, enable: bool) {
     let handle = app.clone();
-    let message = if enable { "Disable GPU acceleration and restart RallyVox?" }
-        else { "Restore default GPU settings and restart RallyVox? The --disable-gpu launch flag takes precedence." };
+    let en = saved_lang(app) == "en";
+    let message = match (en, enable) {
+        (true, true) => "Disable GPU acceleration and restart RallyVox?",
+        (true, false) => "Restore default GPU settings and restart RallyVox? The --disable-gpu launch flag takes precedence.",
+        (false, true) => "要禁用 GPU 硬件加速并重启 RallyVox 吗？",
+        (false, false) => "要恢复默认 GPU 设置并重启 RallyVox 吗？（注：启动参数 --disable-gpu 优先级更高）",
+    };
+    let save_err = if en { "Could not save graphics settings." } else { "无法保存图形兼容设置。" };
     app.dialog().message(message).buttons(MessageDialogButtons::OkCancel).show(move |ok| {
         if !ok { return; }
         if write_config(gpu_file(&handle), if enable { "true" } else { "false" }).is_ok() {
             handle.request_restart();
         } else {
             log_diag(&handle, "GPU preference write failed");
-            handle.dialog().message("Could not save graphics settings.").show(|_| {});
+            handle.dialog().message(save_err).show(|_| {});
         }
     });
 }
@@ -1709,7 +1716,12 @@ fn watch_process(app: AppHandle, core: &webview2_com::Microsoft::Web::WebView2::
                 Action::SuggestGpu if !app.state::<GpuDisabled>().0 => prompt_gpu(&app, true),
                 Action::SuggestRestart => {
                     let handle = app.clone();
-                    app.dialog().message("WebView2 stopped. Restart RallyVox?")
+                    let msg = if saved_lang(&app) == "en" {
+                        "WebView2 stopped. Restart RallyVox?"
+                    } else {
+                        "WebView2 渲染进程已停止，是否重启 RallyVox？"
+                    };
+                    app.dialog().message(msg)
                         .buttons(MessageDialogButtons::OkCancel).show(move |ok| {
                             if ok { handle.request_restart(); }
                         });
