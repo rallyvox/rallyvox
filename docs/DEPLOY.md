@@ -27,7 +27,7 @@ curl -fsSL https://rallyvox.app/install.sh | sudo sh
 - 安装目录(或旧版默认目录)里已有 `.env` 时脚本拒绝覆盖,日常运维改用 `sudo rallyvox`。
 - 可用环境变量预先回答、无人值守:`RV_PROXY`(`caddy` / `none`)、`RV_PORT`、`RV_DOMAIN`、`RV_NAME`(可选)、`RV_SFU`(`y` / `n`)、`RV_PUBLIC_IP`、`RV_TURN`(`y` / `n`)、`RV_FIREWALL`(`y` / `n`)、`RV_YES=1`;`RV_DIR` 换安装目录;`RV_IMAGE` 换镜像(只接受正式版本:`:stable` 或版本号);`RV_CLI_URL` 换管理命令的下载地址。
 - 选「仅本机端口」时,脚本结尾会打印反代要点:转发到 `http://127.0.0.1:<端口>`、传 `X-Real-IP`、关闭缓冲 `proxy_buffering off`(实时推送必需),完整模板见 `deploy/nginx.conf`。
-- 云服务器的安全组(阿里云 / 腾讯云 / 甲骨文等)要另行放行:TCP 80/443(Caddy 方式)、UDP 3479–3486(音频转发)、UDP/TCP 3478 与 UDP 49160–50160(本机 TURN)。
+- 云服务器的安全组(阿里云 / 腾讯云 / 甲骨文等)要另行放行:TCP 80/443(Caddy 方式)、UDP 与 TCP 3479–3486(音频转发及被动 ICE-TCP 兜底)、UDP/TCP 3478 与 UDP 49160–50160(本机 TURN)。
 
 **首次开服网页向导**
 
@@ -236,7 +236,7 @@ SFU_BIN=/usr/local/bin/rallyvox-sfu
 SFU_PUBLIC_IP=<服务器公网 IP>
 ```
 
-- `compose.yaml` 已把 UDP `3479-3486` 映射到宿主机,防火墙 / 安全组要放行这一段。
+- `compose.yaml` 已把 UDP 与 TCP `3479-3486` 映射到宿主机,防火墙 / 安全组要同时放行这一段(正常玩家走 UDP,遇到禁 UDP 的游戏加速器或防火墙时自动回退至同端口被动 ICE-TCP;若需禁用 TCP 监听可在 `.env` 中设 `SFU_TCP=0`)。
 - 转发服务把容器内的端口号告诉客户端,宿主机与容器的端口号必须相同。要换端口时改 `.env` 的 `SFU_PORT`,并把 `compose.yaml` 里映射的两边一起改。
 - 工作线程数默认等于 CPU 核数(最多 8),每个线程占一个端口;核数少于 8 时多映射的端口闲置,不影响使用。
 - **Linux 批量收发**:Linux 环境下默认开启 `recvmmsg`/`sendmmsg` 批量 UDP 收发(`SFU_BATCH_IO=1`)并自动提高单轮发送预算,无需额外配置;若在老旧内核或特殊容器里排障,可在 `.env` 中设 `SFU_BATCH_IO=0` 退回逐包模式。
@@ -280,8 +280,8 @@ EXTRA_ORIGINS=https://cn.voice.example.com,https://us.voice.example.com
 SFU_PUBLIC_IPS=cn.voice.example.com=1.2.3.4,us.voice.example.com=5.6.7.8
 ```
 
-- 入口节点把 HTTPS 反代到源站并保留原始 `Host` 头(Nginx 写 `proxy_set_header Host $host;`,Caddy 默认保留),同时把 UDP `3479-3486`(与源站转发服务的端口一致)原样转发到源站。
-- `SFU_PUBLIC_IPS` 按请求的 `Host`(去端口、不分大小写)匹配,命中时把语音应答里的 UDP host 候选地址改成该入口的 IP;没匹配上的主机名(含 `PUBLIC_ORIGIN` 本身)照旧用 `SFU_PUBLIC_IP`。两项格式写错时服务端拒绝启动。
+- 入口节点把 HTTPS 反代到源站并保留原始 `Host` 头(Nginx 写 `proxy_set_header Host $host;`,Caddy 默认保留),同时把 UDP 与 TCP `3479-3486`(与源站转发服务的端口一致)原样转发到源站。
+- `SFU_PUBLIC_IPS` 按请求的 `Host`(去端口、不分大小写)匹配,命中时把语音应答里的 UDP 与 TCP host 候选地址改成该入口的 IP;没匹配上的主机名(含 `PUBLIC_ORIGIN` 本身)照旧用 `SFU_PUBLIC_IP`。两项格式写错时服务端拒绝启动。
 - 不同域名的入口之间登录状态互不相通,换入口要重新登录;EVE SSO 回调、外部接口返回的激活链接与临时访客链接仍以 `PUBLIC_ORIGIN` 为准。
 
 **软上限(`MEMBER_MAX`、`ROOM_MAX`、`LISTEN_MAX`、`MAX_ONLINE`,可选)**
@@ -415,7 +415,7 @@ systemctl restart rallyvox
 | 用途 | 端口 | 说明 |
 | --- | --- | --- |
 | 网页与接口 | TCP 443(或自选的 HTTPS 端口) | 经 nginx / Caddy 反向代理到本机 7419;7419 不要对外开放 |
-| 音频转发 | UDP 3479–3486 | 每个工作线程一个,`SFU_PORT` 起连续 |
+| 音频转发 | UDP + TCP 3479–3486 | 每个工作线程一个,`SFU_PORT` 起连续;UDP 优先,TCP 供禁 UDP 环境自动兜底(`SFU_TCP=0` 可关闭) |
 | TURN 中继 | UDP + TCP 3478、TCP 5349(TLS) | 客户端连不上转发端口时兜底 |
 | TURN 中继端口段 | UDP 49160–50160 | 与 `deploy/turnserver.conf` 的 `min-port` / `max-port` 一致 |
 
