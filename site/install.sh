@@ -281,9 +281,7 @@ NAME=$(printf '%s' "${RV_NAME:-}" | tr -d "\"'\\\$\`" | tr -d '\000-\037')
 [ -n "$NAME" ] || NAME=$default_name
 
 RV_SFU="${RV_SFU:-}"
-# Step 4B: localize the SFU prompt and summary.
-sfu_prompt='Enable audio relay SFU? (Recommended for more than 12 users) (Y/n)'
-ask RV_SFU "$sfu_prompt" "$sfu_prompt" 'y'
+ask RV_SFU '是否启用音频转发 SFU（超过 12 人同时语音推荐开启）?(Y/n)' 'Enable audio relay SFU? (Recommended for more than 12 users) (Y/n)' 'y'
 SFU=0
 if yes "$RV_SFU"; then SFU=1; fi
 RV_TURN="${RV_TURN:-}"
@@ -362,11 +360,10 @@ if [ "$PROXY" = caddy ]; then say '接入方式:Caddy 自动 HTTPS(80/443)' 'Acc
 else say "接入方式:仅本机 127.0.0.1:$PORT(由你的反代提供 HTTPS)" "Access:    local 127.0.0.1:$PORT only (your proxy provides HTTPS)"; fi
 say "镜像:    $IMAGE" "Image:     $IMAGE"
 if [ "$SFU" = 1 ]; then
-  relay_summary="Relay:     on, public IP $PUBLIC_IP"
+  say "音频转发:开启,公网 IP $PUBLIC_IP" "Relay:     on, public IP $PUBLIC_IP"
 else
-  relay_summary='Relay:     off (peer-to-peer, best for up to 12 people)'
+  say '音频转发:关闭(网状直连,适合 12 人以内)' 'Relay:     off (peer-to-peer, best for up to 12 people)'
 fi
-say "$relay_summary" "$relay_summary"
 if [ "$TURN" = 1 ]; then say "TURN 中继:本机 coturn,turn:$PUBLIC_IP:3478" "TURN:      local coturn, turn:$PUBLIC_IP:3478"; fi
 RV_YES="${RV_YES:-}"
 ask RV_YES '确认开始安装?(y/N)' 'Start the installation? (y/N)' 'n'

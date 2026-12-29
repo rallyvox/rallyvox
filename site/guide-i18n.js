@@ -16,10 +16,7 @@ export default {
       'nav.home': '返回官网首页',
       'toc.title': '目录',
       'hero.title': 'RallyVox 使用教程',
-      /* Step 4B: revise this translation for the updated English copy.
-      'hero.sub': '按角色分三篇:玩家上手、公会管理与指挥、服主开服与运维,最后是常见问题。界面按钮名与 v{version} 一致。',
-      */
-      'hero.sub': 'Three parts by role: players, guild admins and FCs, and server hosts, plus troubleshooting. Server v{version} · Desktop v{desktop}.',
+      'hero.sub': '按角色分三篇：玩家上手、公会管理与指挥、服主开服与运维，最后是常见问题排查。服务端 v{version} · 桌面端 v{desktop}。',
       'copy': '复制',
       'copied': '已复制',
       'copyFail': '复制失败,请手动选择',
@@ -43,29 +40,17 @@ export default {
           { h3: '选网页还是 Windows 客户端', id: 'player-client' },
           { table: [
             ['', '网页版', 'Windows 客户端'],
-            /* Step 4B: revise this translation for the updated English copy.
-            ['安装', '免安装,打开服务器地址即用', '安装版约 2.2 MB，便携版约 2.8 MB'],
-            */
-            ['Install', 'Nothing to install, just open the server address', 'About {installerSize} for the installer or {portableSize} for the portable build'],
+            ['安装', '免安装，打开服务器地址即用', '安装版约 {installerSize}，便携版约 {portableSize}'],
             ['按键说话', '页面在前台时生效', '游戏在前台也生效(全局热键)'],
             ['游戏内展示', '「游戏内置顶浮窗」画中画', '透明置顶悬浮窗,可鼠标穿透'],
             ['提醒', '页面内横幅', '作战通知弹系统通知并闪烁任务栏'],
             ['手机', 'App 化界面:频道 / 聊天 / 成员三个 Tab', '—'],
           ] },
           { downloads: true },
-          /* Step 4B: revise this translation for the updated English copy.
-          { tip: '首次运行安装包若弹出「Windows 已保护你的电脑」:点 **更多信息** → **仍要运行**。RallyVox 是开源软件,暂未购买商业代码签名证书,[安装包的构建过程](config:releasesUrl)在 GitHub 上公开可查。' },
-          */
-          { tip: 'Use Microsoft Store for signed Windows distribution. For standalone downloads, verify the [SHA-256 checksum](config:checksumUrl) before continuing past SmartScreen.' },
+          { tip: 'Windows 优先推荐从 **Microsoft Store** 获取官方签名版。若使用独立安装包，建议先核对 [SHA-256 校验和](config:checksumUrl)，再在 SmartScreen 提示中点「更多信息」→「仍要运行」。' },
           '装好后首次打开会让你填服务器地址(如 `https://voice.example.com`),之后可在托盘菜单「更换服务器」修改。',
-          /* Step 4B: revise this translation for the updated English copy.
-          '**更新客户端**:安装版直接下载新版安装包覆盖安装,配置自动保留;便携版直接用新版 `.exe` 替换旧文件。',
-          */
-          '**Updates** come through Microsoft Store for Store builds. Standalone builds can check for updates. For a manual update, run the new installer or replace the portable executable.',
-          /* Step 4B: revise this translation for the updated English copy.
-          '**macOS 客户端**:打开 `.dmg`,把 RallyVox 拖进「应用程序」。开源版暂未做 Apple 公证,首次打开若提示「无法验证开发者」或「已损坏」,到「系统设置 → 隐私与安全性」点 **仍要打开**,或在终端运行 `xattr -cr /Applications/RallyVox.app`。想在游戏前台按键说话,还需在「隐私与安全性 → 输入监控」里允许 RallyVox。',
-          */
-          '**macOS · Experimental (Apple Silicon & Intel)**: use browser voice for zero setup. For a trusted download, open the `.dmg` and drag RallyVox into Applications. The open-source build is not notarized by Apple yet, so if the first launch says the developer cannot be verified or the app “is damaged”, go to System Settings → Privacy & Security and click **Open Anyway**, or run `xattr -cr /Applications/RallyVox.app` in Terminal. For push-to-talk while a game has focus, also allow RallyVox under Privacy & Security → Input Monitoring and Accessibility.',
+          '**更新客户端**：商店版由 Microsoft Store 自动托管更新；独立发行版支持应用内检查更新，也可直接运行新版安装包覆盖或替换便携版可执行文件，配置均自动保留。',
+          '**macOS · 实验版（Apple 芯片 & Intel）**：零折腾日常开黑建议优先使用浏览器；若需体验桌面端，确认来源可信后打开 `.dmg` 将 RallyVox 拖进「应用程序」。开源构建暂未做 Apple 公证，首次打开若提示无法验证开发者或“已损坏”，请到「系统设置 → 隐私与安全性」点 **仍要打开**，或在终端执行 `xattr -cr /Applications/RallyVox.app`。游戏在前台按键说话，需在「隐私与安全性」中同时允许 **输入监控** 与 **辅助功能**。',
           '**iPhone / iPad**:原生 App 上架需要每年 $99 的 Apple 开发者账号并通过审核,目前用 Safari 网页版,3 步装到主屏幕:',
           { ol: [
             '用 Safari 打开社区网址(在微信 / QQ 里先点右上角「…」→「在 Safari 中打开」)。',
@@ -85,31 +70,24 @@ export default {
           { h3: '语音频道与麦克风调优', id: 'player-voice' },
           { ul: [
             '**双击语音频道**进入语音;底部语音条可闭麦、闭听与离开。',
-            /* Step 4B: revise this translation for the updated English copy.
-            '**按键说话**默认 `F7`;`F8` 定向喊话、`F9` 全员广播(仅管理员可用)。在 **个人设置 → 快捷键** 可改成任意键,支持鼠标侧键。',
-            */
-            '**Push to talk** defaults to `F7`. With shout permission, hold `F8` for the target saved on this device for your community or `F9` for everyone. Rebind keys under **Personal settings → Shortcuts**.',
+            '**按键说话**默认 `F7`；拥有喊话权限时，按住 `F8` 对本机按社区保存的喊话目标发言，按住 `F9` 全员广播。所有按键均可在 **个人设置 → 快捷键** 重新绑定，支持鼠标侧键。',
             '**自由说话(声音触发)**:在 **个人设置 → 语音与音频** 切换发言方式,拖动「触发灵敏度」滑块,直到正常说话能触发、键盘声不触发。',
             '推荐打开 **强力降噪(RNNoise)**,压制键盘、风扇等噪声;外放时务必打开 **回声消除**。',
             '**试麦(听自己声音)**:在 **个人设置 → 语音与音频** 点 **试麦(听自己声音)**,不按发言键、不进频道也能听到降噪与麦克风音量处理后的真实效果,旁边的音量条随说话跳动;只在你本地播放,不会发给任何人,建议戴耳机试以防回声。',
             '**单独调某位队友的音量**:右键成员,菜单里的滑块可调 0–300%(只影响你自己听到的);手机上在资料卡里调。',
           ] },
 
-          // Step 4B: translate this section.
-          { h3: 'Troubleshooting voice and desktop startup', id: 'player-troubleshooting' },
+          { h3: '语音与桌面端启动排查', id: 'player-troubleshooting' },
           { ul: [
-            '**Silent mic** — Allow microphone access, select the input in Personal settings and test the meter. Check mute and channel speaking rules.',
-            '**F8 misses the squad** — Check your saved target and shout permission. Focus the browser tab or use desktop global hotkeys.',
-            '**Choppy audio** — Click the voice bar status to inspect the route, RTT, jitter and loss. Retry the connection or copy diagnostics for your host.',
-            '**Windows white screen** — Restart the app, repair WebView2 if needed, then select **Compatibility mode (Disable GPU)** in the tray and confirm the restart.',
+            '**麦克风无声**：先允许浏览器或系统麦克风权限，在「个人设置 → 语音与音频」确认输入设备并观察试麦电平条，同时检查是否已闭麦或受频道发言模式限制。',
+            '**F8 喊话没发到目标队伍**：确认底部语音栏显示的当前喊话目标和对应喊话权限；网页端需保持标签页在前台，游戏内后台按键请使用桌面客户端。',
+            '**声音卡顿或连不上**：点击底部语音栏的连接状态打开实时诊断面板，查看直连/中继链路、RTT、抖动与丢包，一键重试或复制脱敏诊断发给服主。',
+            '**Windows 客户端白屏或异常**：在托盘点「重新加载窗口」或彻底退出重启；如显卡驱动不兼容导致反复白屏，在托盘勾选 **兼容模式（禁用 GPU 加速）** 并确认重启。',
           ] },
           { h3: '游戏内置顶浮窗与 OBS 叠加', id: 'player-overlay' },
           { ul: [
             '**Windows 客户端**:托盘菜单「显示/隐藏悬浮窗」打开透明置顶的悬浮窗,游戏里也能看到谁在说话;「悬浮窗:调整位置/锁定」解锁后可拖动、调大小,再点一次锁定并恢复鼠标穿透;「悬浮窗:切换全部/说话者」切换显示全部成员或只显示说话者。',
-            /* Step 4B: revise this translation for the updated English copy.
-            '**网页**:顶栏的「游戏内置顶浮窗」按钮会弹出画中画小窗(Chrome / Edge),适合窗口化游戏。',
-            */
-            '**Browser**: the “Pin in-game overlay” button under **Personal settings → In-game overlay** pops out a picture-in-picture window (Chrome / Edge), handy for windowed games.',
+            '**网页端**：在 **个人设置 → 游戏内叠加** 点击「置顶游戏内浮窗」即可弹出画中画小窗（Chrome / Edge），适合窗口化游戏。',
             '**直播叠加**:在 **个人设置 → 游戏内叠加** 点「复制 OBS 叠加链接」,在 OBS 里添加为「浏览器源」;重新生成会让旧链接失效。',
           ] },
 
@@ -155,10 +133,7 @@ export default {
           { h3: '多队分级指挥', id: 'guild-command' },
           { ul: [
             '**指挥优先发言**:频道管理员在语音条开启优先发言后讲话,其余人自动压低约 13 dB(音量乘 0.22),指挥停下 300 毫秒后平滑恢复。每个人都能在 **个人设置 → 语音与音频** 关掉「指挥发言时自动压低他人音量」。',
-            /* Step 4B: revise this translation for the updated English copy.
-            '**定向喊话与分层喊话**:MA 及以上按住 `F8` 向选定频道喊话、`F9` 全员广播;对顶级子频道还可「喊话到 某频道(含子频道)」,一次穿透整支分队的全部二级频道,管辖该子频道的 CA 也能用。喊话自带优先发言。',
-            */
-            '**Channel and branch broadcasts** — MAs and above, plus members with delegated shout permission, can use `F8` for a channel, group or branch and `F9` for everyone. A channel admin may also address their own top-level branch. Broadcasts carry priority.',
+            '**定向喊话与分层喊话**：MA 及以上、以及获授喊话权限的成员可按住 `F8` 向选定频道、整支分支或权限组喊话，按住 `F9` 全员广播；子频道管理员（CA）也可向自己管辖的顶级分支喊话。喊话自带优先压音。',
             '**单向监听与个人旁听**(需服务器开启音频转发 SFU):频道可设置「单向监听其他频道(最多 3 个)」,例如让分队频道听得到指挥室、指挥室听不到分队;管理员也可以人在一个频道、另外「旁听此频道」(最多 2 个)。**谁在旁听,所有人都看得见**。',
             '**拖拽调频道**:管理员把成员从频道树拖到另一个频道即可调过去(须身份高于对方,且目标频道对方进得去或归你管)。',
           ] },
@@ -218,10 +193,7 @@ export default {
           { ol: [
             '选接入方式:**1) 自动 HTTPS**(Caddy 占用 80/443 自动申请证书)或 **2) 仅监听本机端口**(交给你的反代)。',
             '填域名(须已解析到本机,如 `voice.example.com`;仅本机端口模式可带端口,如 `voice.example.com:8443`)。',
-            /* Step 4B: revise this translation for the updated English copy.
-            '是否开启音频转发 SFU:**超过 10 人推荐开启**;是否同时部署本机 TURN 中继(默认不装)。',
-            */
-            'Enable the audio forwarding SFU (**required above 12 concurrent voice users**) and decide whether to run a local TURN relay too (off by default).',
+            '是否开启音频转发 SFU：**超过 12 人同时语音必须开启**；是否同时部署本机 TURN 中继（默认不装）。',
           ] },
           '脚本会预检端口占用与防火墙,生成 48 位随机的物理恢复码 `OWNER_CODE`(保存在 `/opt/rallyvox/.env`),拉起服务后打印一条**一次性网页初始化链接**。',
 
@@ -249,10 +221,9 @@ export default {
           { img: 'guide-admin-infra', w: 1680, h: 1240, alt: '站长管理「网络与发信」:SMTP 发信快捷填入与表单、语音中继 TURN 配置' },
           { tip: '面板里保存的发信与中继配置优先于 `.env`;点「恢复环境变量」即回落到 `.env` 里的值。' },
 
-          // Step 4B: translate this section.
-          { h3: 'Voice capacity and storage', id: 'host-capacity' },
-          'Enable the Rust SFU above 12 voice users. Below 50 users the target is 40 kbps at 20 ms. At 50–149 it is 32 kbps at 20 ms. At 150+ it is 24 kbps at 40 ms. Commanders retain at least 32 kbps. Set `SFU_EGRESS_MBPS` to budget aggregate outbound traffic.',
-          'Check disk space, image quotas and low-disk warnings before an event. Use `sudo rallyvox restore` for a WAL-safe restore so stale SQLite write-ahead logs cannot replay over the restored snapshot.',
+          { h3: '大团语音容量与存储安全', id: 'host-capacity' },
+          '超过 12 人同时语音请开启 Rust 音频转发（SFU）。单房 50 人以下目标码率 40 kbps（20 ms 帧长），50–149 人自动降至 32 kbps（20 ms），150 人及以上自动切换 24 kbps（40 ms）；指挥及优先发言成员始终保留至少 32 kbps 保底。可通过 `SFU_EGRESS_MBPS` 设置全服软出口带宽上限。',
+          '大型活动前建议留意磁盘余量、图片存储配额与低磁盘告警。恢复数据库请统一使用 `sudo rallyvox restore`（具备 WAL 感知安全备份与完整性校验），防止旧 WAL 日志回放覆盖已恢复的快照。',
           { h3: '宿主机 sudo rallyvox 管理菜单', id: 'host-cli' },
           '在服务器上输入 `sudo rallyvox` 打开 11 项数字菜单,也可以直接带子命令:',
           { table: [

@@ -1,11 +1,3 @@
-const pendingZh = {
-  's2.p1': 'Your community operator manages accounts, chat, uploads and activity logs. Voice travels through its SFU or directly between participants in mesh mode. A configured TURN relay may carry traffic when required or forced. Direct peers may see each other’s network address.',
-  's3.p1': 'Local data can include the following items.',
-  's3.li3': 'Session cookies and WebView cache. On shared domains the rv_guilds cookie remembers community hosts, names and colors for the switcher across subdomains.',
-  's3.p2': 'The desktop client keeps sanitized troubleshooting events in desktop.log. Clear site data to remove cookies and cached preferences. Remove local app files separately to clear logs.',
-  's5.li1': 'Standalone desktop builds may request latest.json from GitHub Releases and download an installer when you accept an update. These requests expose network metadata such as your IP address to the download host.',
-};
-
 import { navigation } from './shared.js';
 // 隐私政策页脚本:中英 / 明暗切换(与首页共用 rv-site-lang / rv-site-theme)与配置链接同步。零依赖、零外部请求。
 import config from './config.js';
@@ -28,27 +20,25 @@ const dict = {
     'site.p1': '官网的静态介绍页托管在 Cloudflare Pages 上。Cloudflare Web Analytics 通过 static.cloudflareinsights.com/beacon.min.js 加载统计脚本，将页面性能和访问信息上报至 /cdn-cgi/rum。我们仅用汇总数据了解官网访问概况和页面加载速度，不使用追踪 Cookie，也不做跨站画像。',
     'site.p2': '该脚本仅在公开项目官网运行。RallyVox 自托管服务端镜像、网页语音界面、桌面客户端和 Android 客户端均不包含该脚本，包括各自的源码和发行包。',
     's2.title': '你连接的自托管服务器',
-    's2.p1': '使用 RallyVox 时，你需要主动输入并连接由自己或所属社区部署的服务器地址。你的账号凭据、昵称、头像、语音流、频道消息、上传图片与频道进出记录仅发送至该目标服务器，并由该服务器管理员负责存储、保留时长与清理策略，RallyVox 项目方无法访问这些数据。',
+    's2.p1': '账号、频道消息、上传图片与活动日志均由你所连接的社区服主自行管理。语音流量经该服的 SFU 转发，或在网状（Mesh）模式下在成员之间直连；当网络受限或启用强制中继时，可能经已配置的 TURN 节点中继。直连模式下对端可能看到彼此的网络地址。',
     's3.title': '本地设备存储',
-    's3.p1': '为维持基本使用体验，客户端仅在你的本机应用配置目录与浏览器存储中保存以下必要数据：',
+    's3.p1': '本地设备可能保存以下必要数据：',
     's3.li1': '你手动填写的服务器地址与界面语言偏好；',
     's3.li2': '音频输入/输出设备选择、音量、自由麦/按键说话快捷键与游戏内悬浮窗位置；',
-    's3.li3': '由所连服务器签发的登录会话 Cookie 与常规 WebView 缓存。',
-    's3.p2': '你可以随时在客户端退出登录、切换服务器，或在卸载软件时一并清除本地配置目录。',
+    's3.li3': '由所连服务器签发的登录会话 Cookie 与常规 WebView 缓存；在共享主域下，`rv_guilds` Cookie 会记录已加入社区的域名、名称与主题色，以便跨子域切换。',
+    's3.p2': '桌面客户端会在本地 `desktop.log` 中记录脱敏后的启动与故障排查事件（不含链接参数与凭据）。清除站点数据可删除 Cookie 与网页偏好；如需清除日志，请另行删除本地应用数据目录。',
     's4.title': '麦克风权限与本地频道录音',
     's4.li1': '只有在你主动进入语音频道或开启「个人设置 → 本地试麦」时，RallyVox 才会启用麦克风。',
     's4.mute': '在频道内点击「闭麦」会立即停止发送你的声音。为让你按键说话或重新开麦时无需等待，浏览器或客户端可能保留麦克风采集轨道（软闭麦），系统仍可能显示麦克风占用图标。离开语音频道会立即释放麦克风。若麦克风仅用于本地试麦，结束试麦时也会立即释放。',
     's4.li2': '桌面端全局快捷键轮询仅用于检测你绑定的按键说话热键（如 F7 或鼠标侧键），绝不记录或上传键盘输入内容；',
     's4.li3': '频道录音功能在本地混音并保存为本机文件，开始与结束录音均会向频道内所有成员公开提示，不会上传至 RallyVox 项目方。',
     's5.title': '应用更新与外部网络请求',
-    's5.li1': '除你主动连接的 RallyVox 服务器外，独立发行版桌面端（GitHub Releases 安装版/便携版）仅会向 GitHub Releases 请求只读的版本清单（latest.json）以检查更新，不附带任何个人识别信息；',
+    's5.li1': '独立发行版桌面端（GitHub Releases 安装版/便携版）会向 GitHub Releases 请求只读版本清单（latest.json），并在你确认更新后下载对应安装包；该请求会向下载主机暴露常规网络元数据（如 IP 地址）；',
     's5.li2': '通过 Microsoft Store 安装的商店版已禁用应用内自更新，所有更新均由 Microsoft Store 统一托管。',
     's6.title': '源码核验与联系我们',
     's6.p1': '如对本隐私政策或客户端权限有任何疑问，欢迎查阅公开源码或通过项目仓库提交反馈：',
     's6.repo': '查看 GitHub 源码',
     's6.issues': '提交问题反馈',
-    // Step 4B: retain original translations above until the revised copy is localized.
-    ...pendingZh,
   },
   en: {
     'meta.title': 'RallyVox Privacy Policy',
