@@ -1,3 +1,4 @@
+import { storage as localStorage } from './i18n.js';
 import { canHear, canShoutMember, canSpeakIn, guestCanTalk, isPrioritySpeaker } from './model.js';
 import { currentLanguage, t } from './i18n.js';
 
@@ -140,12 +141,26 @@ export class Voice {
     return Boolean(this.recorder);
   }
 
+  get transmissionBlocked() {
+    return this.deafened && !this.deafenKeepsMic;
+  }
+
   // 麦克风在用:设备开着且没有软闭麦(界面的开麦态、音量滑块、自由说话都按它)
   get micActive() {
-    return Boolean(this.mic?.readyState === 'live' && !this.micMuted);
+    return Boolean(this.mic?.readyState === 'live' && !this.micMuted && !this.transmissionBlocked);
   }
 
   async measure() {
+    if (this.measuring) return;
+    this.measuring = true;
+    try {
+      await this.collectStats();
+    } finally {
+      this.measuring = false;
+    }
+  }
+
+  async collectStats() {
     const list = this.sfu ? [this.sfu] : this.peers.values();
     for (const peer of list) {
       if (peer.pc.connectionState !== 'connected') {
@@ -260,6 +275,7 @@ export class Voice {
         this.ducked = false;
         voiceDebug?.('duck off');
         this.route();
+        this.update();
       }, duckReleaseMs);
     }
   }
@@ -414,6 +430,23 @@ export class Voice {
       rtt: worst('rtt'), jitter: worst('jitter'), loss: worst('loss'), relay: samples.some(sample => sample.relay),
       inKbps: rate('inKbps'), outKbps: rate('outKbps'),
     };
+  }
+
+  retryConnection() {
+    this.resumeAudio();
+    if (this.state?.sfu) {
+      this.leaveSfu();
+      this.syncSfu();
+    } else {
+      for (const [id, peer] of this.peers) {
+        const { connectionState, signalingState } = peer.pc;
+        if (connectionState === 'connected' || !peer.sender || !['stable', 'have-local-offer'].includes(signalingState)) continue;
+        peer.pc.restartIce();
+        this.offer(id, peer).catch(error => this.report(peer, error));
+      }
+    }
+    this.checkBlocked();
+    this.update();
   }
 
   connectedCount() {
@@ -659,6 +692,7 @@ export class Voice {
       this.resumeAudio();
       const onEnded = () => {
         if (this.raw !== raw) return;
+        this.suspendNoise();
         this.gateClosed();
         this.update();
         this.onMicEnded?.();
@@ -678,6 +712,7 @@ export class Voice {
       // 被 releaseMic 作废的那次不动:那边已复位,新的一次可能正在开
       if (epoch === this.micEpoch) {
         this.micOpening = false;
+        if (!this.chain) this.suspendNoise();
         this.update();
       }
     }
@@ -686,6 +721,10 @@ export class Voice {
   // 预热开麦要用的降噪与门控,不碰麦克风、不弹授权:进语音频道时调一次,开麦时再调一次(已在加载的直接复用)。
   // 降噪模块与 WASM 只走网络,总是预拉;音频线程模块要往降噪上下文里加,等有了上下文或提示音上下文已在运行(用户交互过)才加载,
   // 免得浏览器警告「AudioContext 未经用户手势启动」。加载失败的清掉缓存,下次重拉;报错由 buildChain 处理(降级为浏览器降噪 / 原始轨道)
+  suspendNoise() {
+    this.noiseContext?.suspend().catch(() => {});
+  }
+
   preloadChain(rnnoise = true) {
     if (!globalThis.AudioContext) return;
     const load = (key, make) => {
@@ -699,6 +738,7 @@ export class Voice {
     }
     if (!this.noiseContext && this.audioContext?.state !== 'running') return;
     this.noiseContext ??= new AudioContext({ sampleRate: 48000 });
+    if (!this.micOpening && !this.mic) this.suspendNoise();
     load('gateReady', () => this.noiseContext.audioWorklet.addModule('/vad-worklet.js'));
     if (rnnoise) load('workletReady', () => this.noiseContext.audioWorklet.addModule('/vendor/noise/rnnoise-worklet.js'));
   }
@@ -717,6 +757,7 @@ export class Voice {
   }
 
   unmuteMic() {
+    if (this.transmissionBlocked) return;
     this.micMuted = false;
     this.resumeAudio();
     // 闭麦期间门控的回报被忽略、界面这边当作已关;音频线程只在开关变化时才报,所以按它最后报的状态接上:
@@ -732,7 +773,7 @@ export class Voice {
   route() {
     const self = this.state?.member;
     const talking = this.away ? this.state.voice.talking : self?.talking;
-    if (this.mic) this.mic.enabled = Boolean((talking || this.pressing) && !this.suppressed);
+    if (this.mic) this.mic.enabled = Boolean((talking || this.pressing) && !this.suppressed && !this.micMuted && !this.transmissionBlocked);
     this.recordMic();
     if (this.state) this.updateDuck(self);
     if (this.state?.sfu) return this.routeSfu(self);
@@ -862,7 +903,10 @@ export class Voice {
   onGate(gate, data) {
     if (this.chain?.gate !== gate) return;
     // gateOpen:音频线程最后报的开关(软闭麦时也记着,开回时据此接上,见 unmuteMic)
-    if (data.type === 'vad') this.gateOpen = data.speaking;
+    if (data.type === 'vad') {
+      this.gateOpen = data.speaking;
+      if (!data.speaking) this.waitForSilence = false;
+    }
     if (this.micMuted && !this.micTesting) return;
     if (data.type === 'meter') {
       this.micLevel = data.level;
@@ -1034,6 +1078,7 @@ export class Voice {
     // 设备真的放掉了:软闭麦与「正在开启」一并复位(正在进行的那次开麦已作废)
     this.micMuted = false;
     this.micOpening = false;
+    this.waitForSilence = false;
     this.gateOpen = false;
     const raw = this.raw;
     this.raw = null;
@@ -1042,6 +1087,7 @@ export class Voice {
     raw?.stop();
     this.dropChain(this.chain);
     this.chain = null;
+    this.suspendNoise();
     this.mic?.stop();
     this.mic = null;
     this.gateClosed();
@@ -1112,7 +1158,7 @@ export class Voice {
     }
     this.audioContext.resume().catch(() => {});
     // 降噪链在另一个上下文里:它被浏览器挂起时麦克风会没声音,一并唤醒
-    this.noiseContext?.resume().catch(() => {});
+    if (this.micOpening || (this.chain && this.raw?.readyState === 'live')) this.noiseContext?.resume().catch(() => {});
     for (const audio of [...this.slotAudios, ...[...this.peers.values()].map(peer => peer.audio)]) audio?.play().catch(() => {});
   }
 

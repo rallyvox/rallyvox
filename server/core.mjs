@@ -6,7 +6,7 @@ import { membershipKeys, openStore } from '../store.mjs';
 import { availableBytes, runOnlineBackup } from './backup.mjs';
 import { sendMail, smtpInfo } from './smtp.mjs';
 import { t, termFor } from '../public/i18n.js';
-import { activeSeconds, levelOf, manages, voiceBitrate, voiceRoomTier } from '../public/model.js';
+import { canSeeCounts, compareSpeakers, activeSeconds, levelOf, manages, voiceBitrate, voiceRoomTier } from '../public/model.js';
 import { canBanMembers, canManageInvites, canRecordVoice, canViewAudit, canEnter, canHear, canPeekRoom, canPersonalListen, canSeeRoom, hasPeekRule, inGroups, isSecretGroup, canPriority, canSpeakIn, defaultMicTime, initialRooms, isGlobal, isPrioritySpeaker, roles, ruleGroups, underHidden } from '../public/model.js';
 
 export const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -1143,9 +1143,9 @@ export function overlayState(id, lookup) {
   const view = privacyView(lookup.publicById.get(id), lookup);
   const members = view?.members ?? lookup.shared.members;
   const groups = view?.groups ?? lookup.shared.groups;
-  return { room: room.name, members: members.filter(member => member.room === room.id || (member.room && member.talking))
+  return { room: room.name, showCounts: canSeeCounts(lookup.publicById.get(id), g.settings), members: members.filter(member => member.room === room.id || (member.room && member.talking))
     .map(member => ({ name: member.name, role: member.role, muted: member.muted, talking: member.talking, priority: member.priority, gameIdentity: member.gameIdentity,
-      ...(member.room !== room.id && { away: true, ...(member.talking.startsWith('group:') && { groupName: groups.find(group => group.id === member.talking.slice(6)).name }) }) })) };
+      ...(member.room !== room.id && { away: true, ...(member.talking.startsWith('group:') && { groupName: groups.find(group => group.id === member.talking.slice(6)).name }) }) })).sort(compareSpeakers) };
 }
 
 const dayKey = (offset = 0) => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);

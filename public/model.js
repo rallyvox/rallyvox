@@ -405,3 +405,10 @@ export function voiceBitrate(tier, privileged) {
   const base = voiceTiers[tier]?.bitrate ?? 40000;
   return privileged ? Math.max(base, 32000) : base;
 }
+
+// Sort a filtered copy only. Equal ranks retain the source roster order.
+export function speakerRank(member) {
+  if (!member.talking) return 2;
+  return member.priority || member.away || member.talking !== 'current' ? 0 : 1;
+}
+export const compareSpeakers = (a, b) => speakerRank(a) - speakerRank(b);

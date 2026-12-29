@@ -37,3 +37,22 @@ test('直连只汇总已连接对端,分别取最差质量、合计码率和任�
   peers.set('c', { pc: { connectionState: 'disconnected' }, quality: { rtt: 200, inKbps: 30 } });
   assert.deepEqual(voice.connectionSummary(), { mode: 'mesh', connected: 2, total: 3, rtt: 48, jitter: 6, loss: 0.05, relay: true, inKbps: 12, outKbps: 6 });
 });
+
+test('mesh retry restarts stalled offers and skips connected, unready and remote-offer peers', () => {
+  const restarts = [], offers = [];
+  const voice = Object.assign(Object.create(Voice.prototype), {
+    peers: new Map(), resumeAudio() {}, checkBlocked() {}, update() {},
+    async offer(id) { offers.push(id); },
+  });
+  function add(id, connectionState, signalingState, sender = {}) {
+    voice.peers.set(id, { sender, pc: { connectionState, signalingState, restartIce() { restarts.push(id); } } });
+  }
+  add('healthy', 'connected', 'stable');
+  add('stalled', 'connecting', 'have-local-offer');
+  add('failed', 'failed', 'stable');
+  add('waiting', 'new', 'stable', null);
+  add('incoming', 'connecting', 'have-remote-offer');
+  voice.retryConnection();
+  assert.deepEqual(restarts, ['stalled', 'failed']);
+  assert.deepEqual(offers, restarts);
+});

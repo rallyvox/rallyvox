@@ -36,3 +36,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: transparent;
 /* 网页置顶浮窗(Document PiP)有自己的窗口:给实底方便看清,深浅跟随外观设置 */
 body.pip { background: #1a1c1f; }
 :root[data-ov-theme='light'] body.pip { background: #f4f6f9; }
+
+.ov-room { display: block; width: fit-content; }
+.ov-header { display: flex; gap: 4px; align-items: start; }
+.ov-header .ov-more { flex: none; font-size: .9em; padding-block: 1px; }
+.ov-more { width: fit-content; padding: 2px 9px; border-radius: 99px; background: rgb(var(--ov-bg) / var(--ov-bg-alpha)); color: var(--ov-ink); opacity: var(--ov-text-alpha); font-weight: 600; text-shadow: var(--ov-outline); }

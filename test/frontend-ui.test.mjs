@@ -113,28 +113,23 @@ test('role tooltip escapes custom names exactly once', () => {
   assert.match(icon({ role: 'admin' }), /title="A &amp; B" aria-label="A &amp; B"/);
 });
 
-test('hidden renders merge changes for 250 ms and flush on visibility changes', () => {
+test('hidden updates merge without timers and flush once on visibility changes', () => {
   const renders = [];
-  let timer;
   const context = {
     document: { hidden: true },
     render: fields => renders.push([...fields]),
-    setTimeout(fn, ms) { assert.equal(ms, 250); assert.equal(timer, undefined); timer = fn; return 1; },
-    clearTimeout() { timer = undefined; },
   };
   const { scheduleRender, flushRender } = runInNewContext('let renderFrame;\n' +
     section('const dirtyFields =', 'function render(dirty)') + '({ scheduleRender, flushRender })', context);
   scheduleRender({}, { rooms: [] });
   scheduleRender({}, { messages: [] });
+  flushRender();
   assert.equal(renders.length, 0);
-  timer();
-  assert.deepEqual(renders, [['rooms', 'messages']]);
   scheduleRender({}, { members: [] });
   context.document.hidden = false;
   flushRender();
-  assert.equal(timer, undefined);
-  assert.deepEqual(renders[1], ['members']);
-  assert.match(app, /visibilitychange', \(\) => \{\s+flushRender\(\)/);
+  assert.deepEqual(renders, [['rooms', 'messages', 'members']]);
+  assert.match(app, /visibilitychange', \(\) => \{\s+if \(document.hidden\) return;[^]*?else flushRender\(\)/);
 });
 
 test('key capture rejects navigation keys, Escape cancels and regular keys work', () => {
@@ -384,6 +379,48 @@ test('mention badges, accent surfaces and tinted danger controls retain AA contr
       const mixed = fill.slice(1).match(/../g).map((byte, i) =>
         Math.round(parseInt(byte, 16) * alpha + parseInt(base[i], 16) * (1 - alpha)).toString(16).padStart(2, '0'));
       t.diagnostic(selector + ' on ' + token + ' ' + contrast(fill, '#' + mixed.join('')));
+    }
+  }
+});
+
+test('light chat links, received alerts and nested mention tags meet AA', t => {
+  const tokens = Object.fromEntries([...section(':root {', '}', css).matchAll(/--([\w-]+): (#[a-f0-9]{6});/g)].map(([, key, value]) => [key, value]));
+  function check(selector, surface) {
+    const rule = section(selector + ' {', '}', css);
+    const ink = tokens[rule.match(/\bcolor: var\(--([\w-]+)\)/)[1]];
+    const tint = rule.match(/color-mix\(in srgb, var\(--green\) (\d+)%/);
+    const base = tokens[surface];
+    const weight = Number(tint?.[1] || 0) / 100;
+    const background = '#' + [1, 3, 5].map(i => {
+      const component = hex => parseInt(hex.slice(i, i + 2), 16);
+      return Math.round(component(base) * (1 - weight) + component(tokens.green) * weight).toString(16).padStart(2, '0');
+    }).join('');
+    t.diagnostic(selector + ' on ' + surface + ' ' + contrast(ink, background));
+  }
+  check('.msg-link', 'main');
+  check('.ac-stats .stat.ack', 'green-soft');
+  check('.mention-tag', 'main');
+  check('.mention-tag', 'green-soft');
+  assert.match(section('.message.mention {', '}', css), /background: var\(--green-soft\)/);
+  check('.mention-tag.me', 'green-soft');
+});
+
+test('custom accent ink meets AA on chat, stats and nested self mentions in both themes', () => {
+  const mix = (a, b, weight) => '#' + [1, 3, 5].map(i => {
+    const channel = hex => parseInt(hex.slice(i, i + 2), 16);
+    return Math.round(channel(a) * weight + channel(b) * (1 - weight)).toString(16).padStart(2, '0');
+  }).join('');
+  for (const dark of [false, true]) {
+    const selector = dark ? "[data-theme='dark']" : ':root';
+    const rule = section(selector + '[style*="--accent"] {', '}', css);
+    const [, weight, base] = rule.match(/--accent-ink: color-mix\(in srgb, var\(--accent\) (\d+)%, (#000|#fff)\)/);
+    const tokens = section(selector + ' {', '}', css);
+    const side = tokens.match(/--side: (#[a-f0-9]{6})/)[1];
+    const main = tokens.match(/--main: (#[a-f0-9]{6})/)[1];
+    for (const accent of ['#000000', '#ffffff', '#ffcc00', '#00ffff', '#26c589', '#8054ff', '#e7465a']) {
+      const ink = mix(accent, base === '#000' ? '#000000' : '#ffffff', weight / 100);
+      const soft = dark ? mix(accent, side, 0.18) : mix(accent, '#ffffff', 0.12);
+      for (const bg of [main, soft, mix(accent, main, 0.14), mix(accent, soft, 0.18)]) contrast(ink, bg);
     }
   }
 });

@@ -127,7 +127,7 @@ test('hidden roster updates counters only and patches immediately on panel, tab 
     rosterFeed: {}, rosterLogRun: 0,
   };
   const { renderRoster, selectRosterTab, setRoster } = runInNewContext(
-    section('function renderRoster()', 'let rosterLogRun') + section('function selectRosterTab(', 'const rosterTabs')
+    section('let deferredPanels', 'let renderFrame;') + section('function renderRoster()', 'let rosterLogRun') + section('function selectRosterTab(', 'const rosterTabs')
     + section('function setRoster(', 'const restoreRoster') + '({renderRoster, selectRosterTab, setRoster})', ctx);
   renderRoster();
   assert.equal(count.text, '1/1');

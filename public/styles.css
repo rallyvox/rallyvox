@@ -1,6 +1,12 @@
 /* ===== 主题变量:默认浅色星际青蓝(变量名沿用 --green*,只是主色的代号) ===== */
 :root {
   color-scheme: light;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --accent-ink: #075277;
+  --info-ink: #1e50a2;
   /* 字号取中间档:辅助信息 12、按钮与标签 13、消息正文与频道名 15、标题 17。
      最初是 11 / 12 / 14 / 16(偏小),KOOK 是 12 / 14 / 16(试过,在这套紧凑布局里显得太大) */
   --fs-xs: calc(12px * var(--ui-scale, 1));
@@ -15,8 +21,8 @@
      --panel-2 是次级卡片与输入槽,--track 是滑块轨道、信号格空格这类要看得见的实心细条(--line 是半透明的,不能当填充色) */
   --bg: #eef2f6;
   --rail: #eaeef4;
-  --bar: #f4f6f9;
-  --side: #f8fafc;
+  --bar: #edf2f8;
+  --side: #f4f7fb;
   --main: #ffffff;
   --panel: #ffffff;
   --panel-2: #eef2f7;
@@ -42,6 +48,8 @@
 }
 [data-theme='dark'] {
   color-scheme: dark;
+  --accent-ink: #8bdcff;
+  --info-ink: #a7ccff;
   --green: #0ea5e9;
   --green-strong: #38bdf8;
   --green-soft: #0c2d42;
@@ -49,8 +57,8 @@
   --bg: #0b0d11;
   --rail: #080a0d;
   --bar: #0b0d11;
-  --side: #10131a;
-  --main: #141821;
+  --side: #101620;
+  --main: #161c26;
   --panel: #1a1f2a;
   --panel-2: #161b24;
   --hover: #222937;
@@ -149,7 +157,7 @@ small { color: var(--muted); font-size: var(--fs-sm); }
 .desktop-app #win-close:hover { background: var(--close-hover); color: #fff; }
 
 /* ===== 通用按钮 ===== */
-.button { min-height: max(34px, 2em); padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-weight: 600; white-space: nowrap; }
+.button { min-height: max(34px, 2em); padding: 0 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); font-weight: 600; white-space: nowrap; }
 .button:hover:not(:disabled) { background: var(--hover); }
 .button.primary { border-color: transparent; background: var(--green); color: var(--on-accent, #000); }
 .button.primary:hover:not(:disabled) { background: var(--green); box-shadow: inset 0 0 0 2px currentColor; }
@@ -218,7 +226,7 @@ a.button.block { display: flex; }
 body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; }
 /* ===== 侧栏顶部的社区卡片(参照 KOOK):头图 + 标志 + 名称 + 频道号,点一下打开社区资料。没上传头图时用下面的默认头图 ===== */
 .guild-card { flex: none; border-bottom: 1px solid var(--line); cursor: pointer; }
-.gc-banner { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
+.gc-banner { display: block; max-height: 72px; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--panel-2); }
 /* 默认头图(没上传时):不用图片文件,拿社区主色画一张——深到浅的斜向渐变,上面叠一排淡淡的声波竖条;比上传的头图矮一些,少占频道列表的地方 */
 .gc-banner.gc-default { --gc-a: color-mix(in srgb, var(--green) 45%, #0b1220); --gc-b: var(--green); --gc-c: color-mix(in srgb, var(--green) 72%, #fff); aspect-ratio: 5 / 2; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 180' preserveAspectRatio='xMidYMid slice'%3E%3Cg fill='%23fff' fill-opacity='.2'%3E%3Crect x='12' y='85' width='5' height='10' rx='2.5'/%3E%3Crect x='22.7' y='81' width='5' height='18' rx='2.5'/%3E%3Crect x='33.4' y='75' width='5' height='30' rx='2.5'/%3E%3Crect x='44.099999999999994' y='80' width='5' height='20' rx='2.5'/%3E%3Crect x='54.8' y='68' width='5' height='44' rx='2.5'/%3E%3Crect x='65.5' y='59' width='5' height='62' rx='2.5'/%3E%3Crect x='76.19999999999999' y='72' width='5' height='36' rx='2.5'/%3E%3Crect x='86.89999999999999' y='51' width='5' height='78' rx='2.5'/%3E%3Crect x='97.6' y='63' width='5' height='54' rx='2.5'/%3E%3Crect x='108.3' y='42' width='5' height='96' rx='2.5'/%3E%3Crect x='119' y='55' width='5' height='70' rx='2.5'/%3E%3Crect x='129.7' y='34' width='5' height='112' rx='2.5'/%3E%3Crect x='140.39999999999998' y='47' width='5' height='86' rx='2.5'/%3E%3Crect x='151.1' y='28' width='5' height='124' rx='2.5'/%3E%3Crect x='161.79999999999998' y='40' width='5' height='100' rx='2.5'/%3E%3Crect x='172.5' y='32' width='5' height='116' rx='2.5'/%3E%3Crect x='183.2' y='50' width='5' height='80' rx='2.5'/%3E%3Crect x='193.89999999999998' y='38' width='5' height='104' rx='2.5'/%3E%3Crect x='204.6' y='59' width='5' height='62' rx='2.5'/%3E%3Crect x='215.29999999999998' y='45' width='5' height='90' rx='2.5'/%3E%3Crect x='226' y='67' width='5' height='46' rx='2.5'/%3E%3Crect x='236.7' y='54' width='5' height='72' rx='2.5'/%3E%3Crect x='247.39999999999998' y='74' width='5' height='32' rx='2.5'/%3E%3Crect x='258.1' y='63' width='5' height='54' rx='2.5'/%3E%3Crect x='268.79999999999995' y='79' width='5' height='22' rx='2.5'/%3E%3Crect x='279.5' y='71' width='5' height='38' rx='2.5'/%3E%3Crect x='290.2' y='82' width='5' height='16' rx='2.5'/%3E%3Crect x='300.9' y='85' width='5' height='10' rx='2.5'/%3E%3C/g%3E%3C/svg%3E") center / cover no-repeat, linear-gradient(135deg, var(--gc-a), var(--gc-b) 62%, var(--gc-c)); }
 /* 深色下默认头图压低明度,不在曜石底上刺眼(只换渐变的三个色值:用 filter 会让头图自成一层,盖住压在它下沿的标志) */
@@ -253,7 +261,7 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 #sidebar-invite { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 8px 10px 0; border-color: var(--green); color: var(--green-strong); }
 #sidebar-invite:hover { background: var(--green-soft); }
 #sidebar-invite svg { width: 16px; height: 16px; }
-.roster { grid-area: roster; border-left: 1px solid var(--line); container-type: inline-size; }
+.roster { grid-area: roster; background: color-mix(in srgb, var(--side) 65%, var(--main)); border-left: 1px solid var(--line); container-type: inline-size; }
 .side-head { height: 40px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 14px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
 .roster .side-head .ghost-icon { flex: none; }
 .roster .side-head { justify-content: flex-start; gap: 4px; padding-inline: 6px; white-space: nowrap; }
@@ -278,7 +286,7 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 .group-toggle:hover { color: var(--text); }
 .chevron { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
 .chevron.open, .legend[open] .chevron { transform: rotate(45deg); }
-.room-link { width: 100%; display: flex; align-items: center; gap: 7px; min-height: max(32px, 1.8em); padding: 0 8px 0 calc(4px + var(--depth, 0) * 16px); border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; }
+.room-link { width: 100%; display: flex; align-items: center; gap: 7px; min-height: max(32px, 1.8em); padding: 0 8px 0 calc(4px + var(--depth, 0) * 16px); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: left; }
 .room-link svg { width: 16px; height: 16px; color: var(--muted); }
 .room-link:hover { background: var(--hover); }
 .room-link.selected { background: var(--green-soft); color: var(--green-strong); font-weight: 600; }
@@ -338,7 +346,6 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 .visitor { --avatar-ink: var(--muted); --avatar-bg: var(--panel-2); }
 
 /* ===== 左下:Discord 式个人面板 ===== */
-.user-panel { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-top: 1px solid var(--line); background: var(--panel-2); }
 .voice-link { display: flex; align-items: center; gap: 8px; padding: 2px 4px 6px; border-bottom: 1px solid var(--line); }
 .voice-link > div { flex: 1; min-width: 0; }
 .voice-link strong { display: block; color: var(--green-strong); font-size: var(--fs-sm); }
@@ -402,7 +409,7 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 /* 公屏 */
 .chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .messages { flex: 1; overflow: auto; padding: 12px 16px 4px; }
-.message { --avatar-width: 36px; position: relative; display: flex; gap: 10px; padding: 0 36px 0 8px; border-radius: 8px; font-size: var(--fs-md); line-height: 1.47; }
+.message { --avatar-width: 36px; position: relative; display: flex; gap: 10px; padding: 0 36px 0 8px; border-radius: var(--radius-md); font-size: var(--fs-md); line-height: 1.47; }
 .message + .message { margin-top: 16px; }
 .message:hover { background: var(--hover); }
 .message.mention { background: var(--green-soft); border-left: 3px solid var(--green); }
@@ -435,7 +442,6 @@ body.col-resizing, body.col-resizing * { user-select: none; cursor: col-resize; 
 
 /* 底部按住说话栏 */
 /* 用网格固定比例 + 容器查询,按钮文字不换行、不被挤变形 */
-.ptt-bar { flex: none; container-type: inline-size; padding: 6px 16px; background: var(--panel); border-top: 1px solid var(--line); }
 .ptt-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.5fr) minmax(0, 1fr); gap: 8px; }
 .talk-button { min-width: 0; height: 32px; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; touch-action: none; user-select: none; transition: background .12s, border-color .12s, transform .06s; }
 .talk-button .label { overflow: hidden; text-overflow: ellipsis; }
@@ -466,7 +472,7 @@ kbd { flex: none; padding: 0 5px; border: 1px solid var(--line); border-bottom-w
 .rl-time { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 #roster-logs-more { flex: none; margin: 8px 12px; }
 .role-group { margin: 12px 8px 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .04em; }
-.member-row { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
+.member-row { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; }
 button.member-row:hover { background: var(--hover); }
 /* YY 式多选:被选中的成员(频道树、成员列表、舞台),悬停时保持选中底色 */
 .tree-member.bulk-selected, .member-row.bulk-selected, button.member-row.bulk-selected:hover, .tile.bulk-selected { border-radius: 6px; background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green-line); }
@@ -568,7 +574,7 @@ dialog:modal:has(.modal-title) > .hub-modal { height: 100%; grid-template-rows: 
 .guild-discover { width: 100%; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left; }
 .guild-discover h3 { font-size: var(--fs-md); }
 .discover-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; max-height: 240px; overflow-y: auto; }
-dialog::backdrop { background: #0b1a1166; backdrop-filter: blur(2px); }
+dialog::backdrop { background: #0b1a1180; }
 .dm-window { position: fixed; inset: auto 0 var(--statusbar-height, 52px) auto; z-index: 4; margin: 0; width: 360px; height: 460px; max-height: calc(100dvh - var(--statusbar-height, 52px)); padding: 8px; }
 .dm-window[open] { display: flex; flex-direction: column; }
 .dm-window .modal-title { gap: 8px; cursor: move; user-select: none; touch-action: none; }
@@ -636,7 +642,7 @@ audio { display: none; }
 .room-link .chevron::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
 .room-link .chevron.open::before { transform: rotate(45deg); }
 .chevron-space { width: 12px; flex: none; }
-.mode-tag { flex: none; padding: 0 5px; border-radius: 4px; font-size: var(--fs-xs); font-weight: 600; line-height: 16px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); }
+.mode-tag { flex: none; padding: 0 5px; border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); }
 .mode-tag.chair { color: #c2410c; background: #fff1e6; border-color: #fed7aa; }
 .mode-tag.queue { color: #1d4ed8; background: #e8efff; border-color: #c7d6fe; }
 [data-theme='dark'] .mode-tag.chair { color: #fdba74; background: #3a2618; border-color: #5c3a1e; }
@@ -645,11 +651,11 @@ audio { display: none; }
 .room-link .mode-tag { padding: 0 4px; }
 .queue-no { flex: none; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: #2563eb; color: #fff; font-size: var(--fs-xs); line-height: 16px; text-align: center; }
 
-.queue-panel { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.queue-panel { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
 .queue-head { display: flex; align-items: center; gap: 8px; }
 .queue-head .grow { flex: 1; }
 .queue-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
-.queue-list li { display: flex; align-items: center; gap: 6px; max-width: 200px; padding: 3px 8px 3px 4px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel-2); font-size: var(--fs-sm); }
+.queue-list li { display: flex; align-items: center; gap: 6px; max-width: 200px; padding: 3px 8px 3px 4px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--panel-2); font-size: var(--fs-sm); }
 .queue-list li.head { border-color: var(--green); background: var(--green-soft); color: var(--green-strong); font-weight: 600; }
 .queue-list .no { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--track); font-size: var(--fs-xs); }
 .queue-list li.head .no { background: var(--green); color: var(--on-accent, #000); }
@@ -657,7 +663,7 @@ audio { display: none; }
 .mic-time.locked { color: var(--danger); }
 .queue-empty { margin-top: 6px; color: var(--muted); font-size: var(--fs-sm); }
 .queue-admin { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
-.chip { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); font-size: var(--fs-sm); font-weight: 600; }
+.chip { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-2); font-size: var(--fs-sm); font-weight: 600; }
 .chip:hover { border-color: var(--green-line); background: var(--green-soft); }
 .chip.primary { border-color: transparent; background: var(--green); color: var(--on-accent, #000); }
 .chip.danger { color: var(--danger); }
@@ -717,7 +723,7 @@ audio { display: none; }
 .checks input, #group-edit-form input[type=checkbox], #overlay-toggle, .guild-edit input[type=checkbox], .admin-hub input[type=checkbox], .alert-form input[type=checkbox], .eve-modal input[type=checkbox], #admin-domain-form input[type=checkbox], #room-form input[type=checkbox], #channel-form input[type=checkbox] { flex: none; width: auto; min-height: 0; accent-color: var(--green); }
 
 /* ===== 登录窗口 ===== */
-.auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(6px); }
+.auth { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 90%, transparent); }
 .auth-card { width: min(380px, 100%); max-height: 100%; overflow: auto; border-radius: 16px; background: var(--panel); box-shadow: 0 24px 70px #0003; }
 .auth-brand { display: flex; align-items: center; gap: 12px; padding: 22px 22px 18px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .auth-server { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; font-size: var(--fs-sm); border-bottom: 1px solid var(--line); }
@@ -787,9 +793,10 @@ audio { display: none; }
 .temp-link-form [type=submit] { justify-self: end; }
 .ban-row .button + .button { margin-left: -4px; }
 
-/* ===== 隐藏程序内滚动条(仍可用滚轮或触控板滚动) ===== */
-* { scrollbar-width: none; }
-*::-webkit-scrollbar { display: none; }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 42%, transparent) transparent; }
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 42%, transparent); border-radius: var(--radius-pill); }
+.hub-tabs { scrollbar-width: none; }
 
 /* ===== 头像、昵称、等级、活跃 ===== */
 .avatar { overflow: hidden; }
@@ -848,12 +855,14 @@ audio { display: none; }
 
 /* ===== 界面主色:设置 --accent 后,整套配色由它推导 ===== */
 :root[style*="--accent"] {
+  --accent-ink: color-mix(in srgb, var(--accent) 40%, #000);
   --green: var(--accent);
   --green-strong: color-mix(in srgb, var(--accent) 72%, #000); /* 72%:YY 绿这类偏亮的主色,在浅底上的文字对比度也要过 4.5 */
   --green-soft: color-mix(in srgb, var(--accent) 12%, #fff);
   --green-line: color-mix(in srgb, var(--accent) 35%, #fff);
 }
 [data-theme='dark'][style*="--accent"] {
+  --accent-ink: color-mix(in srgb, var(--accent) 32%, #fff);
   --green-strong: color-mix(in srgb, var(--accent) 65%, #fff);
   --green-soft: color-mix(in srgb, var(--accent) 18%, var(--side));
   --green-line: color-mix(in srgb, var(--accent) 38%, var(--side));
@@ -910,8 +919,6 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 /* ===== YY 式左下角「我的语音」与喊话栏 ===== */
 .me-card > span:last-child { min-width: 0; overflow: hidden; }
 .me-sub { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.voice-controls { display: flex; align-items: center; gap: 4px; }
-.voice-controls .panel-btn { width: 30px; height: 30px; flex: none; }
 .mic-btn { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--green); }
 .mic-btn svg { width: 16px; height: 16px; }
 .mic-btn:hover:not(:disabled) { border-color: var(--green-line); }
@@ -921,13 +928,8 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .mic-meter i { display: block; width: 0; height: 100%; background: var(--speak); transition: width .05s linear; }
 .mic-btn.off .mic-meter { background: var(--muted); }
 .mic-btn.off .mic-meter i { visibility: hidden; }
-.shout-bar { display: flex; align-items: center; gap: 8px; padding: 0 16px 6px; }
-.shout-bar[hidden] { display: none; }
 .shout-label { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-sm); }
 .shout-label svg { width: 14px; height: 14px; }
-.shout-bar .talk-group { flex: none; display: flex; }
-.shout-bar .talk-button { padding: 0 10px; }
-.shout-bar .talk-group select { width: 110px; }
 
 /* ===== 底部状态栏(参照 YY) ===== */
 .app { grid-template-rows: 48px minmax(0, 1fr) 36px; grid-template-areas: 'bar bar bar bar' 'rail side main roster' 'foot foot foot foot'; }
@@ -945,7 +947,7 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .sb-shout { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .sb-shout[hidden] { display: none; }
 .sb-shout .talk-group { display: flex; min-width: 0; }
-.sb-shout .target { max-width: 110px; background: var(--hover); color: var(--text); }
+.sb-shout .target { max-width: 176px; background: var(--hover); color: var(--text); }
 /* 分层喊话的目标名带「(含子频道)」后缀,放宽一些,免得后缀被截掉后与单频道分不清 */
 .sb-shout .target.branch { max-width: 170px; }
 .sb-shout .target:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 12%, var(--hover)); }
@@ -959,9 +961,22 @@ dialog[open]::backdrop { animation: fade-in .14s ease-out; }
 .sb-net { display: contents; }
 [data-action="voice-net"] { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; }
 [data-action="voice-net"]:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
-#voice-net-pop { position: fixed; z-index: 40; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; width: min(248px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
-#voice-net-pop strong { color: var(--text); text-align: right; }
-#voice-net-pop > :first-child { color: var(--text); font-weight: 600; }
+#voice-net-pop {
+  position: fixed; z-index: 40; display: grid; gap: 10px; width: min(356px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px); overflow: auto; overscroll-behavior: contain; padding: 16px;
+  border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow), 0 16px 48px #0002;
+  background: var(--panel); color: var(--text); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+}
+#voice-net-pop header, #voice-net-pop footer { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+#voice-net-pop dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; }
+#voice-net-pop dt { color: var(--muted); }
+#voice-net-pop dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-weight: 600; }
+#voice-net-pop > strong, #voice-net-pop footer { padding-top: 10px; border-top: 1px solid var(--line); }
+#voice-net-pop footer button { flex: 1 1 auto; min-height: 32px; border-radius: var(--radius-md); }
+#net-status[data-status="app.net.connected"] { color: var(--speak); }
+#net-status:is([data-status="app.net.degraded"], [data-status="app.voice.stateBlocked"]), #net-hint { color: var(--danger); }
+#net-level { width: 100%; height: 12px; accent-color: var(--speak); }
+
 
 /* 我正在旁听别的频道:状态栏里一颗胶囊,点一下全部停止 */
 .listen-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--text); white-space: nowrap; }
@@ -1037,14 +1052,14 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
   .sb-main { gap: 4px; }
   .sb-avatar { margin-right: 4px; }
   .sb-avatar .avatar { --size: 30px; }
-  .statusbar .panel-btn, .statusbar .mic-btn { width: 32px; height: 32px; border-radius: 8px; }
+  .statusbar .panel-btn, .statusbar .mic-btn { width: 32px; height: 32px; border-radius: var(--radius-md); }
   .statusbar .panel-btn svg, .statusbar .mic-btn svg { width: 18px; height: 18px; }
   .statusbar .mic-btn { color: var(--muted); }
   .statusbar .mic-btn.talking { background: color-mix(in srgb, var(--speak) 16%, transparent); color: var(--speak); }
   .statusbar .mic-btn.off, .statusbar .panel-btn.off { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
   .statusbar .panel-btn.priority[aria-pressed='true'] { background: color-mix(in srgb, var(--shout) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shout) 40%, transparent); }
   .sb-vol { height: 32px; margin-right: 4px; }
-  .statusbar .talk-mode { height: 30px; margin: 0 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+  .statusbar .talk-mode { height: 30px; margin: 0 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-2); }
   .sb-sep { margin: 0 6px; }
   /* 说话状态:只把这一小段文字做成说话绿 / 喊话橙的浅底胶囊,不铺整行 */
   .sb-status { gap: 6px; margin-left: 0; container-type: inline-size; }
@@ -1053,10 +1068,10 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
   /* 胶囊里的字比说话绿 / 喊话橙再深(浅色主题)或再亮(深色主题)一档:纯的说话绿压在自己的浅底上不够清楚 */
   .sb-status.talking .truncate { padding: 2px 10px; border-radius: 99px; color: color-mix(in srgb, currentColor 60%, var(--text)); background: color-mix(in srgb, currentColor 14%, transparent); font-weight: 600; }
   /* 指挥喊话舱:一只独立的圆角舱,里面是「定向喊话 + 目标频道」与「全社区广播」;按住时变实心喊话橙 */
-  .sb-shout { gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .sb-shout { gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
   .sb-shout::before { content: none; }
   .sb-shout .talk-group { gap: 4px; }
-  .sb-shout .talk-button, .sb-shout .target { height: 30px; padding: 0 10px; border-radius: 6px; }
+  .sb-shout .talk-button, .sb-shout .target { height: 30px; padding: 0 10px; border-radius: var(--radius-sm); }
   .sb-shout .talk-button { font-weight: 600; }
   .sb-shout .target { background: var(--panel-2); color: var(--muted); }
   .sb-shout .talk-button.active kbd { border-color: currentColor; background: transparent; color: inherit; }
@@ -1075,7 +1090,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
   .desktop-app .sb-main { gap: 2px; }
   .desktop-app .sb-shout :is(.talk-button, .target) { padding: 0 4px; }
   .desktop-app .sb-link { flex: none; gap: 4px; }
-  .desktop-app .sb-room { max-width: 48px; }
+  .desktop-app .sb-room { max-width: 64px; }
 }
 /* 正在开麦(等授权与降噪加载):麦克风按钮换成主色浅底 + 内描边,盖过红色的关闭态(写在桌面与手机两套关闭态之后) */
 .statusbar .mic-btn.opening { background: var(--green-soft); box-shadow: inset 0 0 0 1px var(--green-line); color: var(--green); }
@@ -1090,7 +1105,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .room-link.drop-after::after { bottom: -1px; }
 .statusbar .avatar.speaking { --ring-gap: var(--bar); }
 /* 说话中的头像:外环之外再有一圈向外淡出的呼吸光圈(用 outline 画,不改外环本身);频道树里人挨着人不加光圈,只让声波图标有轻微的明暗韵律 */
-@keyframes speak-pulse { from { outline-offset: 4px; outline-color: color-mix(in srgb, var(--ring) 55%, transparent); } to { outline-offset: 10px; outline-color: transparent; } }
+@keyframes speak-pulse { from { outline-color: color-mix(in srgb, var(--ring) 55%, transparent); } to { outline-color: transparent; } }
 @keyframes wave-beat { 50% { opacity: .4; } }
 .member-row .avatar.speaking, .sb-avatar .avatar.speaking, .vc-grid .avatar.speaking { outline: 2px solid transparent; animation: speak-pulse 1.6s ease-out infinite; }
 .speak-wave svg { animation: wave-beat 1.1s ease-in-out infinite; }
@@ -1102,7 +1117,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .room-link.unread .name { color: var(--text); font-weight: 700; }
 .unread-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--green); color: var(--on-accent, #000); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
 .unread-count.mention { background: var(--danger-fill); color: #fff; }
-.new-divider, .date-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--green); font-size: var(--fs-xs); font-weight: 600; }
+.new-divider, .date-divider { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; }
 .date-divider { color: var(--muted); }
 .date-divider::before, .date-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .new-divider::before { content: ''; flex: 1; border-top: 1px solid var(--green); }
@@ -1111,7 +1126,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 /* 给「正在输入」留出一行,不压住最后一条消息 */
 .messages { padding-bottom: 22px; }
 .composer .typing { position: absolute; bottom: 100%; left: 16px; max-width: calc(100% - 32px); padding: 0 6px; border-radius: 4px; background: var(--main); color: var(--muted); font-size: var(--fs-xs); line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-.composer .jump-latest { position: absolute; bottom: calc(100% + 4px); right: 16px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); box-shadow: var(--shadow); color: var(--green); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; }
+.composer .jump-latest { position: absolute; bottom: calc(100% + 4px); right: 16px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); box-shadow: var(--shadow); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; }
 .composer .jump-latest:hover { background: var(--green-soft); }
 
 /* 任务 20:作战通知 */
@@ -1175,8 +1190,8 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .ac-note { font-size: var(--fs-sm); white-space: pre-wrap; }
 .ac-stats { display: flex; flex-wrap: wrap; gap: 6px; }
 .ac-stats .stat { padding: 1px 8px; border-radius: 99px; background: var(--panel-2); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
-.ac-stats .stat.ack { background: var(--green-soft); color: var(--green); }
-.ac-stats .stat.omw { background: color-mix(in srgb, #3b82f6 14%, transparent); color: #3b82f6; }
+.ac-stats .stat.ack { background: var(--green-soft); color: var(--accent-ink); }
+.ac-stats .stat.omw { background: color-mix(in srgb, #3b82f6 14%, transparent); color: var(--info-ink); }
 .ac-stats .stat.no { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .ac-roster summary { cursor: pointer; color: var(--muted); font-size: var(--fs-xs); }
 .ac-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1195,7 +1210,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .button.danger:hover { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 /* 注册页说明:没有邀请链接时提示,并给出回到登录的入口 */
 .auth-note { padding: 8px 10px; border-radius: 8px; background: var(--green-soft); color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
-.auth-note .text-button { display: inline; padding: 0; color: var(--green); font-size: var(--fs-sm); font-weight: 600; }
+.auth-note .text-button { display: inline; padding: 0; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; }
 /* 多条作战通知:横幅「还有 N 条」、列表分组 */
 .ab-main .ab-more { justify-self: start; padding: 0; color: inherit; font-size: var(--fs-xs); font-weight: 600; text-decoration: underline; }
 .alert-group { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
@@ -1224,9 +1239,9 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .reaction span { color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
 .reaction:hover { border-color: var(--green-line); }
 .reaction.mine { border-color: var(--green); background: var(--green-soft); }
-.reaction.mine span { color: var(--green); }
-.mention-tag { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); font-weight: 600; }
-.mention-tag.me { background: color-mix(in srgb, var(--green) 24%, transparent); }
+.reaction.mine span { color: var(--accent-ink); }
+.mention-tag { padding: 0 2px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--accent-ink); font-weight: 600; }
+.mention-tag.me { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--accent-ink); }
 @keyframes msg-flash { from { background: color-mix(in srgb, var(--green) 25%, transparent); } }
 .message.flash { animation: msg-flash 1.6s ease-out; }
 @media (prefers-reduced-motion: reduce) { .message.flash { animation: none; outline: 2px solid var(--green); } }
@@ -1238,7 +1253,7 @@ input.bar-slider:disabled::-moz-range-progress { background: var(--muted); }
 .draft-image img { width: 36px; height: 36px; border-radius: 4px; object-fit: cover; }
 .draft-image.uploading img { opacity: 0.5; }
 .draft-bar .ghost-icon { width: 22px; height: 22px; }
-.mention-picker { position: absolute; bottom: calc(100% + 4px); left: 16px; z-index: 5; display: grid; width: min(280px, calc(100% - 32px)); max-height: 260px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow); }
+.mention-picker { position: absolute; bottom: calc(100% + 4px); left: 16px; z-index: 5; display: grid; width: min(280px, calc(100% - 32px)); max-height: 260px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--shadow); }
 .mention-picker button { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font-size: var(--fs-sm); text-align: left; }
 .mention-picker button .avatar { --size: 22px; }
 .mention-picker button.active, .mention-picker button:hover { background: var(--hover); }
@@ -1252,11 +1267,11 @@ dialog.image-dialog { width: fit-content; max-width: 92vw; max-height: calc(100d
 dialog.image-dialog img { display: block; width: auto; height: auto; max-width: 92vw; max-height: calc(100dvh - 80px); border-radius: 8px; cursor: zoom-out; }
 dialog.image-dialog .close { position: absolute; top: -36px; right: 0; background: rgb(0 0 0 / 45%); color: #fff; }
 .draft-bar[hidden], .mention-picker[hidden], .react-picker[hidden] { display: none; }
-.composer textarea[name=text] { flex: 1; min-width: 0; min-height: max(36px, calc(1.47em + 14px)); max-height: 120px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; font-size: var(--fs-md); line-height: 1.47; resize: none; }
+.composer textarea[name=text] { flex: 1; min-width: 0; min-height: max(36px, calc(1.47em + 14px)); max-height: 120px; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: inherit; font: inherit; font-size: var(--fs-md); line-height: 1.47; resize: none; }
 .composer textarea[name=text]:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 .composer textarea[name=text]:disabled { opacity: .6; }
 .composer .attach, .composer [type=submit] { align-self: flex-end; }
-.msg-link { color: var(--green); text-decoration: underline; overflow-wrap: anywhere; }
+.msg-link { color: var(--accent-ink); text-decoration: underline; overflow-wrap: anywhere; }
 /* 缩略图跟着消息正文的可用宽度等比缩小(公屏最宽 360px,私聊小窗与手机更窄),不靠 overflow 切边 */
 .msg-image { width: fit-content; max-width: min(360px, 100%); }
 /* EVE 集成 */
@@ -1274,7 +1289,7 @@ dialog.image-dialog .close { position: absolute; top: -36px; right: 0; backgroun
 .eve-item.scoped { flex-wrap: wrap; }
 .eve-item.scoped > .truncate { flex-basis: 100%; }
 .eve-item.scoped select { flex: 1; min-width: 0; max-width: none; }
-.eve-main { flex: none; padding: 0 6px; border-radius: 4px; background: var(--green-soft); color: var(--green); font-size: var(--fs-xs); }
+.eve-main { flex: none; padding: 0 6px; border-radius: 4px; background: var(--green-soft); color: var(--accent-ink); font-size: var(--fs-xs); }
 .pc-eve { display: grid; gap: 4px; font-size: var(--fs-sm); }
 .pc-eve summary { color: var(--muted); cursor: pointer; }
 .pc-eve .eve-item { padding: 4px 8px; }
@@ -1304,3 +1319,62 @@ dialog.image-dialog .close { position: absolute; top: -36px; right: 0; backgroun
 .auth-brand > div { min-width: 0; }
 .auth-brand .lang-switch { flex: none; margin-left: auto; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; }
 .admin-url { display: block; max-width: 100%; padding: 0; color: var(--green-strong); font-size: var(--fs-xs); text-align: left; }
+
+/* Stable voice controls and speaker strip. */
+.compact-label { display: none; }
+@media (max-width: 1280px) {
+  .sb-shout .label { display: none; }
+  .sb-shout .compact-label { display: inline; }
+}
+@media (min-width: 681px) and (max-width: 940px) {
+  .statusbar .sb-shout .talk-button { font-size: var(--fs-xs); }
+}
+
+#speaking-strip {
+  height: 38px; flex: none; display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 0 14px; background: color-mix(in srgb, var(--side) 66%, var(--main));
+  border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--fs-xs); font-weight: 600;
+}
+#speaking-list { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; }
+.speaker-pill, .speaker-more, #ducking-indicator {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px;
+  border: 0; border-radius: var(--radius-pill); background: var(--panel-2); font: inherit;
+}
+.speaker-pill { display: block; min-width: 0; max-width: 98px; line-height: 24px; color: color-mix(in srgb, var(--speak) 86%, var(--text)); background: color-mix(in srgb, var(--speak) 9%, var(--panel)); }
+.speaker-pill::before { content: ''; display: inline-block; vertical-align: 1px; margin-right: 5px; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+.speaker-pill.commander, #ducking-indicator { color: color-mix(in srgb, var(--shout) 86%, var(--text)); background: color-mix(in srgb, var(--shout) 10%, var(--panel)); }
+.speaker-pill.fading::before { opacity: .3; transition: opacity .4s; }
+.speaker-more { flex: none; }
+#ducking-indicator { display: block; max-width: 43%; }
+.speaking-label { white-space: nowrap; }
+#speaking-strip { container-type: inline-size; }
+@container (max-width: 350px) { .speaking-label { display: none; } }
+.statusbar { box-shadow: 0 -3px 12px #00000008; }
+.statusbar .voice-state { white-space: nowrap; padding: 2px 7px; background: var(--panel); border-radius: var(--radius-md); }
+.voice-state.stateLive { background: var(--speak); color: var(--panel); border-color: transparent; }
+.voice-state.stateReady { color: var(--accent-ink); }
+.voice-state:is(.stateBlocked, .stateDeafened, .urgent:not(.stateLive)) { color: var(--danger); }
+.statusbar .mic-btn.talking { box-shadow: inset 0 0 0 1px var(--speak); }
+.room-link:focus-visible, .member-row:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+@media (min-width: 681px) {
+  .sb-link { flex: none; }
+  .sb-shout .target { min-width: 84px; }
+  .sb-shout .talk-button { flex: 0 1 auto; }
+  .sb-shout .compact-label { overflow: hidden; text-overflow: ellipsis; }
+  .stage .queue-list { max-height: 20dvh; overflow-y: auto; }
+}
+@media (min-width: 681px) and (max-width: 1120px) {
+  .sb-main { gap: 2px; }
+  .sb-link, .statusbar { gap: 4px; }
+  .sb-link::before, .sb-sep { display: none; }
+  .statusbar .listen-pill { max-width: 72px; overflow: hidden; white-space: nowrap; }
+  .statusbar .sb-room { max-width: 72px; }
+}
+@media (min-width: 681px) and (max-width: 940px) {
+  .statusbar :is(.sb-avatar, .sb-vol, .sb-status, .voice-mode, .record .label) { display: none; }
+  .statusbar .sb-room:not(.sb-home) { display: none; }
+  .statusbar .sb-main { flex: none; }
+  .statusbar .sb-link { margin-left: auto; }
+  .statusbar .sb-shout :is(.target, .talk-button), .statusbar .talk-mode { padding: 0 5px; margin: 0; }
+  .room-head .desc, .room-head .crumb { display: none; }
+}

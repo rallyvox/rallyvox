@@ -1,3 +1,4 @@
+import { storage as localStorage } from '../i18n.js';
 // 独立弹窗:资料卡与编辑资料、社区设置中心(资料与主色、准入与邀请、黑名单与管理日志)、频道新建 / 设置 / 分享、身份更换、重置密码、个人设置中心(语音与按键绑定、外观)、站长管理
 import { canBanMembers, canManageInvites, canManageRoom, canViewAudit, channelLink, groupPermissions, hasPerm } from '../model.js';
 import { canPlaceRoom, maxRoomDepth, roomAncestors, roomDepth, scopeFits, sortRooms, underHidden } from '../model.js';
@@ -890,7 +891,6 @@ export function initDialogs(ctx) {
     const point = node.matches('.sb-avatar') ? { x: node.getBoundingClientRect().left } : { x: event.clientX, y: event.clientY };
     openProfile(node.dataset.member || node.parentElement.dataset.author, point);
   });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeProfile(); });
   $('#profile-card').onclick = event => {
     if (event.target.closest('.volume, .pc-eve')) return;
     const action = event.target.closest('[data-pc]')?.dataset.pc;
@@ -1605,6 +1605,6 @@ export function initDialogs(ctx) {
   return {
     renderBans, renderLogs, formatModLog, renderGuild, openShare, applyAccent, defaultInvite, createAndCopyInvite, renderInvites, openChannelDialog,
       openRoomSettings, positionProfile, renderProfileVoice, eveRow, showResetPassword, openRoleDialog, renderSettings, renderAccents,
-    openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups, micError,
+    closeProfile, openGuildSettings, renderGuildHub, openUserSettings, openAdmin, renderAdminDialog, openMemberGroups, micError,
   };
 }

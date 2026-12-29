@@ -1,4 +1,5 @@
-import { applyOverlayStyle, overlayDefaults, overlayHtml, setHtml } from './overlay-view.js';
+import { storage as localStorage } from './i18n.js';
+import { applyOverlayStyle, overlayDefaults, renderOverlay, setHtml } from './overlay-view.js';
 import { currentLanguage, t, translatePage } from './i18n.js';
 
 const params = new URLSearchParams(location.search);
@@ -33,7 +34,7 @@ function render() {
     translatePage(document, lang);
   }
   if (!lastOverlay) return;
-  setHtml(box, overlayHtml(lastOverlay, lang));
+  renderOverlay(box, lastOverlay, lang);
   document.querySelector('#ov-mode').textContent = t(lang, lastOverlay.mode === 'all' ? 'app.overlay.all' : 'app.overlay.speakers');
 }
 function showOverlay(data) {
@@ -44,17 +45,18 @@ function showOverlay(data) {
 window.addEventListener('storage', event => {
   if (event.key === 'echo-lang') render();
   // 主页面拖动外观滑块或切换配色:同源已打开的叠加页(链接里没锁定的项)立即跟随
-  if (event.key === 'echo-settings' && !desktop) applyStyle();
+  if (event.key === 'echo-settings' && !desktop) { applyStyle(); render(); }
 });
+window.addEventListener('resize', render);
 render();
 if (desktop) {
   // 桌面客户端悬浮窗:数据由主窗口经 Tauri 事件推送(含显示模式与外观),不需要叠加密钥
-  desktop.listen('desktop-overlay', ({ payload }) => showOverlay(payload));
+  const snapshotReady = desktop.listen('desktop-overlay', ({ payload }) => showOverlay(payload));
   // 解锁「调整位置」时显示虚线框与拖动抓手;抓手上可切换显示模式(交给主窗口保存)或锁定
-  desktop.listen('desktop-overlay-unlock', ({ payload }) => document.documentElement.classList.toggle('ov-unlocked', payload.unlocked));
+  const unlockReady = desktop.listen('desktop-overlay-unlock', ({ payload }) => { document.documentElement.classList.toggle('ov-unlocked', payload.unlocked); render(); });
   document.querySelector('#ov-mode').onclick = () => desktop.emit('desktop-overlay-mode');
   document.querySelector('#ov-lock').onclick = () => desktop.emit('desktop-overlay-move');
-  desktop.emit('desktop-overlay-ready');
+  Promise.all([snapshotReady, unlockReady]).then(() => desktop.emit('desktop-overlay-ready'));
 } else {
   const events = new EventSource(`/overlay-events?key=${encodeURIComponent(params.get('key') || '')}`);
   events.addEventListener('overlay', message => showOverlay({ ...JSON.parse(message.data), mode }));

@@ -1,3 +1,4 @@
+import { storage as localStorage } from '../i18n.js';
 // 手机专属界面(≤680px)的交互:底部 Tab、常驻语音条展开成语音控制台、频道行长按、软键盘避让。
 // 版面全在 mobile.css;这里只管状态与事件。桌面端这些节点都不显示,下面的处理也都先判断是不是窄屏。
 import { canSeeTotal } from '../model.js';
@@ -73,7 +74,7 @@ export function initMobile(ctx) {
   expandButton.onclick = () => setConsole(!bar.classList.contains('expanded'));
   // 点语音条左侧的频道信息也能展开(挂断按钮除外;跨社区时的「社区名 · 频道名」是回原社区,不展开)
   $('#voice-link').addEventListener('click', event => {
-    if (isMobile() && !bar.classList.contains('expanded') && event.target.closest('.sb-room:not(.sb-home), .voice-mode, .sb-quality')) setConsole(true);
+    if (isMobile() && !bar.classList.contains('expanded') && event.target.closest('.sb-room:not(.sb-home), .voice-state')) setConsole(true);
   });
   // 控制台里的麦序操作:作用于我所在的语音频道(公屏舞台上那一份作用于正在看的频道)
   $('#voice-console').onclick = async event => {
@@ -188,8 +189,29 @@ export function initMobile(ctx) {
     if (!inVoice) setConsole(false);
     // 控制台内容只在展开时画(收起时不占开销)
     const open = bar.classList.contains('expanded');
-    setHtml($('#voice-console'), !inVoice || !open ? '' : !room ? modeSwitch() : `<div class="vc-grid">${members().filter(member => member.room === room.id).map(member =>
-      `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}">${avatar(member)}<span class="vc-name">${ctx.voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}</span>${ctx.mutedMark(member, room)}</button>`).join('')}</div>${ctx.renderQueue(room, true)}${modeSwitch()}`);
+    const consoleBox = $('#voice-console');
+    const rows = [];
+    if (open && inVoice) {
+      if (room) {
+        const tiles = members().filter(member => member.room === room.id).map(member => {
+          const muted = ctx.mutedMark(member, room);
+          return {
+            key: member.id,
+            html: `<button type="button" class="tile" data-member="${member.id}" title="${esc(fullName(member))}"></button>`,
+            children: [
+              { key: 'avatar', html: avatar(member) },
+              { key: 'name', html: `<span class="vc-name">${ctx.voiceStateMark(member)}${nameHtml(member, 'who truncate', true, true)}</span>` },
+              ...(muted ? [{ key: 'muted', html: muted }] : []),
+            ],
+          };
+        });
+        rows.push({ key: 'grid:' + room.id, html: '<div class="vc-grid"></div>', children: tiles });
+        const queue = ctx.renderQueue(room, true);
+        if (queue) rows.push({ key: 'queue:' + room.id, html: queue, preserveScroll: '.queue-list' });
+      }
+      rows.push({ key: 'mode', html: modeSwitch() });
+    }
+    ctx.patchRows(consoleBox, rows);
   }
 
   return { isMobile, setTab, renderMobile, get mobileTab() { return tab; } };

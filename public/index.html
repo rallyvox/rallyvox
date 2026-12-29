@@ -34,8 +34,6 @@
   </section>
   <script>
     const root = document.documentElement;
-    root.lang = localStorage.getItem('echo-lang') || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
-    document.getElementById('boot-host').textContent = location.host;
     let announced = false;
     function finishBoot(kind) {
       if (kind === 'error') root.dataset.boot = 'error';
@@ -46,16 +44,29 @@
       window.RallyVoxMobile?.onAppReady?.();
     }
     // 模块或依赖加载失败时没有注册重试处理器,只能重新加载当前地址。
-    addEventListener('DOMContentLoaded', () => {
+    function bootFailure() {
       const retry = document.getElementById('boot-retry');
       if (retry.onclick) return;
       retry.onclick = () => location.reload();
       document.getElementById('boot-status').hidden = true;
       document.getElementById('boot-script-error').hidden = retry.hidden = false;
       finishBoot('error');
-    });
-    document.documentElement.dataset.theme = localStorage.getItem('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    const accent = localStorage.getItem('echo-accent') || localStorage.getItem('rallyvox-accent');
+    }
+    addEventListener('error', bootFailure);
+    addEventListener('unhandledrejection', bootFailure);
+    addEventListener('DOMContentLoaded', bootFailure);
+    function preference(key) {
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
+    if (!Object.hasOwn) Object.hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+    if (!Array.prototype.at || !window.AbortSignal || !AbortSignal.timeout) {
+      document.getElementById('boot-script-error').textContent = 'Please update your browser or WebView2 and reload RallyVox.';
+      bootFailure();
+    }
+    root.lang = preference('echo-lang') || (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
+    document.getElementById('boot-host').textContent = location.host;
+    document.documentElement.dataset.theme = preference('echo-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const accent = preference('echo-accent') || preference('rallyvox-accent');
     if (accent) document.documentElement.style.setProperty('--accent', accent);
   </script>
   <link rel="stylesheet" href="/styles.css">
@@ -178,6 +189,11 @@
       <div id="reconnecting" role="status" data-i18n="app.status.reconnecting" hidden></div>
       <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
       <section id="stage" class="stage" data-i18n-aria-label="ui.channelMembers"></section>
+      <div id="speaking-strip" hidden>
+        <span class="speaking-label" data-i18n="app.voice.nowSpeaking"></span>
+        <div id="speaking-list"></div>
+        <button id="ducking-indicator" type="button" class="truncate" data-i18n="app.voice.ducked" data-i18n-title="ui.ducking" hidden></button>
+      </div>
       <section class="chat" data-i18n-aria-label="ui.channelChat">
         <div id="messages" class="messages" role="log" data-i18n-aria-label="ui.channelMessages"></div>
         <form id="chat-form" class="composer">
@@ -224,7 +240,19 @@
       <button id="voice-expand" class="m-only" type="button" aria-expanded="false" aria-controls="voice-console" data-i18n-aria-label="ui.voiceConsole"><svg><use href="#i-up"/></svg></button>
       <div id="voice-console" class="m-only"></div>
     </footer>
-    <div id="voice-net-pop" hidden></div>
+    <section id="voice-net-pop" data-i18n-aria-label="app.net.details" hidden>
+      <header><strong data-i18n="app.net.connection"></strong><span id="net-status" class="mode-tag"></span></header>
+      <dl id="net-stats"></dl>
+      <p id="net-hint" hidden></p>
+      <strong data-i18n="app.net.audio"></strong>
+      <dl id="net-audio"></dl>
+      <meter id="net-level" min="0" max="1" value="0" data-i18n-aria-label="ui.audioIn"></meter>
+      <footer>
+        <button class="chip" type="button" data-net="retry" data-i18n="app.net.retry"></button>
+        <button class="chip" type="button" data-net="settings" data-i18n="app.net.settings"></button>
+        <button class="chip" type="button" data-net="copy" data-i18n="app.net.copy"></button>
+      </footer>
+    </section>
 
     <!-- 零社区引导页:账号还在,但一个社区都没加入(被移出最后一个社区、社区被解散)时盖住工作区 -->
     <section id="empty-guild" class="empty-guild" data-i18n-aria-label="ui.emptyGuildTitle" hidden>

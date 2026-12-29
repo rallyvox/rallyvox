@@ -22,8 +22,7 @@ export function initComposer(ctx) {
     composer.draft = drafts.get(id);
     form.elements.text.value = composer.draft.text;
     if (composer === composers.chat) {
-      mentionState = undefined;
-      mentionPicker.hidden = true;
+      closeMentions();
     }
     renderDraft(composer);
     composer.fit();
@@ -182,8 +181,17 @@ export function initComposer(ctx) {
 
   // @ 补全(只在公屏):输入 @ 后列出成员,有权限时含「全体成员」
   const mentionPicker = $('#chat-form .mention-picker');
-  let mentionState;
+  let mentionState, blurTimer;
+  function closeMentions() {
+    clearTimeout(blurTimer);
+    mentionState = undefined;
+    mentionPicker.toggleAttribute('hidden', true);
+  }
+  function sameRange(found) {
+    return found && mentionState && found.start === mentionState.start && found.query === mentionState.query;
+  }
   function mentionQuery(input) {
+    if (input.selectionEnd !== input.selectionStart) return;
     const before = input.value.slice(0, input.selectionStart);
     const match = before.match(/(?:^|\s)@([^\s@]{0,20})$/);
     return match && { query: match[1].toLowerCase(), start: before.length - match[1].length - 1 };
@@ -192,8 +200,7 @@ export function initComposer(ctx) {
     const input = composers.chat.form.elements.text;
     const found = ctx.state.member && mentionQuery(input);
     if (!found) {
-      mentionState = undefined;
-      return mentionPicker.toggleAttribute('hidden', true);
+      return closeMentions();
     }
     const room = rooms().find(item => item.id === ctx.selected);
     const matchMention = member => [member.name, member.gameIdentity?.name, member.gameIdentity?.ticker].some(value => value?.toLowerCase().includes(found.query));
@@ -202,29 +209,29 @@ export function initComposer(ctx) {
     const everyone = tr('app.chat.everyone');
     if (manages(ctx.state.member, room, rooms()) && everyone.toLowerCase().includes(found.query)) options.unshift({ id: '', label: everyone, html: `<span class="mention-all">@</span><span class="truncate">${esc(everyone)}</span>` });
     if (!options.length) {
-      mentionState = undefined;
-      return mentionPicker.toggleAttribute('hidden', true);
+      return closeMentions();
     }
-    const index = Math.min(mentionState?.index || 0, options.length - 1);
+    const index = sameRange(found) ? Math.min(mentionState.index, options.length - 1) : 0;
     mentionState = { ...found, options, index };
     mentionPicker.innerHTML = options.map((option, i) => `<button type="button" role="option" class="${i === index ? 'active' : ''}" aria-selected="${i === index}" data-mention-pick="${i}">${option.html}</button>`).join('');
     mentionPicker.toggleAttribute('hidden', false);
   }
   function pickMention(index) {
     const input = composers.chat.form.elements.text;
+    if (!sameRange(mentionQuery(input)) || !mentionState.options[index]) return closeMentions();
     const option = mentionState.options[index];
     const tag = `@${option.label} `;
     input.value = input.value.slice(0, mentionState.start) + tag + input.value.slice(input.selectionStart);
     input.selectionStart = input.selectionEnd = mentionState.start + tag.length;
     if (option.id) composers.chat.draft.mentions.add(option.id);
     saveText(composers.chat);
-    mentionState = undefined;
-    mentionPicker.toggleAttribute('hidden', true);
+    closeMentions();
     input.focus();
   }
   composers.chat.form.elements.text.addEventListener('input', renderMentionPicker);
   composers.chat.form.elements.text.addEventListener('keydown', event => {
-    if (!mentionState) return;
+    if (!mentionState || event.isComposing || event.keyCode === 229) return;
+    if (!sameRange(mentionQuery(event.target))) return closeMentions();
     const count = mentionState.options.length;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -233,12 +240,15 @@ export function initComposer(ctx) {
     } else if (event.key === 'Enter' || event.key === 'Tab') {
       event.preventDefault();
       pickMention(mentionState.index);
-    } else if (event.key === 'Escape') {
-      mentionState = undefined;
-      mentionPicker.toggleAttribute('hidden', true);
     }
   });
-  composers.chat.form.elements.text.addEventListener('blur', () => setTimeout(() => mentionPicker.toggleAttribute('hidden', true), 150));
+  const chatInput = composers.chat.form.elements.text;
+  chatInput.addEventListener('compositionend', renderMentionPicker);
+  chatInput.addEventListener('focus', () => clearTimeout(blurTimer));
+  chatInput.addEventListener('blur', () => {
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(closeMentions, 150);
+  });
   mentionPicker.addEventListener('mousedown', event => {
     const pick = event.target.closest('[data-mention-pick]');
     if (!pick) return;
@@ -261,7 +271,7 @@ export function initComposer(ctx) {
     };
     input.addEventListener('input', () => saveText(composer));
     input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       event.preventDefault();
       if (composer.draft.image?.submitting) return notify(tr('err.messageRate'));
       if (!form.querySelector('[type=submit]').disabled) form.requestSubmit();
@@ -362,6 +372,6 @@ export function initComposer(ctx) {
 
   resetDrafts();
   return {
-    composers, switchDraft, resetDrafts, updateMessage, removeMessage,
+    composers, switchDraft, resetDrafts, updateMessage, removeMessage, closeMentions,
   };
 }

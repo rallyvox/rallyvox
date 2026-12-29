@@ -57,10 +57,13 @@ const talkKind = member => (member.talking === 'current' ? (member.away ? 'liste
   : member.talking === 'all' ? 'broadcast' : member.talking.startsWith('group:') ? 'group' : 'directed');
 
 // mode: 'all' 显示频道内全部成员,'speaking' 只显示正在说话的人;别的频道向本人说话的人两种模式都在说话时列在后面
-export function overlayHtml({ room, members, mode }, lang = currentLanguage()) {
+export function overlayHtml({ room, members, mode, showCounts }, lang = currentLanguage(), capacity = Infinity) {
   if (!room) return `<p class="ov-empty">${t(lang, 'overlay.noChannel')}</p>`;
   const list = mode === 'speaking' ? members.filter(member => member.talking) : members;
-  const rows = list.map(member => {
+  const overflow = list.length > capacity;
+  const visible = overflow ? Math.max(1, capacity - 1) : list.length;
+  const more = showCounts ? t(lang, 'overlay.more', { count: list.length - visible }) : '…';
+  const rows = list.slice(0, visible).map(member => {
     const game = gameName(member);
     // 头像底色仍按昵称取,保持稳定
     const name = game ? `${esc(game.tag)}${game.nick ? `<span class="ov-nick"> / ${esc(game.nick)}</span>` : ''}` : esc(member.name);
@@ -68,5 +71,22 @@ export function overlayHtml({ room, members, mode }, lang = currentLanguage()) {
     return `<li class="ov-row ${member.talking ? `talking ${kind}` : ''}">
     <span class="ov-avatar" style="${avatarStyle(member.name)}">${esc(avatarInitial(member))}</span><span class="ov-name">${name}</span>${member.away ? `<span class="ov-tag">${kind === 'group' ? esc(member.groupName) : t(lang, `overlay.${kind}`)}</span>` : ''}${member.muted ? `<span class="ov-muted">${t(lang, 'overlay.muted')}</span>` : ''}</li>`;
   }).join('');
-  return `<div class="ov-room">${esc(room)}</div><ul class="ov-list">${rows}</ul>`;
+  const compact = overflow && capacity === 1;
+  const heading = `<div class="ov-room">${esc(room)}</div>`;
+  const header = compact ? `<div class="ov-header">${heading}<span class="ov-more">${more}</span></div>` : heading;
+  return `${header}<ul class="ov-list">${rows}${overflow && !compact ? `<li class="ov-more">${more}</li>` : ''}</ul>`;
+}
+
+// The wrapper uses CSS zoom. Measure in viewport pixels to include PiP controls and the drag grip.
+export function overlayCapacity(height, scale, fontSize) {
+  const available = height / scale - (fontSize * 1.4 + 6) - 6;
+  return Math.max(1, Math.floor((available + 3) / (Math.max(22, fontSize * 1.4) + 7)));
+}
+
+export function renderOverlay(box, data, lang) {
+  const win = box.ownerDocument.defaultView;
+  const style = win.getComputedStyle(box);
+  const scale = Number(style.getPropertyValue('--ov-scale')) || 1;
+  const height = win.innerHeight - box.getBoundingClientRect().top - (box.id === 'overlay' ? 6 * scale : 0);
+  setHtml(box, overlayHtml(data, lang, overlayCapacity(height, scale, parseFloat(style.fontSize))));
 }

@@ -161,8 +161,29 @@ export function termFor(lang, settings = {}) {
   return (lang === 'en' ? settings.termEn : settings.term) || t(lang, 'guild.defaultTerm');
 }
 
+// Failed writes shadow stale persisted values until the next successful change.
+const volatileSettings = new Map();
+export const storage = {
+  getItem(key) {
+    if (volatileSettings.has(key)) return volatileSettings.get(key);
+    try { return globalThis.localStorage.getItem(key); } catch { return null; }
+  },
+  setItem(key, value) {
+    try {
+      globalThis.localStorage.setItem(key, String(value));
+      volatileSettings.delete(key);
+    } catch { volatileSettings.set(key, String(value)); }
+  },
+  removeItem(key) {
+    try {
+      globalThis.localStorage.removeItem(key);
+      volatileSettings.delete(key);
+    } catch { volatileSettings.set(key, null); }
+  },
+};
+
 export function currentLanguage() {
-  const saved = localStorage.getItem('echo-lang');
+  const saved = storage.getItem('echo-lang');
   return Object.hasOwn(languages, saved) ? saved : (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en');
 }
 
