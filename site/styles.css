@@ -266,9 +266,9 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .legend li { display: flex; align-items: center; gap: 7px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-sm); font-weight: 600; }
 /* 截图区撑满大卡高度:contain: size 让手机长截图不参与撑高行(否则 700–1100px 下卡片被撑到近 1000px),高度只取 min-height 与卡片本身 */
-.tile-shot { align-self: stretch; height: 100%; min-height: 360px; contain: size; overflow: hidden; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; }
-.tile-shot button { height: 100%; }
-.tile-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.tile-shot { align-self: stretch; min-height: 360px; contain: size; padding-bottom: 24px; }
+.tile-shot button[data-zoom] { display: flex; align-items: center; justify-content: center; height: 100%; }
+.tile-shot img { width: auto; max-height: 100%; object-fit: contain; border-radius: 10px; outline: 1px solid var(--line); }
 .t-ping { grid-column: 3 / span 2; }
 .platforms { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .platforms li { padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: color-mix(in srgb, var(--panel-solid) 60%, transparent); font-size: var(--fs-xs); font-weight: 650; }
@@ -446,7 +446,7 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
   .tile { padding: 22px; }
   .t-tree { grid-template-columns: 1fr; gap: 18px; }
   .t-tree .tile-copy { padding-bottom: 0; }
-  .tile-shot { height: 280px; min-height: 0; }
+  .tile-shot { height: clamp(360px, 112vw, 480px); padding-bottom: 0; }
   .t-wide { grid-template-columns: 1fr; gap: 18px; }
   .table-wrap { margin-top: 32px; overflow: visible; border: 0; border-radius: 0; background: none; }
   .compare, .compare tbody, .compare tr, .compare th, .compare td { display: block; width: auto; }
@@ -641,10 +641,21 @@ ol.g-list { padding-left: 1.5em; list-style: decimal; }
 :root[data-theme="dark"] .demo.on .demo-btn { color: #0e1529; background: #fb923c; }
 :is(.hero-cmd, .g-code, .p-cmd, .term-bar) .copy.done { color: #86efac; background: #143624; }
 .other-win summary { padding: 14px 0; color: var(--accent-strong); cursor: pointer; }
-.show-grid { display: grid; grid-template-columns: 1.15fr 1fr .46fr; gap: 24px; margin-top: 32px; }
-.show-grid figure { min-width: 0; }
-.show-grid figcaption { margin-top: 12px; font-size: var(--fs-sm); color: var(--muted); }
-.show-grid img { border-radius: 10px; border: 1px solid var(--line); }
+.show-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 29%, 350px); gap: 18px; margin-top: 32px; }
+.show-grid figure { display: grid; align-content: center; gap: 12px; min-width: 0; padding: 16px; }
+.show-grid figure:last-child { grid-column: 2; grid-row: 1 / span 2; }
+.show-grid figcaption { color: var(--muted); font-size: var(--fs-sm); text-wrap: pretty; }
+.show-grid img { width: 100%; object-fit: contain; border-radius: 10px; outline: 1px solid var(--line); }
+@media (min-width: 1051px) {
+  .show-grid figure:not(:last-child) { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); align-items: center; gap: 20px; }
+}
+@media (max-width: 900px) {
+  .show-grid { grid-template-columns: minmax(0, 1fr); }
+  .show-grid figure:last-child { grid-area: auto; width: min(100%, 300px); justify-self: center; }
+}
+@media (max-width: 700px) {
+  .show-grid figure { padding: 12px; }
+}
 button[data-zoom] { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .g-lightbox { overflow: auto; overscroll-behavior: contain; }
 .g-lightbox-close { position: fixed; top: 4vh; right: 4vw; z-index: 1; background: #0f172a; }
@@ -668,8 +679,6 @@ body:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 680px) {
   .stage { justify-content: center; }
   .phone { width: min(320px, 94%); }
-  .show-grid { grid-template-columns: minmax(0, 1fr); gap: 32px; }
-  .show-grid figure:last-child { width: min(300px, 90%); justify-self: center; }
   .brand { gap: 6px; font-size: 14px; }
 }
 @media (max-width: 479px) {
