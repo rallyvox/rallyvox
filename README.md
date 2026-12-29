@@ -4,7 +4,7 @@
 
 **Self-hosted voice chat for gaming communities.** Run squad channels, call the fleet together and bring guests into voice with a link.
 
-![Server](https://img.shields.io/badge/server-v0.9.3-0369a1) ![Desktop](https://img.shields.io/badge/desktop-v0.9.0-146534) [![License](https://img.shields.io/badge/license-AGPL--3.0-475569)](LICENSE)
+![Server](https://img.shields.io/badge/server-v0.9.4-0369a1) ![Desktop](https://img.shields.io/badge/desktop-v0.9.4-146534) [![License](https://img.shields.io/badge/license-AGPL--3.0-475569)](LICENSE)
 
 [Website](https://rallyvox.app/?lang=en) · [Player guide](https://rallyvox.app/guide.html?lang=en#player) · [Downloads](https://rallyvox.app/?lang=en#start-download) · [Chinese README](README.zh-CN.md) · **Public beta**
 
@@ -41,9 +41,9 @@ Ask your host for the server address or an invite. Open a guest link and choose 
 | Platform | Getting started |
 | --- | --- |
 | Browser | Open the link, allow microphone access and join a channel. |
-| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) recommended for signed distribution and automatic updates. [Installer (~2.3 MB) and portable ZIP (~2.9 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0) also available. |
-| macOS · Experimental | [Apple Silicon (~2.8 MB) and Intel (~3.0 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0). Browser voice is the simplest reliable option. |
-| Android | [Install the APK (~652 KB)](https://github.com/rallyvox/rallyvox/releases/download/v0.9.0/RallyVox-0.9.0-android.apk). |
+| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) recommended for signed distribution and automatic updates. [Installer (~2.3 MB) and portable ZIP (~2.9 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.4) also available. |
+| macOS · Experimental | [Apple Silicon (~2.8 MB) and Intel (~3.0 MB)](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.4). Browser voice is the simplest reliable option. |
+| Android | [Install the APK (~652 KB)](https://github.com/rallyvox/rallyvox/releases/download/v0.9.4/RallyVox-0.9.4-android.apk). |
 | iOS PWA | In Safari choose **Share → Add to Home Screen**. Keep the app in front during voice. |
 | OBS Browser Source | Copy the link from **Personal settings → In-game overlay** and add it as a Browser Source. Keep the link private. |
 

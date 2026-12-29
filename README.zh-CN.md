@@ -4,7 +4,7 @@
 
 **面向游戏公会的开源自托管语音。** 多队分频道交流，指挥一键定向喊话或全员广播，临时队友点开链接免注册进房。
 
-![服务端](https://img.shields.io/badge/server-v0.9.3-0369a1) ![桌面端](https://img.shields.io/badge/desktop-v0.9.0-146534) [![协议](https://img.shields.io/badge/license-AGPL--3.0-475569)](LICENSE)
+![服务端](https://img.shields.io/badge/server-v0.9.4-0369a1) ![桌面端](https://img.shields.io/badge/desktop-v0.9.4-146534) [![协议](https://img.shields.io/badge/license-AGPL--3.0-475569)](LICENSE)
 
 [官网](https://rallyvox.app/?lang=zh) · [玩家指南](https://rallyvox.app/guide.html?lang=zh#player) · [下载客户端](https://rallyvox.app/?lang=zh#start-download) · [English README](README.md) · **公开内测中**
 
@@ -40,9 +40,9 @@ RallyVox 没有官方中心服，**请先向公会或车队的服主、指挥索
 | 平台 | 上手方式 |
 | --- | --- |
 | 浏览器 | 直接打开服务器链接，允许麦克风权限即可进入语音。 |
-| Windows | 推荐通过 [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) 获取官方签名版与自动更新；另提供[安装版（约 2.3 MB）与便携版（约 2.9 MB）](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0)。 |
-| macOS · 实验版 | [Apple 芯片（约 2.8 MB）与 Intel（约 3.0 MB）](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.0)。零折腾开黑建议优先使用浏览器。 |
-| Android | [下载安装 APK（约 652 KB）](https://github.com/rallyvox/rallyvox/releases/download/v0.9.0/RallyVox-0.9.0-android.apk)，支持后台/锁屏通话与蓝牙耳机自动切换。 |
+| Windows | 推荐通过 [Microsoft Store](https://apps.microsoft.com/detail/9ncqqzm07366) 获取官方签名版与自动更新；另提供[安装版（约 2.3 MB）与便携版（约 2.9 MB）](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.4)。 |
+| macOS · 实验版 | [Apple 芯片（约 2.8 MB）与 Intel（约 3.0 MB）](https://github.com/rallyvox/rallyvox/releases/tag/v0.9.4)。零折腾开黑建议优先使用浏览器。 |
+| Android | [下载安装 APK（约 652 KB）](https://github.com/rallyvox/rallyvox/releases/download/v0.9.4/RallyVox-0.9.4-android.apk)，支持后台/锁屏通话与蓝牙耳机自动切换。 |
 | iOS 网页应用 | 用 Safari 打开后点 **分享 → 添加到主屏幕**；语音时请保持应用在前台。 |
 | OBS 浏览器源 | 在 **个人设置 → 游戏内叠加** 复制专属链接添加为浏览器源，请妥善保管勿外泄。 |
 

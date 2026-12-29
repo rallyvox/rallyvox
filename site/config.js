@@ -2,7 +2,7 @@
 // 可选项留空字符串即不显示对应按钮 / 卡片,页面上不会出现「敬请期待」之类的占位。
 const repo = 'https://github.com/rallyvox/rallyvox';
 
-const desktopVersion = '0.9.0';
+const desktopVersion = '0.9.4';
 
 export default {
   repo,
@@ -12,7 +12,7 @@ export default {
   licenseName: 'AGPL-3.0',
   licenseUrl: `${repo}/blob/main/LICENSE`,
   // 全平台客户端:换版本时只改 version 与下面各平台直链
-  serverVersion: '0.9.3',
+  serverVersion: '0.9.4',
   desktopVersion,
   installerSize: '2.3 MB',
   portableSize: '2.9 MB',
